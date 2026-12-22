@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Create New Table{% endblock %}
+
+{% block content %}
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Create New Table</h1>
+      <p class="page-subtitle">Define columns using structured types and picker hints. No raw SQL execution required.</p>
+    </div>
+    <a class="btn" href="{{ url_for('fieldbase.index') }}">Cancel</a>
+  </div>
+
+  <form method="post" action="{{ url_for('fieldbase.table_new') }}" class="card">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+
+    <div class="field-block" style="max-width:420px;">
+      <label class="field-label" for="newTableName">Table Name</label>
+      <input id="newTableName" type="text" name="table_name" required maxlength="64" placeholder="e.g., field_logs" />
+      <span class="field-help">Cannot start with <span class="mono">sqlite_</span> or collide with existing objects.</span>
+    </div>
+
+    <div class="card" style="background:#faf9f6;">
+      <h2 class="card-title">Columns</h2>
+      <p class="muted" style="margin-top:0;font-size:12px;">
+        SQLite stores values using NULL, INTEGER, REAL, TEXT, and BLOB. Declared types such as DATE, TIME, COLOR, FILE, IMAGE, AUDIO, or VIDEO act as form picker hints.
+      </p>
+      <div id="newTableCols">
+        {% for idx in range(5) %}
+          <div class="filter-row">
+            <input type="text" name="col_name" placeholder="column_name" value="{{ 'id' if idx == 0 else ('title' if idx == 1 else '') }}" aria-label="Column name" />
+            <select name="col_type" aria-label="Column declared type">
+              {% for dt in declared_types %}
+                <option value="{{ dt }}" {% if (idx == 0 and dt == 'INTEGER') or (idx == 1 and dt == 'TEXT') %}selected{% endif %}>{{ dt }}</option>
+              {% endfor %}
+            </select>
+            <input type="text" name="col_default" placeholder="Default (optional)" aria-label="Default value" />
+            <label><input type="checkbox" name="col_pk" value="{{ idx }}" {% if idx == 0 %}checked{% endif %} /> PK</label>
+            <label><input type="checkbox" name="col_auto" value="{{ idx }}" {% if idx == 0 %}checked{% endif %} /> Autoinc</label>
+            <label><input type="checkbox" name="col_notnull" value="{{ idx }}" {% if idx == 1 %}checked{% endif %} /> NOT NULL</label>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="toolbar-group">
+      <button type="submit" class="btn btn-primary">Create Table</button>
+      <a class="btn" href="{{ url_for('fieldbase.index') }}">Cancel</a>
+    </div>
+  </form>
+{% endblock %}

@@ -1,0 +1,6 @@
+{
+  "name": "Fieldbase SQLite Workbench",
+  "description": "Local-first Python 3.8.8 Flask SQLite database browser, view manager, form builder, attachment manager, and CSV/JSON import-export tool.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

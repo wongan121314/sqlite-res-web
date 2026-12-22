@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% block title %}Schema: {{ table.name }}{% endblock %}
+
+{% block content %}
+  <div class="page-header">
+    <div>
+      <h1 class="page-title mono">{{ table.name }}</h1>
+      <p class="page-subtitle">
+        {{ table.kind|upper }} · {{ table.columns|length }} columns · {{ total_rows }} rows
+        {% if table.without_rowid %} · WITHOUT ROWID{% endif %}
+        {% if table.is_strict %} · STRICT{% endif %}
+      </p>
+    </div>
+    <div class="toolbar-group">
+      {% if table.kind == 'table' and not table.is_internal and not table.is_metadata %}
+        <a class="btn btn-primary" href="{{ url_for('fieldbase.table_relationships', table_name=table.name) }}">Relationships (1:N / N:M)</a>
+      {% endif %}
+      <a class="btn" href="{{ url_for('fieldbase.table_data', table_name=table.name) }}">Browse Data</a>
+    </div>
+  </div>
+
+  <nav class="tabs" aria-label="Table sections">
+    <a class="tab" href="{{ url_for('fieldbase.table_data', table_name=table.name) }}">Data</a>
+    <a class="tab" href="{{ url_for('fieldbase.table_views', table_name=table.name) }}">Views</a>
+    <a class="tab" href="{{ url_for('fieldbase.table_forms', table_name=table.name) }}">Forms</a>
+    <a class="tab active" href="{{ url_for('fieldbase.table_schema', table_name=table.name) }}">Schema</a>
+    <a class="tab" href="{{ url_for('fieldbase.table_io', table_name=table.name) }}">Import / Export</a>
+  </nav>
+
+  {% if table.row_edit_warning %}
+    <div class="banner banner-warn">{{ table.row_edit_warning }}</div>
+  {% endif %}
+
+  <div class="banner banner-readonly">
+    SQLite stores values using five native storage classes: <strong>NULL, INTEGER, REAL, TEXT, and BLOB</strong>.
+    Declared column type names below (including date, boolean, or custom names) are treated as hints/affinities rather than strict native types.
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Columns</h2>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Name</th>
+            <th>Declared Type</th>
+            <th>Affinity Hint</th>
+            <th>Nullable</th>
+            <th>Default</th>
+            <th>Primary Key</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for col in table.columns %}
+            <tr>
+              <td class="mono muted">{{ col.cid }}</td>
+              <td class="mono" style="font-weight:600;">{{ col.name }}</td>
+              <td class="mono">{{ col.display_type }}</td>
+              <td class="mono muted">{{ col.affinity }}</td>
+              <td>{{ "NO" if col.notnull else "YES" }}</td>
+              <td class="mono">{{ col.default_value if col.default_value is not none else "—" }}</td>
+              <td>
+                {% if col.is_pk %}
+                  <span class="mono" style="font-weight:600;">PK #{{ col.pk_position }}</span>
+                {% else %}
+                  <span class="muted">—</span>
+                {% endif %}
+              </td>
+              <td class="muted" style="font-size:12px;">
+                {% if col.is_auto_pk %}Auto-assigned{% endif %}
+                {% if col.is_generated %}Generated (read-only){% endif %}
+                {% if col.hidden == 1 %}Hidden{% endif %}
+                {% if col.name in table.fk_by_column %}
+                  FK → <span class="mono">{{ table.fk_by_column[col.name].target_table }}.{{ table.fk_by_column[col.name].to_column or 'PK' }}</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% if table.foreign_keys %}
+    <div class="card">
+      <h2 class="card-title">Foreign Keys</h2>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Column</th>
+              <th>Referenced Table</th>
+              <th>Referenced Column</th>
+              <th>ON UPDATE</th>
+              <th>ON DELETE</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for fk in table.foreign_keys %}
+              <tr>
+                <td class="mono">{{ fk.from_column }}</td>
+                <td><a class="mono" href="{{ url_for('fieldbase.table_schema', table_name=fk.target_table) }}">{{ fk.target_table }}</a></td>
+                <td class="mono">{{ fk.to_column or "(primary key)" }}</td>
+                <td class="mono">{{ fk.on_update }}</td>
+                <td class="mono">{{ fk.on_delete }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if table.indexes %}
+    <div class="card">
+      <h2 class="card-title">Indexes</h2>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Unique</th>
+              <th>Columns</th>
+              <th>Origin</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for idx in table.indexes %}
+              <tr>
+                <td class="mono">{{ idx.name }}</td>
+                <td>{{ "YES" if idx.unique else "NO" }}</td>
+                <td class="mono">{{ idx.columns|join(', ') }}</td>
+                <td class="mono muted">{{ idx.origin }}{% if idx.partial %} (partial){% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if table.sql %}
+    <div class="card">
+      <h2 class="card-title">Definition SQL</h2>
+      <pre class="code-block">{{ table.sql }}</pre>
+    </div>
+  {% endif %}
+
+  {% if not read_only_mode and table.can_insert %}
+    <div class="card">
+      <h2 class="card-title">Manage Table Structure</h2>
+
+      <form method="post" action="{{ url_for('fieldbase.table_rename_route', table_name=table.name) }}" class="filter-row" style="margin-bottom:14px;">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+        <label class="field-label" for="renameTableInput" style="min-width:110px;">Rename table</label>
+        <input id="renameTableInput" type="text" name="new_name" value="{{ table.name }}" required maxlength="64" />
+        <button type="submit" class="btn btn-sm">Rename Table</button>
+      </form>
+
+      <form method="post" action="{{ url_for('fieldbase.column_add_route', table_name=table.name) }}" class="filter-row" style="margin-bottom:14px;">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+        <label class="field-label" for="addColName" style="min-width:110px;">Add column</label>
+        <input id="addColName" type="text" name="column_name" placeholder="new_column" required maxlength="64" />
+        <select name="declared_type" aria-label="Column declared type">
+          {% for dt in ['TEXT','INTEGER','REAL','NUMERIC','BLOB','DATE','TIME','DATETIME','COLOR','URL','EMAIL','PHONE','FILE','IMAGE','AUDIO','VIDEO','BOOLEAN'] %}
+            <option value="{{ dt }}">{{ dt }}</option>
+          {% endfor %}
+        </select>
+        <input type="text" name="default_value" placeholder="Default (optional)" />
+        <button type="submit" class="btn btn-sm btn-primary">+ Add Column</button>
+      </form>
+
+      <div class="filter-row" style="margin-bottom:14px;">
+        <form method="post" action="{{ url_for('fieldbase.column_rename_route', table_name=table.name) }}" class="filter-row" style="margin:0;">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+          <label class="field-label" style="min-width:110px;">Rename column</label>
+          <select name="old_name" aria-label="Column to rename">
+            {% for col in table.columns %}<option value="{{ col.name }}">{{ col.name }}</option>{% endfor %}
+          </select>
+          <input type="text" name="new_name" placeholder="new_name" required maxlength="64" />
+          <button type="submit" class="btn btn-sm">Rename</button>
+        </form>
+      </div>
+
+      <form method="post" action="{{ url_for('fieldbase.column_drop_route', table_name=table.name) }}" class="filter-row" style="margin-bottom:18px;" data-confirm="Drop the selected column and its data from '{{ table.name }}'?">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+        <label class="field-label" style="min-width:110px;">Drop column</label>
+        <select name="column_name" aria-label="Column to drop">
+          {% for col in table.columns %}
+            {% if not col.is_pk %}<option value="{{ col.name }}">{{ col.name }}</option>{% endif %}
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-sm btn-danger">Drop Column</button>
+      </form>
+
+      <form method="post" action="{{ url_for('fieldbase.table_delete_route', table_name=table.name) }}" style="padding-top:12px;border-top:1px solid var(--border);" data-confirm="Permanently delete table '{{ table.name }}' and all of its rows?">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+        <label style="display:inline-flex;align-items:center;gap:6px;margin-right:12px;cursor:pointer;">
+          <input type="checkbox" name="confirm_delete" value="yes" required />
+          <span>Confirm permanently deleting table <strong class="mono">{{ table.name }}</strong> and all records</span>
+        </label>
+        <button type="submit" class="btn btn-sm btn-danger">Delete Table</button>
+      </form>
+    </div>
+  {% endif %}
+{% endblock %}
