@@ -14,6 +14,9 @@ import {
   CheckCircle2,
   AlertTriangle,
   History,
+  Lock,
+  Unlock,
+  Trash2,
 } from 'lucide-react';
 import { CellValue, TableObj } from './RecordModals';
 
@@ -52,6 +55,10 @@ interface SettingsViewProps {
   onRestoreBackup: (id: string) => void;
   activityLog: ActivityEntry[];
   onLogActivity: (entry: Omit<ActivityEntry, 'timestamp'>) => void;
+  lockedTables: string[];
+  defaultTableNames: string[];
+  onToggleTableLock: (tableName: string) => void;
+  onDeleteTableByName: (tableName: string) => void;
   readOnly: boolean;
 }
 
@@ -99,9 +106,15 @@ export function SettingsView({
   onRestoreBackup,
   activityLog,
   onLogActivity,
+  lockedTables,
+  defaultTableNames,
+  onToggleTableLock,
+  onDeleteTableByName,
   readOnly,
 }: SettingsViewProps) {
-  const [section, setSection] = useState<'sql' | 'backup' | 'appearance'>('sql');
+  const [section, setSection] = useState<'tables' | 'sql' | 'backup' | 'appearance'>('tables');
+  const [pendingDeleteTable, setPendingDeleteTable] = useState<string | null>(null);
+  const [deleteTableConfirmed, setDeleteTableConfirmed] = useState(false);
 
   // Backup state
   const [backupLabel, setBackupLabel] = useState('manual');
@@ -276,6 +289,7 @@ export function SettingsView({
       <div className="flex flex-wrap border-b border-[#e1ded7] gap-1 text-xs">
         {(
           [
+            ['tables', 'Tables (Lock & Delete)', Lock],
             ['sql', 'SQL & Export', Terminal],
             ['backup', 'Backup & Restore', DatabaseBackup],
             ['appearance', 'Table Colors & Groups', Palette],
@@ -296,6 +310,153 @@ export function SettingsView({
           </button>
         ))}
       </div>
+
+      {section === 'tables' && (
+        <div className="bg-white border border-[#e1ded7] rounded-md p-4 space-y-3 text-xs">
+          <div>
+            <h2 className="text-sm font-semibold inline-flex items-center gap-1.5">
+              <Lock className="w-4 h-4 text-[#2c4c86]" />
+              Table Protection &amp; Deletion
+            </h2>
+            <p className="text-[#5b6270] mt-0.5">
+              Lock tables to prevent accidental deletion across both the Schema tab and Settings. Unlock a table before permanently deleting it.
+            </p>
+          </div>
+          {userTables.length === 0 ? (
+            <p className="text-[#5b6270] py-3">No user tables remain in this workspace.</p>
+          ) : (
+            <div className="overflow-x-auto border border-[#e1ded7] rounded">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#f0eee8] text-left text-[#5b6270]">
+                    <th className="px-3 py-2 border-b border-[#e1ded7]">Table</th>
+                    <th className="px-3 py-2 border-b border-[#e1ded7]">Category</th>
+                    <th className="px-3 py-2 border-b border-[#e1ded7]">Rows</th>
+                    <th className="px-3 py-2 border-b border-[#e1ded7]">Protection</th>
+                    <th className="px-3 py-2 border-b border-[#e1ded7]">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {userTables.map((t) => {
+                    const isLocked = lockedTables.includes(t.name);
+                    const isDefault = defaultTableNames.includes(t.name);
+                    const isConfirming = pendingDeleteTable === t.name;
+                    return (
+                      <tr key={t.name} className="border-b border-[#efece5] last:border-b-0">
+                        <td className="px-3 py-2 font-mono font-semibold text-[#181c23]">{t.name}</td>
+                        <td className="px-3 py-2 text-[#5b6270]">
+                          {isDefault ? 'Default' : 'My Table'}
+                        </td>
+                        <td className="px-3 py-2 font-mono">{t.rows.length}</td>
+                        <td className="px-3 py-2">
+                          {isLocked ? (
+                            <span className="inline-flex items-center gap-1 text-[#945d06] font-semibold">
+                              <Lock className="w-3 h-3" />
+                              Locked
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[#5b6270]">
+                              <Unlock className="w-3 h-3" />
+                              Unlocked
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          {readOnly ? (
+                            <span className="text-[#5b6270]">Read-only</span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onToggleTableLock(t.name);
+                                  if (pendingDeleteTable === t.name) {
+                                    setPendingDeleteTable(null);
+                                    setDeleteTableConfirmed(false);
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] font-medium inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                {isLocked ? (
+                                  <>
+                                    <Unlock className="w-3 h-3" />
+                                    Unlock
+                                  </>
+                                ) : (
+                                  <>
+                                    <Lock className="w-3 h-3" />
+                                    Lock
+                                  </>
+                                )}
+                              </button>
+                              {isLocked ? (
+                                <button
+                                  type="button"
+                                  disabled
+                                  title="Unlock this table before deleting"
+                                  className="px-2.5 py-1 rounded border border-[#e1ded7] bg-[#f4f2ec] text-[#8d929c] inline-flex items-center gap-1 cursor-not-allowed"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Delete
+                                </button>
+                              ) : isConfirming ? (
+                                <div className="inline-flex flex-wrap items-center gap-2 px-2 py-1 rounded border border-[#e4b5b5] bg-[#fbeaea]">
+                                  <label className="inline-flex items-center gap-1 text-[#9e2f2f] cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={deleteTableConfirmed}
+                                      onChange={(e) => setDeleteTableConfirmed(e.target.checked)}
+                                    />
+                                    Confirm permanent delete
+                                  </label>
+                                  <button
+                                    type="button"
+                                    disabled={!deleteTableConfirmed}
+                                    onClick={() => {
+                                      onDeleteTableByName(t.name);
+                                      setPendingDeleteTable(null);
+                                      setDeleteTableConfirmed(false);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-[#9e2f2f] text-white font-medium disabled:opacity-40 cursor-pointer"
+                                  >
+                                    Delete Now
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPendingDeleteTable(null);
+                                      setDeleteTableConfirmed(false);
+                                    }}
+                                    className="px-2 py-0.5 rounded border border-[#cbc6bc] bg-white cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPendingDeleteTable(t.name);
+                                    setDeleteTableConfirmed(false);
+                                  }}
+                                  className="px-2.5 py-1 rounded border border-[#d6a4a4] bg-white hover:bg-[#fbeaea] text-[#9e2f2f] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Delete
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {section === 'sql' && (
         <div className="space-y-4">

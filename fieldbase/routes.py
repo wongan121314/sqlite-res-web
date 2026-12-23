@@ -85,6 +85,16 @@ from fieldbase.security import (
     sanitize_display_filename,
     slugify_identifier,
 )
+from fieldbase.table_prefs import (
+    get_locked_tables,
+    get_table_field_options,
+    migrate_column_dropped,
+    migrate_column_renamed,
+    migrate_table_deleted,
+    migrate_table_renamed,
+    set_column_field_options,
+    set_table_deletion_lock,
+)
 from fieldbase.views_service import (
     VIEW_TYPES,
     default_ephemeral_view,
@@ -339,10 +349,23 @@ def table_data(table_name: str):
 
 @bp.route("/t/<table_name>/schema")
 def table_schema(table_name: str):
+    from fieldbase.schema_ops import ALLOWED_DECLARED_TYPES
+
+    cfg = _cfg()
+    conn = _conn()
     ctx = _base_context(active_table=table_name, active_tab="schema")
     table = require_table(ctx["schema"], table_name)
-    ctx["table"] = table
-    ctx["total_rows"] = row_count(_conn(), table)
+    field_opts = get_table_field_options(conn, cfg.metadata_tables, table.name, db_path=cfg.resolved_db_path)
+    editor_map = {c.name: infer_default_editor(c, c.name in table.fk_by_column) for c in table.columns}
+    locked_tables = get_locked_tables(conn, cfg.metadata_tables, db_path=cfg.resolved_db_path)
+    ctx.update({
+        "table": table,
+        "total_rows": row_count(conn, table),
+        "declared_types": ALLOWED_DECLARED_TYPES,
+        "field_options": field_opts,
+        "editor_map": editor_map,
+        "is_locked": table.name in locked_tables,
+    })
     return render_template("table_schema.html", **ctx)
 
 
@@ -549,7 +572,9 @@ def form_builder(table_name: str, form_id: Optional[str] = None):
             flash(exc.user_message, "error")
 
     default_cfg = build_default_form_config(table)
+    table_opts = get_table_field_options(conn, cfg.metadata_tables, table.name, db_path=cfg.resolved_db_path)
     fcfg = existing["config"] if existing and not existing.get("config_error") else default_cfg
+    fcfg = _merge_table_field_options(fcfg, table_opts)
     # Include unmapped columns so user can easily add them back.
     included_cols = {f.get("column") for f in fcfg.get("fields", [])}
     available_cols = [c for c in table.columns if c.name not in included_cols]
@@ -629,12 +654,89 @@ def form_delete(table_name: str, form_id: str):
 
 # ---------- Record CRUD ----------
 
-def _resolve_active_form_config(conn, meta_tables, table, form_id: Optional[str]):
+def _merge_table_field_options(fcfg: Dict[str, Any], table_opts: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    if not table_opts or not isinstance(fcfg, dict):
+        return fcfg
+    merged_fields = []  # type: List[Dict[str, Any]]
+    for field in fcfg.get("fields", []):
+        cname = field.get("column", "")
+        tbl_o = table_opts.get(cname)
+        if isinstance(tbl_o, dict) and tbl_o:
+            cur_o = dict(field.get("options") or {})
+            for k, v in tbl_o.items():
+                if k not in cur_o or cur_o[k] in (None, "", []):
+                    cur_o[k] = v
+            nf = dict(field)
+            nf["options"] = cur_o
+            merged_fields.append(nf)
+        else:
+            merged_fields.append(field)
+    out = dict(fcfg)
+    out["fields"] = merged_fields
+    return out
+
+
+def _extract_inline_options_from_form(editor: str, form_data, prefix: str = "", suffix: str = "") -> Dict[str, Any]:
+    raw = {}  # type: Dict[str, Any]
+    if editor == "range":
+        r_min = form_data.get("%srange_min%s" % (prefix, suffix), "").strip()
+        r_max = form_data.get("%srange_max%s" % (prefix, suffix), "").strip()
+        r_step = form_data.get("%srange_step%s" % (prefix, suffix), "").strip()
+        r_unit = form_data.get("%srange_unit%s" % (prefix, suffix), "").strip()
+        if r_min != "" or r_max != "" or r_step != "" or r_unit != "":
+            raw["min"] = r_min if r_min != "" else 0
+            raw["max"] = r_max if r_max != "" else 100
+            raw["step"] = r_step if r_step != "" else 1
+            raw["unit"] = r_unit
+            sv_key = "%srange_show_value%s" % (prefix, suffix)
+            si_key = "%srange_show_input%s" % (prefix, suffix)
+            raw["show_value"] = (form_data.get(sv_key) in ("1", "on", "true", "yes"))
+            raw["show_number_input"] = (form_data.get(si_key) in ("1", "on", "true", "yes"))
+    elif editor in ("select", "multiselect"):
+        ch = form_data.get("%schoices%s" % (prefix, suffix), "").strip()
+        if ch:
+            raw["choices"] = ch
+        if editor == "select":
+            dm = form_data.get("%sdisplay_mode%s" % (prefix, suffix), "dropdown").strip()
+            if dm or ch:
+                raw["display_mode"] = dm
+    elif editor in ("file", "camera", "audio", "video", "signature"):
+        mt = form_data.get("%smime_types%s" % (prefix, suffix), "").strip()
+        exts = form_data.get("%sallowed_exts%s" % (prefix, suffix), "").strip()
+        max_mb = form_data.get("%smax_mb%s" % (prefix, suffix), "").strip()
+        mult = form_data.get("%smultiple%s" % (prefix, suffix)) in ("1", "on", "true", "yes")
+        sm = form_data.get("%sstorage_mode%s" % (prefix, suffix), "managed").strip()
+        if mt or exts or max_mb or mult or sm == "blob":
+            raw["allowed_mime_types"] = mt
+            raw["allowed_extensions"] = exts
+            raw["max_file_size_mb"] = max_mb if max_mb != "" else 25
+            raw["multiple"] = mult
+            raw["storage_mode"] = sm
+    return raw
+
+
+def _read_submitted_field_values(form_data, fields: List[Dict[str, Any]]) -> Dict[str, str]:
+    vals = {}  # type: Dict[str, str]
+    for field in fields:
+        col_name = field["column"]
+        editor = field.get("editor", "")
+        if editor == "multiselect":
+            cb_list = form_data.getlist("%s__choice" % col_name)
+            if cb_list:
+                vals[col_name] = json.dumps(cb_list)
+                continue
+        if col_name in form_data:
+            vals[col_name] = form_data.get(col_name, "")
+    return vals
+
+
+def _resolve_active_form_config(conn, meta_tables, table, form_id: Optional[str], db_path: str = ""):
+    table_opts = get_table_field_options(conn, meta_tables, table.name, db_path=db_path)
     if form_id:
         form = get_form(conn, meta_tables, form_id)
         if form["target_table"] == table.name and not form.get("config_error"):
-            return form, form["config"]
-    return None, build_default_form_config(table)
+            return form, _merge_table_field_options(form["config"], table_opts)
+    return None, _merge_table_field_options(build_default_form_config(table), table_opts)
 
 
 @bp.route("/t/<table_name>/records/new", methods=["GET", "POST"])
@@ -650,7 +752,7 @@ def record_new(table_name: str):
         raise ReadOnlyError("This database object does not support creating records.")
 
     form_id = request.values.get("form_id", "").strip() or None
-    active_form, fcfg = _resolve_active_form_config(conn, cfg.metadata_tables, table, form_id)
+    active_form, fcfg = _resolve_active_form_config(conn, cfg.metadata_tables, table, form_id, db_path=cfg.resolved_db_path)
     sections = group_form_fields_by_section(fcfg, table)
     forms = list_forms(conn, cfg.metadata_tables, target_table=table.name)
     fk_options = _fk_options_for_table(conn, ctx["schema"], table)
@@ -659,10 +761,7 @@ def record_new(table_name: str):
     field_errors = {}  # type: Dict[str, str]
 
     if request.method == "POST":
-        for field in fcfg.get("fields", []):
-            col_name = field["column"]
-            if col_name in request.form:
-                submitted_vals[col_name] = request.form.get(col_name, "")
+        submitted_vals = _read_submitted_field_values(request.form, fcfg.get("fields", []))
         submitted_nulls = request.form.getlist("null_field")
 
         cleaned, field_errors = validate_submission_against_fields(
@@ -744,7 +843,7 @@ def record_edit(table_name: str):
     locator = request.values.get("pk", "")
     record, record_types, rowid_val = get_record(conn, table, locator)
     form_id = request.values.get("form_id", "").strip() or None
-    active_form, fcfg = _resolve_active_form_config(conn, cfg.metadata_tables, table, form_id)
+    active_form, fcfg = _resolve_active_form_config(conn, cfg.metadata_tables, table, form_id, db_path=cfg.resolved_db_path)
     sections = group_form_fields_by_section(fcfg, table)
     forms = list_forms(conn, cfg.metadata_tables, target_table=table.name)
     fk_options = _fk_options_for_table(conn, ctx["schema"], table)
@@ -753,12 +852,9 @@ def record_edit(table_name: str):
     display_record = dict(record)
 
     if request.method == "POST":
-        submitted_vals = {}  # type: Dict[str, str]
-        for field in fcfg.get("fields", []):
-            col_name = field["column"]
-            if col_name in request.form:
-                submitted_vals[col_name] = request.form.get(col_name, "")
-                display_record[col_name] = request.form.get(col_name, "")
+        submitted_vals = _read_submitted_field_values(request.form, fcfg.get("fields", []))
+        for k, v in submitted_vals.items():
+            display_record[k] = v
         submitted_nulls = request.form.getlist("null_field")
         present_fields = request.form.getlist("present_field")
 
@@ -1251,19 +1347,22 @@ def table_new():
         nn_set = set(request.form.getlist("col_notnull"))
 
         cols = []  # type: List[Dict[str, Any]]
+        col_inline_opts = []  # type: List[Dict[str, Any]]
         for idx, raw_name in enumerate(names):
             cname = raw_name.strip()
             if not cname:
                 continue
             idx_str = str(idx)
+            declared_t = types[idx] if idx < len(types) else "TEXT"
             cols.append({
                 "name": cname,
-                "declared_type": types[idx] if idx < len(types) else "TEXT",
+                "declared_type": declared_t,
                 "default_value": defaults[idx] if idx < len(defaults) else None,
                 "primary_key": idx_str in pk_set,
                 "autoincrement": idx_str in auto_set,
                 "notnull": idx_str in nn_set,
             })
+            col_inline_opts.append({"name": cname, "type": declared_t, "idx": idx})
 
         try:
             created = create_table(
@@ -1274,6 +1373,26 @@ def table_new():
                 metadata_table_names=list(cfg.metadata_tables.values()),
                 read_only=cfg.read_only,
             )
+            fresh_schema, _ = _schema_and_meta()
+            fresh_table = fresh_schema.get(created)
+            if fresh_table is not None:
+                for entry in col_inline_opts:
+                    col_obj = fresh_table.column_map.get(entry["name"])
+                    if col_obj is None:
+                        continue
+                    ed = infer_default_editor(col_obj, col_obj.name in fresh_table.fk_by_column)
+                    raw_o = _extract_inline_options_from_form(ed, request.form, prefix="col_", suffix="_%d" % entry["idx"])
+                    if raw_o:
+                        set_column_field_options(
+                            conn,
+                            cfg.metadata_tables,
+                            created,
+                            entry["name"],
+                            ed,
+                            raw_o,
+                            db_path=cfg.resolved_db_path,
+                            read_only=cfg.read_only,
+                        )
             flash("Created table '%s'." % created, "success")
             return redirect(url_for("fieldbase.table_data", table_name=created))
         except FieldbaseError as exc:
@@ -1299,6 +1418,7 @@ def table_rename_route(table_name: str):
         metadata_table_names=list(cfg.metadata_tables.values()),
         read_only=cfg.read_only,
     )
+    migrate_table_renamed(conn, cfg.metadata_tables, table.name, new_name, db_path=cfg.resolved_db_path, read_only=cfg.read_only)
     flash("Renamed table to '%s'." % new_name, "success")
     return redirect(url_for("fieldbase.table_schema", table_name=new_name))
 
@@ -1321,7 +1441,56 @@ def column_add_route(table_name: str):
         metadata_table_names=list(cfg.metadata_tables.values()),
         read_only=cfg.read_only,
     )
+    fresh_schema, _ = _schema_and_meta()
+    fresh_table = fresh_schema.get(table.name)
+    if fresh_table is not None and col_name in fresh_table.column_map:
+        col_obj = fresh_table.column_map[col_name]
+        ed = infer_default_editor(col_obj, col_obj.name in fresh_table.fk_by_column)
+        raw_o = _extract_inline_options_from_form(ed, request.form)
+        if raw_o:
+            try:
+                set_column_field_options(
+                    conn,
+                    cfg.metadata_tables,
+                    table.name,
+                    col_name,
+                    ed,
+                    raw_o,
+                    db_path=cfg.resolved_db_path,
+                    read_only=cfg.read_only,
+                )
+            except FieldbaseError as exc:
+                flash(exc.user_message, "warning")
     flash("Added column '%s'." % col_name, "success")
+    return redirect(url_for("fieldbase.table_schema", table_name=table.name))
+
+
+@bp.route("/t/<table_name>/schema/columns/options", methods=["POST"])
+def column_options_route(table_name: str):
+    cfg = _cfg()
+    conn = _conn()
+    schema, _ = _schema_and_meta()
+    table = require_table(schema, table_name, allow_internal=False, allow_metadata=False)
+    col_name = request.form.get("column_name", "").strip()
+    if col_name not in table.column_map:
+        raise NotFoundError("Column '%s' not found in table '%s'." % (col_name, table.name))
+    col_obj = table.column_map[col_name]
+    editor = request.form.get("editor", "").strip() or infer_default_editor(col_obj, col_obj.name in table.fk_by_column)
+    raw_o = _extract_inline_options_from_form(editor, request.form)
+    try:
+        set_column_field_options(
+            conn,
+            cfg.metadata_tables,
+            table.name,
+            col_name,
+            editor,
+            raw_o,
+            db_path=cfg.resolved_db_path,
+            read_only=cfg.read_only,
+        )
+        flash("Saved field options for '%s.%s'." % (table.name, col_name), "success")
+    except FieldbaseError as exc:
+        flash(exc.user_message, "error")
     return redirect(url_for("fieldbase.table_schema", table_name=table.name))
 
 
@@ -1333,14 +1502,16 @@ def column_rename_route(table_name: str):
     conn = _conn()
     schema, _ = _schema_and_meta()
     table = require_table(schema, table_name, allow_internal=False, allow_metadata=False)
+    old_name = request.form.get("old_name", "")
     new_col = rename_column(
         conn,
         table,
-        old_name=request.form.get("old_name", ""),
+        old_name=old_name,
         new_name=request.form.get("new_name", ""),
         metadata_table_names=list(cfg.metadata_tables.values()),
         read_only=cfg.read_only,
     )
+    migrate_column_renamed(conn, cfg.metadata_tables, table.name, old_name, new_col, db_path=cfg.resolved_db_path, read_only=cfg.read_only)
     flash("Renamed column to '%s'." % new_col, "success")
     return redirect(url_for("fieldbase.table_schema", table_name=table.name))
 
@@ -1361,6 +1532,7 @@ def column_drop_route(table_name: str):
         metadata_table_names=list(cfg.metadata_tables.values()),
         read_only=cfg.read_only,
     )
+    migrate_column_dropped(conn, cfg.metadata_tables, table.name, col_name, db_path=cfg.resolved_db_path, read_only=cfg.read_only)
     flash("Dropped column '%s'." % col_name, "success")
     return redirect(url_for("fieldbase.table_schema", table_name=table.name))
 
@@ -1368,22 +1540,32 @@ def column_drop_route(table_name: str):
 @bp.route("/t/<table_name>/schema/delete", methods=["POST"])
 def table_delete_route(table_name: str):
     from fieldbase.schema_ops import drop_table
+    from fieldbase.sql_workspace import append_activity_log
 
     cfg = _cfg()
     conn = _conn()
     schema, _ = _schema_and_meta()
     table = require_table(schema, table_name, allow_internal=False, allow_metadata=False)
+    return_to_settings = request.form.get("next") == "settings"
+    fallback_url = url_for("fieldbase.settings_hub") if return_to_settings else url_for("fieldbase.table_schema", table_name=table.name)
+
+    locked = get_locked_tables(conn, cfg.metadata_tables, db_path=cfg.resolved_db_path)
+    if table.name in locked:
+        flash("Table '%s' is locked against deletion. Unlock it in Settings first." % table.name, "error")
+        return redirect(fallback_url)
     if request.form.get("confirm_delete") != "yes":
         flash("Check the confirmation box before deleting a table.", "warning")
-        return redirect(url_for("fieldbase.table_schema", table_name=table.name))
+        return redirect(fallback_url)
     drop_table(
         conn,
         table,
         metadata_table_names=list(cfg.metadata_tables.values()),
         read_only=cfg.read_only,
     )
+    migrate_table_deleted(conn, cfg.metadata_tables, table.name, db_path=cfg.resolved_db_path, read_only=cfg.read_only)
+    append_activity_log(conn, cfg.metadata_tables, "table_delete", table.name, "ok", 0, cfg.read_only)
     flash("Deleted table '%s'." % table.name, "success")
-    return redirect(url_for("fieldbase.index"))
+    return redirect(url_for("fieldbase.settings_hub") if return_to_settings else url_for("fieldbase.index"))
 
 
 # ---------- Relationships (1:N Foreign Keys & N:M Junction Tables) ----------
@@ -1510,17 +1692,56 @@ def settings_hub():
     conn = _conn()
     ctx = _base_context()
     backups_dir = resolve_backups_dir(cfg.resolved_db_path)
+    locked_tables = get_locked_tables(conn, cfg.metadata_tables, db_path=cfg.resolved_db_path)
+    table_row_counts = {t.name: row_count(conn, t) for t in ctx["schema"].tables}
     ctx.update({
         "backups": list_backups(backups_dir),
         "backups_dirname": os.path.basename(backups_dir),
         "relationships": list_relationships(ctx["schema"]),
         "activity_log": load_activity_log(conn, cfg.metadata_tables),
+        "locked_tables": locked_tables,
+        "table_row_counts": table_row_counts,
         "sql_text": "",
         "sql_result": None,
         "sql_error": None,
         "sql_classification": None,
     })
     return render_template("settings.html", **ctx)
+
+
+@bp.route("/settings/tables/<table_name>/lock", methods=["POST"])
+def settings_table_lock_route(table_name: str):
+    from fieldbase.sql_workspace import append_activity_log
+
+    cfg = _cfg()
+    conn = _conn()
+    schema, _ = _schema_and_meta()
+    table = require_table(schema, table_name, allow_internal=False, allow_metadata=False)
+    action = request.form.get("lock_action", "toggle").strip().lower()
+    locked_now = table.name in get_locked_tables(conn, cfg.metadata_tables, db_path=cfg.resolved_db_path)
+    new_state = (not locked_now) if action == "toggle" else (action == "lock")
+    set_table_deletion_lock(
+        conn,
+        cfg.metadata_tables,
+        table.name,
+        new_state,
+        db_path=cfg.resolved_db_path,
+        read_only=cfg.read_only,
+    )
+    append_activity_log(
+        conn,
+        cfg.metadata_tables,
+        "table_lock" if new_state else "table_unlock",
+        table.name,
+        "ok",
+        0,
+        cfg.read_only,
+    )
+    flash(
+        "Table '%s' is now %s." % (table.name, "locked against deletion" if new_state else "unlocked and can be deleted"),
+        "success",
+    )
+    return redirect(url_for("fieldbase.settings_hub"))
 
 
 @bp.route("/settings/backup/create", methods=["POST"])
@@ -1636,6 +1857,8 @@ def settings_sql_run():
         "backups_dirname": os.path.basename(backups_dir),
         "relationships": list_relationships(ctx["schema"]),
         "activity_log": load_activity_log(conn, cfg.metadata_tables),
+        "locked_tables": get_locked_tables(conn, cfg.metadata_tables, db_path=cfg.resolved_db_path),
+        "table_row_counts": {t.name: row_count(conn, t) for t in ctx["schema"].tables},
         "sql_text": sql_text,
         "sql_result": sql_result,
         "sql_error": sql_error,

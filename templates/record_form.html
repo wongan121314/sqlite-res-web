@@ -165,8 +165,25 @@
                 <span class="field-help">Stored as integer seconds (e.g., 01:30:00 saves 5400).</span>
 
               {% elif f.editor == 'multiselect' %}
-                <input id="field_{{ loop.index }}_{{ cname|replace(' ', '_') }}" type="text" name="{{ cname }}" value="{{ val if val is not none else '' }}" placeholder='["tag1", "tag2"] or comma-separated' />
-                <span class="field-help">Stored as a JSON array in TEXT.</span>
+                {% set mchoices = f.options.get('choices', []) if f.options else [] %}
+                {% set mid = "field_" ~ loop.index ~ "_" ~ cname|replace(' ', '_') %}
+                {% if mchoices %}
+                  <div class="multiselect-widget" data-multiselect-widget="1" data-initial-value="{{ val if val is not none else '' }}">
+                    <input id="{{ mid }}" type="hidden" name="{{ cname }}" value="{{ val if val is not none else '[]' }}" data-multiselect-hidden="1" />
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                      {% for ch in mchoices %}
+                        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:#fff;cursor:pointer;">
+                          <input type="checkbox" name="{{ cname }}__choice" value="{{ ch }}" data-multiselect-cb="1" />
+                          <span>{{ ch }}</span>
+                        </label>
+                      {% endfor %}
+                    </div>
+                  </div>
+                  <span class="field-help">Select one or more options. Stored as a JSON array in TEXT.</span>
+                {% else %}
+                  <input id="{{ mid }}" type="text" name="{{ cname }}" value="{{ val if val is not none else '' }}" placeholder='["tag1", "tag2"] or comma-separated' />
+                  <span class="field-help">No preset choices configured yet (set them in Schema or Forms). Stored as a JSON array in TEXT.</span>
+                {% endif %}
 
               {% elif f.editor in ('address', 'json', 'contact', 'location') %}
                 <textarea id="field_{{ loop.index }}_{{ cname|replace(' ', '_') }}" name="{{ cname }}" rows="3" placeholder="{% if f.editor == 'location' %}{&quot;latitude&quot;: 0, &quot;longitude&quot;: 0}{% elif f.editor == 'contact' %}{&quot;name&quot;: &quot;&quot;, &quot;email&quot;: &quot;&quot;, &quot;phone&quot;: &quot;&quot;}{% elif f.editor == 'json' %}{&quot;key&quot;: &quot;value&quot;}{% else %}Street, City, Postal code, Country{% endif %}">{{ val if val is not none else '' }}</textarea>
@@ -202,11 +219,15 @@
               {% elif f.editor in ('file', 'camera', 'audio', 'video', 'signature') %}
                 <input id="field_{{ loop.index }}_{{ cname|replace(' ', '_') }}" type="text" name="{{ cname }}" value="{{ val if val is not none else '' }}" placeholder="Filename or reference" />
                 <input type="file"
-                       accept="{% if f.editor in ('camera', 'signature') %}image/*{% elif f.editor == 'audio' %}audio/*{% elif f.editor == 'video' %}video/*{% else %}*/*{% endif %}"
+                       accept="{{ f.accept_attr or ('image/*' if f.editor in ('camera', 'signature') else ('audio/*' if f.editor == 'audio' else ('video/*' if f.editor == 'video' else '*/*'))) }}"
                        {% if f.editor == 'camera' %}capture="environment"{% elif f.editor == 'audio' %}capture="user"{% elif f.editor == 'video' %}capture="environment"{% endif %}
+                       {% if f.options and f.options.get('multiple') %}multiple{% endif %}
                        data-media-ref-target="field_{{ loop.index }}_{{ cname|replace(' ', '_') }}"
                        aria-label="Capture or select {{ f.label }}" />
-                <span class="field-help">Select or capture via your browser; for managed binary storage, upload in the Attachments panel after saving.</span>
+                <span class="field-help">
+                  Accept: <span class="mono">{{ f.accept_attr or '*/*' }}</span>{% if f.options and f.options.get('max_file_size_mb') %} · Max {{ f.options.get('max_file_size_mb') }} MB{% endif %}.
+                  Select or capture via your browser; for managed binary storage, upload in the Attachments panel after saving.
+                </span>
 
               {% else %}
                 <input id="field_{{ loop.index }}_{{ cname|replace(' ', '_') }}" type="text" name="{{ cname }}" value="{{ val if val is not none else '' }}" />

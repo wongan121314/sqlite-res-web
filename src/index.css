@@ -1,9 +1,68 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  html, body {
-    background-color: #f6f5f1;
-    color: #181c23;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  :root {
+    --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --canvas: #f7f8fa;
+    --surface: #ffffff;
+    --surface-subtle: #f1f3f6;
+    --border-hairline: #e4e7ec;
+    --border-strong: #d0d5dd;
+    --ink: #101828;
+    --ink-secondary: #475467;
+    --ink-muted: #667085;
+    --accent: #1d5ce0;
+    --accent-hover: #1649b5;
+    --accent-soft: #eef4ff;
+  }
+
+  .dark {
+    --canvas: #0b0f17;
+    --surface: #131926;
+    --surface-subtle: #1b2333;
+    --border-hairline: #232c3f;
+    --border-strong: #323e56;
+    --ink: #f1f5f9;
+    --ink-secondary: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --accent: #4f8bff;
+    --accent-hover: #699cff;
+    --accent-soft: #172642;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

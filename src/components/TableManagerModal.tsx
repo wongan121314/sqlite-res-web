@@ -359,6 +359,12 @@ export function TableManagerModal({
                     upper.includes('SINGLE_CHOICE') ||
                     (upper.includes('SELECT') && !upper.includes('MULTISELECT'));
                   const isMultiChoice = upper.includes('MULTISELECT');
+                  const isMediaFile =
+                    upper.includes('FILE') ||
+                    upper.includes('IMAGE') ||
+                    upper.includes('AUDIO') ||
+                    upper.includes('VIDEO') ||
+                    upper.includes('SIGNATURE');
                   const opts = c.fieldOptions || {};
                   const patchOpts = (patch: Partial<FieldOptions>) =>
                     updateCol(idx, { fieldOptions: { ...opts, ...patch } });
@@ -534,6 +540,67 @@ export function TableManagerModal({
                               </select>
                             </label>
                           )}
+                        </div>
+                      )}
+
+                      {isMediaFile && (
+                        <div className="pt-2 border-t border-[#e1ded7] grid sm:grid-cols-5 gap-2 text-[11px] items-end">
+                          <label className="text-[#5b6270] sm:col-span-2">
+                            Allowed MIME types
+                            <input
+                              type="text"
+                              value={(opts.allowed_mime_types || []).join(', ')}
+                              onChange={(e) =>
+                                patchOpts({
+                                  allowed_mime_types: e.target.value
+                                    .split(',')
+                                    .map((s) => s.trim().toLowerCase())
+                                    .filter(Boolean),
+                                })
+                              }
+                              placeholder="application/pdf, image/*, audio/*"
+                              className="mt-0.5 w-full px-2 py-1 font-mono border border-[#cbc6bc] rounded bg-white"
+                            />
+                          </label>
+                          <label className="text-[#5b6270]">
+                            Extensions
+                            <input
+                              type="text"
+                              value={(opts.allowed_extensions || []).join(', ')}
+                              onChange={(e) =>
+                                patchOpts({
+                                  allowed_extensions: e.target.value
+                                    .split(',')
+                                    .map((s) => s.trim().toLowerCase())
+                                    .filter(Boolean),
+                                })
+                              }
+                              placeholder=".pdf, .png"
+                              className="mt-0.5 w-full px-2 py-1 font-mono border border-[#cbc6bc] rounded bg-white"
+                            />
+                          </label>
+                          <label className="text-[#5b6270]">
+                            Max MB
+                            <input
+                              type="number"
+                              min="0.5"
+                              max="500"
+                              step="0.5"
+                              value={opts.max_file_size_mb ?? 25}
+                              onChange={(e) =>
+                                patchOpts({ max_file_size_mb: Number(e.target.value) || 25 })
+                              }
+                              className="mt-0.5 w-full px-2 py-1 font-mono border border-[#cbc6bc] rounded bg-white"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 cursor-pointer pb-1.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(opts.multiple)}
+                              onChange={(e) => patchOpts({ multiple: e.target.checked })}
+                            />
+                            Multiple
+                          </label>
                         </div>
                       )}
                     </div>

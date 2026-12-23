@@ -79,6 +79,9 @@ def _validate_declared_type(raw_type: str) -> str:
     clean = (raw_type or "TEXT").strip().upper()
     if not clean:
         return "TEXT"
+    # SELECT is a reserved SQLite keyword and causes syntax errors as an unquoted column type.
+    if clean == "SELECT":
+        return "SINGLE_CHOICE"
     if len(clean) > 32:
         raise ValidationError("Declared column type is too long.")
     if not re.match(r"^[A-Z][A-Z0-9_ ]*$", clean):

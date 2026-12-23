@@ -301,7 +301,24 @@ export function FieldOptionsPanel({ field, onChange }: FieldOptionsPanelProps) {
 
   if (['file', 'camera', 'audio', 'video', 'signature'].includes(field.editor)) {
     return (
-      <div className="mt-2 pt-2 border-t border-[#e1ded7] grid sm:grid-cols-3 gap-2 text-[11px]">
+      <div className="mt-2 pt-2 border-t border-[#e1ded7] grid sm:grid-cols-4 gap-2 text-[11px]">
+        <label className="text-[#5b6270] sm:col-span-2">
+          Allowed MIME types
+          <input
+            type="text"
+            value={(opts.allowed_mime_types || []).join(', ')}
+            onChange={(e) =>
+              set({
+                allowed_mime_types: e.target.value
+                  .split(',')
+                  .map((s) => s.trim().toLowerCase())
+                  .filter(Boolean),
+              })
+            }
+            placeholder="application/pdf, image/*, audio/*"
+            className="mt-0.5 w-full px-2 py-1 font-mono border border-[#cbc6bc] rounded bg-white"
+          />
+        </label>
         <label className="text-[#5b6270]">
           Allowed extensions
           <input

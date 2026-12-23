@@ -102,10 +102,38 @@ interface MediaFieldProps {
   value: MediaAsset | null;
   onChange: (next: MediaAsset | null) => void;
   disabled?: boolean;
+  allowedMimeTypes?: string[];
+  allowedExtensions?: string[];
+  multiple?: boolean;
 }
 
-export function FilePickerField({ value, onChange, disabled }: MediaFieldProps) {
+function buildAcceptString(
+  fallback: string,
+  allowedMimeTypes?: string[],
+  allowedExtensions?: string[]
+): string {
+  const parts: string[] = [];
+  (allowedMimeTypes || []).forEach((m) => {
+    const clean = m.trim().toLowerCase();
+    if (clean) parts.push(clean);
+  });
+  (allowedExtensions || []).forEach((e) => {
+    const clean = e.trim().toLowerCase();
+    if (clean) parts.push(clean.startsWith('.') ? clean : `.${clean}`);
+  });
+  return parts.length > 0 ? Array.from(new Set(parts)).join(',') : fallback;
+}
+
+export function FilePickerField({
+  value,
+  onChange,
+  disabled,
+  allowedMimeTypes,
+  allowedExtensions,
+  multiple,
+}: MediaFieldProps) {
   const [error, setError] = useState<string | null>(null);
+  const acceptAttr = buildAcceptString('', allowedMimeTypes, allowedExtensions);
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
@@ -139,22 +167,45 @@ export function FilePickerField({ value, onChange, disabled }: MediaFieldProps) 
 
   return (
     <div className="space-y-2 border border-[#e1ded7] rounded p-2.5 bg-[#fcfbf9]">
-      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] text-xs font-medium cursor-pointer">
-        <Upload className="w-3.5 h-3.5" />
-        Choose File
-        <input type="file" onChange={handleFile} disabled={disabled} className="sr-only" />
-      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] text-xs font-medium cursor-pointer">
+          <Upload className="w-3.5 h-3.5" />
+          Choose File
+          <input
+            type="file"
+            accept={acceptAttr || undefined}
+            multiple={Boolean(multiple)}
+            onChange={handleFile}
+            disabled={disabled}
+            className="sr-only"
+          />
+        </label>
+        {acceptAttr && (
+          <span className="text-[10.5px] font-mono text-[#5b6270]">Accept: {acceptAttr}</span>
+        )}
+      </div>
       {error && <p className="text-[11px] text-[#9e2f2f]">{error}</p>}
       {value && <SelectedAssetCard asset={value} onClear={() => onChange(null)} disabled={disabled} />}
     </div>
   );
 }
 
-export function CameraCaptureField({ value, onChange, disabled }: MediaFieldProps) {
+export function CameraCaptureField({
+  value,
+  onChange,
+  disabled,
+  allowedMimeTypes,
+  allowedExtensions,
+}: MediaFieldProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [live, setLive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cameraAccept = buildAcceptString(
+    'image/png,image/jpeg,image/gif,image/webp',
+    allowedMimeTypes,
+    allowedExtensions
+  );
 
   const stopStream = () => {
     if (streamRef.current) {
@@ -278,7 +329,7 @@ export function CameraCaptureField({ value, onChange, disabled }: MediaFieldProp
           Upload / Snap
           <input
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
+            accept={cameraAccept}
             capture="environment"
             onChange={handleFallback}
             disabled={disabled}
@@ -302,12 +353,19 @@ export function CameraCaptureField({ value, onChange, disabled }: MediaFieldProp
   );
 }
 
-export function AudioRecorderField({ value, onChange, disabled }: MediaFieldProps) {
+export function AudioRecorderField({
+  value,
+  onChange,
+  disabled,
+  allowedMimeTypes,
+  allowedExtensions,
+}: MediaFieldProps) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const [recording, setRecording] = useState(false);
+  const audioAccept = buildAcceptString('audio/*', allowedMimeTypes, allowedExtensions);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -426,7 +484,7 @@ export function AudioRecorderField({ value, onChange, disabled }: MediaFieldProp
           Upload Audio
           <input
             type="file"
-            accept="audio/*"
+            accept={audioAccept}
             capture="user"
             onChange={handleFallback}
             disabled={disabled}
@@ -440,9 +498,16 @@ export function AudioRecorderField({ value, onChange, disabled }: MediaFieldProp
   );
 }
 
-export function VideoRecorderField({ value, onChange, disabled }: MediaFieldProps) {
+export function VideoRecorderField({
+  value,
+  onChange,
+  disabled,
+  allowedMimeTypes,
+  allowedExtensions,
+}: MediaFieldProps) {
   const previewRef = useRef<HTMLVideoElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const videoAccept = buildAcceptString('video/*', allowedMimeTypes, allowedExtensions);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
@@ -575,7 +640,7 @@ export function VideoRecorderField({ value, onChange, disabled }: MediaFieldProp
           Upload Video
           <input
             type="file"
-            accept="video/*"
+            accept={videoAccept}
             capture="environment"
             onChange={handleFallback}
             disabled={disabled}

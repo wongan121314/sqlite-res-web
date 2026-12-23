@@ -51,6 +51,7 @@ export interface FieldOptions {
   timezone_mode?: 'local' | 'utc';
   mode?: 'multiline' | 'structured';
   multiple?: boolean;
+  allowed_mime_types?: string[];
   allowed_extensions?: string[];
   max_file_size_mb?: number;
   storage_mode?: 'managed' | 'blob';
@@ -642,11 +643,15 @@ export function RecordFormModal({
                             <FilePickerField
                               value={mediaValues[col.name] || null}
                               disabled={isNull}
+                              allowedMimeTypes={opts.allowed_mime_types}
+                              allowedExtensions={opts.allowed_extensions}
+                              multiple={opts.multiple}
                               onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                             />
-                            {(opts.allowed_extensions?.length || opts.max_file_size_mb || opts.storage_mode) && (
+                            {(opts.allowed_mime_types?.length || opts.allowed_extensions?.length || opts.max_file_size_mb || opts.storage_mode) && (
                               <p className="text-[11px] text-[#5b6270]">
                                 Storage: {opts.storage_mode === 'blob' ? 'BLOB (optional)' : 'managed folder'}
+                                {opts.allowed_mime_types?.length ? ` · MIME: ${opts.allowed_mime_types.join(', ')}` : ''}
                                 {opts.allowed_extensions?.length ? ` · Allowed: ${opts.allowed_extensions.join(', ')}` : ''}
                                 {opts.max_file_size_mb ? ` · Max: ${opts.max_file_size_mb} MB` : ''}
                                 {opts.multiple ? ' · Multiple allowed on server' : ''}
@@ -657,18 +662,24 @@ export function RecordFormModal({
                           <CameraCaptureField
                             value={mediaValues[col.name] || null}
                             disabled={isNull}
+                            allowedMimeTypes={opts.allowed_mime_types}
+                            allowedExtensions={opts.allowed_extensions}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'audio' ? (
                           <AudioRecorderField
                             value={mediaValues[col.name] || null}
                             disabled={isNull}
+                            allowedMimeTypes={opts.allowed_mime_types}
+                            allowedExtensions={opts.allowed_extensions}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'video' ? (
                           <VideoRecorderField
                             value={mediaValues[col.name] || null}
                             disabled={isNull}
+                            allowedMimeTypes={opts.allowed_mime_types}
+                            allowedExtensions={opts.allowed_extensions}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'signature' ? (

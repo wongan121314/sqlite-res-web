@@ -348,9 +348,11 @@
       var selWrap = qs(".builder-select-opts", row);
       var dmSel = qs("[data-b='display_mode']", row);
       var rngWrap = qs(".builder-range-opts", row);
+      var fileWrap = qs(".builder-file-opts", row);
       if (selWrap) selWrap.style.display = (ed === "select" || ed === "multiselect") ? "" : "none";
       if (dmSel) dmSel.style.display = (ed === "select") ? "" : "none";
       if (rngWrap) rngWrap.style.display = (ed === "range") ? "grid" : "none";
+      if (fileWrap) fileWrap.style.display = (ed === "file" || ed === "camera" || ed === "audio" || ed === "video" || ed === "signature") ? "grid" : "none";
     }
 
     function buildEditorOptions(row) {
@@ -382,6 +384,20 @@
           unit: rUnit,
           show_value: rShow ? Boolean(rShow.checked) : true,
           show_number_input: rInput ? Boolean(rInput.checked) : true
+        };
+      }
+      if (ed === "file" || ed === "camera" || ed === "audio" || ed === "video" || ed === "signature") {
+        var mimeVal = (qs("[data-b='allowed_mime_types']", row) || {}).value || "";
+        var extVal = (qs("[data-b='allowed_extensions']", row) || {}).value || "";
+        var maxMbVal = Number((qs("[data-b='max_file_size_mb']", row) || {}).value);
+        var multBox = qs("[data-b='multiple']", row);
+        var smSel = qs("[data-b='storage_mode']", row);
+        return {
+          allowed_mime_types: mimeVal.split(",").map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean),
+          allowed_extensions: extVal.split(",").map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean),
+          max_file_size_mb: isFinite(maxMbVal) && maxMbVal > 0 ? maxMbVal : 25,
+          multiple: multBox ? Boolean(multBox.checked) : false,
+          storage_mode: smSel && smSel.value === "blob" ? "blob" : "managed"
         };
       }
       if (ed === "checkbox") {
@@ -528,5 +544,59 @@
         }
       });
     }
+  });
+
+  // Inline column option panels on Create Table & Edit Schema pages
+  function syncSchemaTypeBlock(selectEl) {
+    var block = selectEl.closest(".schema-col-block");
+    if (!block) return;
+    var val = String(selectEl.value || "").toUpperCase();
+    var rng = qs(".schema-opt-range", block);
+    var sel = qs(".schema-opt-select", block);
+    var dm = qs(".schema-opt-display-mode", block);
+    var fil = qs(".schema-opt-file", block);
+    var isRange = (val === "RANGE" || val === "SLIDER");
+    var isSelect = (val === "SELECT" || val === "SINGLE_CHOICE" || val === "MULTISELECT");
+    var isFile = (val === "FILE" || val === "IMAGE" || val === "AUDIO" || val === "VIDEO" || val === "SIGNATURE");
+    if (rng) rng.style.display = isRange ? "grid" : "none";
+    if (sel) sel.style.display = isSelect ? "flex" : "none";
+    if (dm) dm.style.display = (val === "SELECT" || val === "SINGLE_CHOICE") ? "" : "none";
+    if (fil) fil.style.display = isFile ? "grid" : "none";
+  }
+  qsa(".schema-type-select").forEach(function (selEl) {
+    syncSchemaTypeBlock(selEl);
+    selEl.addEventListener("change", function () { syncSchemaTypeBlock(selEl); });
+  });
+
+  // Interactive multiselect checkbox widgets synced to hidden JSON array input
+  qsa("[data-multiselect-widget]").forEach(function (widget) {
+    var hidden = qs("[data-multiselect-hidden]", widget);
+    var cbs = qsa("[data-multiselect-cb]", widget);
+    if (!hidden || !cbs.length) return;
+    var raw = widget.getAttribute("data-initial-value") || "";
+    var selected = [];
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          selected = parsed.map(function (item) { return String(item); });
+        } else {
+          selected = [String(parsed)];
+        }
+      } catch (_e) {
+        selected = raw.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+      }
+    }
+    cbs.forEach(function (cb) {
+      if (selected.indexOf(cb.value) !== -1) cb.checked = true;
+    });
+    function syncHidden() {
+      var vals = cbs.filter(function (cb) { return cb.checked; }).map(function (cb) { return cb.value; });
+      hidden.value = JSON.stringify(vals);
+    }
+    syncHidden();
+    cbs.forEach(function (cb) {
+      cb.addEventListener("change", syncHidden);
+    });
   });
 })();

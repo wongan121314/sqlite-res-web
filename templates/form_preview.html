@@ -35,10 +35,35 @@
             {% elif f.editor == 'checkbox' %}
               <label><input type="checkbox" disabled /> Enabled (stored as configured value)</label>
             {% elif f.editor == 'select' %}
-              <select disabled>
-                <option>— Choose —</option>
-                {% for ch in f.options.get('choices', []) %}<option>{{ ch }}</option>{% endfor %}
-              </select>
+              {% if f.options and f.options.get('display_mode') == 'radio' and f.options.get('choices') %}
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  {% for ch in f.options.get('choices', []) %}
+                    <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid var(--border);border-radius:4px;"><input type="radio" disabled /> {{ ch }}</label>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <select disabled>
+                  <option>— Choose —</option>
+                  {% for ch in f.options.get('choices', []) %}<option>{{ ch }}</option>{% endfor %}
+                </select>
+              {% endif %}
+            {% elif f.editor == 'multiselect' %}
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                {% for ch in f.options.get('choices', []) %}
+                  <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid var(--border);border-radius:4px;"><input type="checkbox" disabled /> {{ ch }}</label>
+                {% else %}
+                  <input type="text" disabled placeholder='["tag1", "tag2"]' />
+                {% endfor %}
+              </div>
+            {% elif f.editor == 'range' %}
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="mono muted" style="font-size:11px;">{{ f.options.get('min', 0) if f.options else 0 }}</span>
+                <input type="range" disabled min="{{ f.options.get('min', 0) if f.options else 0 }}" max="{{ f.options.get('max', 100) if f.options else 100 }}" step="{{ f.options.get('step', 1) if f.options else 1 }}" style="flex:1;" />
+                <span class="mono muted" style="font-size:11px;">{{ f.options.get('max', 100) if f.options else 100 }}{{ f.options.get('unit', '') if f.options else '' }}</span>
+              </div>
+            {% elif f.editor in ('file', 'camera', 'audio', 'video', 'signature') %}
+              <input type="file" disabled accept="{{ f.accept_attr or '*/*' }}" />
+              <span class="field-help">Accept: <span class="mono">{{ f.accept_attr or '*/*' }}</span></span>
             {% elif f.editor == 'foreign_key' %}
               <select disabled>
                 <option>— Referenced record —</option>

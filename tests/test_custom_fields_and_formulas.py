@@ -183,7 +183,7 @@ class TestCustomFieldCoercion(unittest.TestCase):
             )
 
     def test_single_choice_type_and_editor_inference(self) -> None:
-        self.assertEqual(_validate_declared_type("SELECT"), "SELECT")
+        self.assertEqual(_validate_declared_type("SELECT"), "SINGLE_CHOICE")
         self.assertEqual(_validate_declared_type("SINGLE_CHOICE"), "SINGLE_CHOICE")
         for dt in ("SELECT", "SINGLE_CHOICE", "CHOICE", "ENUM"):
             self.assertEqual(infer_default_editor(_make_col("priority", dt, "TEXT")), "select")

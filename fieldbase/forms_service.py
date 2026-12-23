@@ -256,9 +256,14 @@ def validate_form_config(raw_config: Dict[str, Any], table: TableSchema) -> Dict
             mode_val = str(raw_opts.get("mode", "multiline") or "multiline").strip().lower()
             options["mode"] = "structured" if mode_val == "structured" else "multiline"
         elif editor in ("file", "camera", "audio", "video", "signature"):
+            from fieldbase.table_prefs import parse_mime_types
+
             options["multiple"] = bool(raw_opts.get("multiple", False))
             storage_mode = str(raw_opts.get("storage_mode", "managed") or "managed").strip().lower()
             options["storage_mode"] = "blob" if storage_mode == "blob" else "managed"
+            mimes = parse_mime_types(raw_opts.get("allowed_mime_types", []))
+            if mimes:
+                options["allowed_mime_types"] = mimes
             raw_exts = raw_opts.get("allowed_extensions", [])
             if isinstance(raw_exts, str):
                 raw_exts = [e.strip().lower() for e in raw_exts.split(",") if e.strip()]
@@ -350,6 +355,11 @@ def group_form_fields_by_section(
             section_index[sec_name] = len(sections)
             sections.append({"name": sec_name, "fields": []})
         enriched = dict(field)
+        from fieldbase.table_prefs import build_accept_attr
+        enriched["accept_attr"] = build_accept_attr(
+            str(enriched.get("editor", "") or ""),
+            enriched.get("options") if isinstance(enriched.get("options"), dict) else {},
+        )
         enriched["column_info"] = col
         enriched["fk_info"] = table.fk_by_column.get(col_name)
         enriched["warnings"] = column_edit_warnings(col, table)

@@ -10,6 +10,71 @@
   </div>
 
   <div class="card">
+    <h2 class="card-title">Table Protection &amp; Deletion</h2>
+    <p class="muted" style="margin-top:0;">
+      Lock important tables to prevent accidental deletion (enforced across both Schema and Settings pages). Unlock a table before deleting it.
+    </p>
+    {% if schema.tables %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Table</th>
+              <th>Rows</th>
+              <th>Columns</th>
+              <th>Deletion Lock</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for t in schema.tables %}
+              {% set is_locked = t.name in locked_tables %}
+              <tr>
+                <td><a class="mono" style="font-weight:600;" href="{{ url_for('fieldbase.table_schema', table_name=t.name) }}">{{ t.name }}</a></td>
+                <td class="mono">{{ table_row_counts.get(t.name, 0) }}</td>
+                <td class="mono">{{ t.columns|length }}</td>
+                <td>
+                  {% if is_locked %}
+                    <span class="status-text" style="color:#92400e;font-weight:600;">Locked</span>
+                  {% else %}
+                    <span class="muted">Unlocked</span>
+                  {% endif %}
+                </td>
+                <td class="toolbar-group">
+                  {% if not read_only_mode %}
+                    <form class="inline-form" method="post" action="{{ url_for('fieldbase.settings_table_lock_route', table_name=t.name) }}">
+                      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+                      <input type="hidden" name="lock_action" value="{{ 'unlock' if is_locked else 'lock' }}" />
+                      <button type="submit" class="btn btn-sm">{{ 'Unlock' if is_locked else 'Lock' }}</button>
+                    </form>
+                    {% if is_locked %}
+                      <button type="button" class="btn btn-sm" disabled title="Unlock this table before deleting">Locked</button>
+                    {% else %}
+                      <form class="inline-form" method="post" action="{{ url_for('fieldbase.table_delete_route', table_name=t.name) }}"
+                            data-confirm="Permanently delete table '{{ t.name }}' and all of its rows?">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}" />
+                        <input type="hidden" name="next" value="settings" />
+                        <label style="font-size:12px;margin-right:4px;display:inline-flex;align-items:center;gap:4px;">
+                          <input type="checkbox" name="confirm_delete" value="yes" required /> confirm
+                        </label>
+                        <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+                      </form>
+                    {% endif %}
+                  {% else %}
+                    <span class="muted">Read-only</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="muted" style="margin:0;">No user tables found in this database.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
     <h2 class="card-title">Backup &amp; Restore</h2>
     <p class="muted" style="margin-top:0;">
       Backups use SQLite's online backup API, are stored in <span class="mono">{{ backups_dirname }}/</span>, and include SHA-256 checksums and <span class="mono">PRAGMA integrity_check</span> verification. Restoring always takes an automatic safety backup first.
