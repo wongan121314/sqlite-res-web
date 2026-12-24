@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Calendar as CalendarIcon,
+  CheckCircle2,
   Columns3,
+  KeyRound,
   LayoutGrid,
   Menu,
   Plus,
@@ -17,8 +19,11 @@ import {
 import {
   CellValue,
   LibraryDef,
+  MediaAsset,
   RecordRow,
   ViewMode,
+  isMediaAsset,
+  summarizeRecordTitle,
   uid,
 } from './types/database';
 import { INITIAL_LIBRARIES, INITIAL_RECORDS } from './data/initialWorkspace';
@@ -42,6 +47,19 @@ import {
   WorkspaceSettings,
   computeChecksum,
 } from './components/WorkspaceSettings';
+import { AboutPage } from './components/AboutPage';
+import { LibraryLockScreen } from './components/LibraryLockScreen';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  SyncEnvelope,
+  disconnectDriveSync,
+  getCachedDriveToken,
+  initDriveAuth,
+  pullFromGoogleDrive,
+  pushToGoogleDrive,
+  signInForDriveSync,
+} from './services/googleDriveSync';
 
 const STORAGE_KEYS = {
   libraries: 'fb_v2_libraries',
@@ -50,7 +68,22 @@ const STORAGE_KEYS = {
   backups: 'fb_v2_backups',
   activity: 'fb_v2_activity',
   theme: 'fb_v2_theme',
+  driveAutoSync: 'fb_v2_drive_autosync',
+  driveLastSynced: 'fb_v2_drive_last_sync',
 };
+
+function getInitialPageFromUrl(): WorkspacePage {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const p = params.get('page');
+    if (p === 'about' || p === 'calendar' || p === 'charts' || p === 'settings' || p === 'home') {
+      return p;
+    }
+  } catch {
+    // ignore
+  }
+  return 'home';
+}
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -101,10 +134,13 @@ export default function App() {
   });
 
   // Navigation & UI state
-  const [activePage, setActivePage] = useState<WorkspacePage>('home');
+  const [activePage, setActivePage] = useState<WorkspacePage>(getInitialPageFromUrl);
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ViewMode>('table');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Session-only unlocked password-protected library IDs
+  const [unlockedLibraryIds, setUnlockedLibraryIds] = useState<Set<string>>(() => new Set());
 
   // Record Inspector Drawer
   const [drawerState, setDrawerState] = useState<{
@@ -119,18 +155,91 @@ export default function App() {
   const [newLibTemplateId, setNewLibTemplateId] = useState<string | null>(null);
   const [newLibOpen, setNewLibOpen] = useState(false);
 
+  // Toast notifications
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Printable PDF export state
+  const [printJob, setPrintJob] = useState<{
+    library: LibraryDef;
+    rows: RecordRow[];
+    includeAttachments: boolean;
+  } | null>(null);
+
+  // Online status & optional Google Drive Device Sync (token kept strictly in memory)
+  const isOnline = useOnlineStatus();
+  const [driveUserEmail, setDriveUserEmail] = useState<string | null>(null);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveAutoSync, setDriveAutoSync] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.driveAutoSync) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveLastSynced, setDriveLastSynced] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.driveLastSynced);
+    } catch {
+      return null;
+    }
+  });
+  const [driveError, setDriveError] = useState<string | null>(null);
+
+  const skipNextAutoPushRef = useRef(false);
+  const pendingSyncRef = useRef(false);
+  const dataChangedRef = useRef(false);
+  const initialMountRef = useRef(true);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   // Persist to localStorage
   useEffect(() => saveJson(STORAGE_KEYS.libraries, libraries), [libraries]);
   useEffect(() => saveJson(STORAGE_KEYS.records, recordsByLibrary), [recordsByLibrary]);
   useEffect(() => saveJson(STORAGE_KEYS.charts, savedCharts), [savedCharts]);
   useEffect(() => saveJson(STORAGE_KEYS.backups, backups), [backups]);
   useEffect(() => saveJson(STORAGE_KEYS.activity, activity), [activity]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.driveAutoSync, driveAutoSync ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [driveAutoSync]);
 
   // Apply Tailwind v4 dark class
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem(STORAGE_KEYS.theme, darkMode ? 'dark' : 'light');
   }, [darkMode]);
+
+  // Initialize Firebase Drive Auth listener on mount
+  useEffect(() => {
+    const unsub = initDriveAuth(
+      (user) => {
+        setDriveConnected(true);
+        setDriveUserEmail(user.email || null);
+      },
+      () => {
+        setDriveConnected(false);
+        setDriveUserEmail(null);
+      }
+    );
+    return unsub;
+  }, []);
 
   const activeLibrary = useMemo(
     () => libraries.find((l) => l.id === activeLibraryId) || null,
@@ -158,11 +267,248 @@ export default function App() {
     [libraries]
   );
 
-  const logActivity = (kind: ActivityEntry['kind'], summary: string) => {
+  const logActivity = useCallback((kind: ActivityEntry['kind'], summary: string) => {
     setActivity((prev) =>
       [{ id: uid('act'), at: new Date().toISOString(), kind, summary }, ...prev].slice(0, 100)
     );
-  };
+  }, []);
+
+  // Dynamic document title & canonical link for SEO / discoverability
+  useEffect(() => {
+    const base = 'Fieldbase — Personal & Team Database Manager';
+    if (activePage === 'about') {
+      document.title = 'About & Support — Fieldbase Database Manager';
+    } else if (activePage === 'library' && activeLibrary) {
+      document.title = `${activeLibrary.name} — Fieldbase`;
+    } else if (activePage === 'calendar') {
+      document.title = 'Calendar — Fieldbase';
+    } else if (activePage === 'charts') {
+      document.title = 'Charts & Analytics — Fieldbase';
+    } else if (activePage === 'settings') {
+      document.title = 'Settings & Sync — Fieldbase';
+    } else {
+      document.title = base;
+    }
+    let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'canonical';
+      document.head.appendChild(link);
+    }
+    const query = activePage === 'about' ? '?page=about' : '';
+    link.href = `${window.location.origin}${window.location.pathname}${query}`;
+  }, [activePage, activeLibrary]);
+
+  /* ---- Google Drive Sync ---- */
+
+  const handlePushDrive = useCallback(
+    async (silent = false) => {
+      const token = getCachedDriveToken();
+      if (!token) {
+        if (!silent) {
+          setDriveConnected(false);
+          setDriveError('Google Drive session expired. Please sign in again to sync.');
+        }
+        return;
+      }
+      if (!isOnline) {
+        pendingSyncRef.current = true;
+        if (!silent) setDriveError('You are offline. Changes will sync when back online.');
+        return;
+      }
+      setDriveSyncing(true);
+      setDriveError(null);
+      try {
+        const envelope: SyncEnvelope = {
+          version: 1,
+          updatedAt: new Date().toISOString(),
+          libraries,
+          recordsByLibrary,
+          savedCharts,
+        };
+        const res = await pushToGoogleDrive(token, envelope);
+        setDriveLastSynced(res.modifiedTime);
+        pendingSyncRef.current = false;
+        try {
+          localStorage.setItem(STORAGE_KEYS.driveLastSynced, res.modifiedTime);
+        } catch {
+          // ignore
+        }
+        if (!silent) {
+          showToast('Synced workspace to Google Drive');
+          logActivity('backup', 'Pushed workspace to Google Drive');
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Sync upload failed.';
+        if (msg === 'AUTH_EXPIRED') {
+          setDriveConnected(false);
+          setDriveError('Google Drive session expired. Please sign in again to resume syncing.');
+        } else {
+          setDriveError(msg);
+          if (!silent) showToast(msg);
+        }
+      } finally {
+        setDriveSyncing(false);
+      }
+    },
+    [isOnline, libraries, recordsByLibrary, savedCharts, logActivity, showToast]
+  );
+
+  const handlePullDrive = useCallback(async () => {
+    const token = getCachedDriveToken();
+    if (!token) {
+      setDriveConnected(false);
+      setDriveError('Google Drive session expired. Please sign in again to pull data.');
+      return;
+    }
+    if (!isOnline) {
+      setDriveError('You are offline. Connect to the internet to pull from Google Drive.');
+      return;
+    }
+    setDriveSyncing(true);
+    setDriveError(null);
+    try {
+      const env = await pullFromGoogleDrive(token);
+      if (!env || !Array.isArray(env.libraries) || !env.recordsByLibrary) {
+        showToast('No sync file found in Google Drive yet.');
+        return;
+      }
+      // Save safety backup before replacing local workspace
+      const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
+      const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
+      const safety: WorkspaceBackup = {
+        id: uid('bkp'),
+        label: 'Pre-Drive-pull safety backup',
+        createdAt: new Date().toISOString(),
+        checksum: computeChecksum(payload),
+        libraryCount: libraries.length,
+        recordCount: totalRecs,
+        payload,
+      };
+      setBackups((prev) => [safety, ...prev].slice(0, 15));
+
+      skipNextAutoPushRef.current = true;
+      setLibraries(env.libraries as LibraryDef[]);
+      setRecordsByLibrary(env.recordsByLibrary as Record<string, RecordRow[]>);
+      setSavedCharts((env.savedCharts as SavedChartDef[]) || []);
+      setActiveLibraryId(null);
+      setActivePage('home');
+      setDrawerState(null);
+
+      const stamp = env.updatedAt || new Date().toISOString();
+      setDriveLastSynced(stamp);
+      pendingSyncRef.current = false;
+      try {
+        localStorage.setItem(STORAGE_KEYS.driveLastSynced, stamp);
+      } catch {
+        // ignore
+      }
+      showToast('Pulled workspace from Google Drive');
+      logActivity('backup', 'Pulled workspace from Google Drive');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sync download failed.';
+      if (msg === 'AUTH_EXPIRED') {
+        setDriveConnected(false);
+        setDriveError('Google Drive session expired. Please sign in again.');
+      } else {
+        setDriveError(msg);
+        showToast(msg);
+      }
+    } finally {
+      setDriveSyncing(false);
+    }
+  }, [isOnline, libraries, recordsByLibrary, savedCharts, logActivity, showToast]);
+
+  const handleConnectDrive = useCallback(async () => {
+    setDriveSyncing(true);
+    setDriveError(null);
+    try {
+      const { user, accessToken } = await signInForDriveSync();
+      setDriveConnected(true);
+      setDriveUserEmail(user.email || null);
+      setDriveAutoSync(true);
+      showToast(`Connected Google Drive (${user.email || 'account'})`);
+
+      // Check if an existing sync file is present in appDataFolder
+      try {
+        const existing = await pullFromGoogleDrive(accessToken);
+        if (existing) {
+          showToast('Cloud copy found on Drive — Pull or Push from Device Sync.');
+        } else {
+          const envelope: SyncEnvelope = {
+            version: 1,
+            updatedAt: new Date().toISOString(),
+            libraries,
+            recordsByLibrary,
+            savedCharts,
+          };
+          const res = await pushToGoogleDrive(accessToken, envelope);
+          setDriveLastSynced(res.modifiedTime);
+          try {
+            localStorage.setItem(STORAGE_KEYS.driveLastSynced, res.modifiedTime);
+          } catch {
+            // ignore
+          }
+          showToast('Initial workspace synced to Google Drive');
+          logActivity('backup', 'Initialized Google Drive device sync');
+        }
+      } catch {
+        // Connected cleanly; user can trigger manual sync if needed
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not sign in with Google.';
+      if (!/popup-closed-by-user/i.test(msg)) {
+        setDriveError(msg);
+      }
+    } finally {
+      setDriveSyncing(false);
+    }
+  }, [libraries, recordsByLibrary, savedCharts, logActivity, showToast]);
+
+  const handleDisconnectDrive = useCallback(async () => {
+    try {
+      await disconnectDriveSync();
+    } finally {
+      setDriveConnected(false);
+      setDriveUserEmail(null);
+      setDriveError(null);
+      pendingSyncRef.current = false;
+      showToast('Disconnected Google Drive sync');
+    }
+  }, [showToast]);
+
+  // Debounced auto-sync when online after local data changes
+  useEffect(() => {
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      return;
+    }
+    if (skipNextAutoPushRef.current) {
+      skipNextAutoPushRef.current = false;
+      return;
+    }
+    dataChangedRef.current = true;
+    if (!driveConnected || !driveAutoSync) return;
+    if (!isOnline) {
+      pendingSyncRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (dataChangedRef.current) {
+        dataChangedRef.current = false;
+        void handlePushDrive(true);
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [libraries, recordsByLibrary, savedCharts, driveConnected, driveAutoSync, isOnline, handlePushDrive]);
+
+  // Automatically flush pending sync when coming back online
+  useEffect(() => {
+    if (isOnline && driveConnected && driveAutoSync && pendingSyncRef.current) {
+      pendingSyncRef.current = false;
+      void handlePushDrive(true);
+    }
+  }, [isOnline, driveConnected, driveAutoSync, handlePushDrive]);
 
   /* ---- Navigation ---- */
 
@@ -210,7 +556,6 @@ export default function App() {
           __updatedAt: now,
           ...draft,
         };
-        setDrawerState({ libraryId, recordId: newRow.__id, isNew: false });
         return { ...prev, [libraryId]: [newRow, ...current] };
       }
       return {
@@ -220,6 +565,9 @@ export default function App() {
         ),
       };
     });
+    // Dismiss the current entry form once saved so it no longer appears as unsaved
+    setDrawerState(null);
+    showToast(isNew ? 'Record created' : 'Record saved');
   };
 
   const handleUpdateRecordField = (
@@ -261,6 +609,65 @@ export default function App() {
       return next;
     });
     setDrawerState(null);
+    showToast('Record deleted');
+  };
+
+  const handleBulkDelete = (libraryId: string, recordIds: string[]) => {
+    if (recordIds.length === 0) return;
+    const idSet = new Set(recordIds);
+    setRecordsByLibrary((prev) => {
+      const next: Record<string, RecordRow[]> = {
+        ...prev,
+        [libraryId]: (prev[libraryId] || []).filter((r) => !idSet.has(r.__id)),
+      };
+      libraries.forEach((otherLib) => {
+        otherLib.fields.forEach((f) => {
+          if (f.type === 'relation' && f.options?.targetLibraryId === libraryId) {
+            const rows = next[otherLib.id] || [];
+            if (f.options.onDelete === 'CASCADE') {
+              next[otherLib.id] = rows.filter((r) => !idSet.has(String(r[f.key] ?? '')));
+            } else if (f.options.onDelete === 'SET NULL' || !f.options.onDelete) {
+              next[otherLib.id] = rows.map((r) =>
+                idSet.has(String(r[f.key] ?? '')) ? { ...r, [f.key]: '' } : r
+              );
+            }
+          }
+        });
+      });
+      return next;
+    });
+    if (drawerState && drawerState.libraryId === libraryId && drawerState.recordId && idSet.has(drawerState.recordId)) {
+      setDrawerState(null);
+    }
+    showToast(`Deleted ${recordIds.length} record${recordIds.length === 1 ? '' : 's'}`);
+    const libName = libraries.find((l) => l.id === libraryId)?.name || 'library';
+    logActivity('library', `Deleted ${recordIds.length} records from ${libName}`);
+  };
+
+  const handleBulkDuplicate = (libraryId: string, recordIds: string[]) => {
+    if (recordIds.length === 0) return;
+    const now = new Date().toISOString();
+    const idSet = new Set(recordIds);
+    setRecordsByLibrary((prev) => {
+      const current = prev[libraryId] || [];
+      const clones: RecordRow[] = current
+        .filter((r) => idSet.has(r.__id))
+        .map((r) => ({
+          ...JSON.parse(JSON.stringify(r)),
+          __id: uid('rec'),
+          __createdAt: now,
+          __updatedAt: now,
+        }));
+      return { ...prev, [libraryId]: [...clones, ...current] };
+    });
+    showToast(`Copied ${recordIds.length} record${recordIds.length === 1 ? '' : 's'}`);
+  };
+
+  const handlePrintRecords = (library: LibraryDef, rows: RecordRow[], includeAttachments: boolean) => {
+    setPrintJob({ library, rows, includeAttachments });
+    window.setTimeout(() => {
+      window.print();
+    }, 150);
   };
 
   const handleDuplicateRecord = (libraryId: string, row: RecordRow) => {
@@ -276,6 +683,7 @@ export default function App() {
       [libraryId]: [clone, ...(prev[libraryId] || [])],
     }));
     setDrawerState({ libraryId, recordId: clone.__id, isNew: false });
+    showToast('Record duplicated');
   };
 
   const handleImportRecords = (libraryId: string, newRows: Record<string, CellValue>[]) => {
@@ -429,7 +837,8 @@ export default function App() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-[14px] font-bold tracking-tight">Fieldbase</span>
+            <span className="text-[14px] font-bold tracking-tight flex-1">Fieldbase</span>
+            <PWAInstallButton variant="compact" />
           </div>
         )}
 
@@ -451,203 +860,264 @@ export default function App() {
 
         {/* LIBRARY VIEW */}
         {activePage === 'library' && activeLibrary && (
-          <div className="flex-1 flex flex-col min-h-0">
-            {/* Sleek single-row Ninox header */}
-            <header className="h-14 px-3 sm:px-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-primary)] shrink-0"
-                aria-label="Open menu"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
-                  style={{ backgroundColor: activeLibrary.color }}
+          activeLibrary.passwordHash && !unlockedLibraryIds.has(activeLibrary.id) ? (
+            <div className="flex-1 flex flex-col min-h-0">
+              <div className="lg:hidden h-12 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-primary)]"
+                  aria-label="Open menu"
                 >
-                  <LibraryIcon name={activeLibrary.icon} className="w-4 h-4" />
+                  <Menu className="w-5 h-5" />
+                </button>
+                <span className="text-[14px] font-bold tracking-tight flex-1 truncate">
+                  {activeLibrary.name}
+                </span>
+                <PWAInstallButton variant="compact" />
+              </div>
+              <LibraryLockScreen
+                library={activeLibrary}
+                onUnlock={() => {
+                  setUnlockedLibraryIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(activeLibrary.id);
+                    return next;
+                  });
+                }}
+                onBackHome={() => handleNavigate('home')}
+              />
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col min-h-0">
+              {/* Sleek single-row Ninox header */}
+              <header className="h-14 px-3 sm:px-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="lg:hidden w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-primary)] shrink-0"
+                  aria-label="Open menu"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
+                    style={{ backgroundColor: activeLibrary.color }}
+                  >
+                    <LibraryIcon name={activeLibrary.icon} className="w-4 h-4" />
+                  </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => handleNavigate('home')}
+                      className="hidden sm:inline text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      Libraries
+                    </button>
+                    <span className="hidden sm:inline text-[var(--text-faint)]">/</span>
+                    <h1 className="text-[15.5px] font-bold tracking-tight text-[var(--text-primary)] truncate">
+                      {activeLibrary.name}
+                    </h1>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 min-w-0">
+
+                {/* Segmented view switcher */}
+                <nav
+                  aria-label="Library views"
+                  className="hidden md:flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 ml-3 shrink-0"
+                >
+                  {VIEW_TABS.map((t) => {
+                    const active = activeView === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setActiveView(t.id)}
+                        className={`h-7 px-2.5 rounded-md text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-all ${
+                          active
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {t.icon}
+                        <span>{t.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="ml-auto flex items-center gap-2 shrink-0">
+                  {activeLibrary.passwordHash && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlockedLibraryIds((prev) => {
+                          const next = new Set(prev);
+                          next.delete(activeLibrary.id);
+                          return next;
+                        });
+                        setDrawerState(null);
+                      }}
+                      className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      title="Lock this library"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Lock</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handleNavigate('home')}
-                    className="hidden sm:inline text-[13px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                    onClick={() => setDesignerLibId(activeLibrary.id)}
+                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    title="Edit fields and library settings"
                   >
-                    Libraries
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Design</span>
                   </button>
-                  <span className="hidden sm:inline text-[var(--text-faint)]">/</span>
-                  <h1 className="text-[15.5px] font-bold tracking-tight text-[var(--text-primary)] truncate">
-                    {activeLibrary.name}
-                  </h1>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDrawerState({
+                        libraryId: activeLibrary.id,
+                        recordId: null,
+                        isNew: true,
+                      })
+                    }
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span className="hidden sm:inline">New {activeLibrary.singularName}</span>
+                  </button>
                 </div>
+              </header>
+
+              {/* Mobile view switcher bar */}
+              <div className="md:hidden flex items-center gap-1 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto shrink-0">
+                {VIEW_TABS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setActiveView(t.id)}
+                    className={`h-7 px-2.5 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                      activeView === t.id
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {t.icon}
+                    <span>{t.label}</span>
+                  </button>
+                ))}
               </div>
 
-              {/* Segmented view switcher */}
-              <nav
-                aria-label="Library views"
-                className="hidden md:flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 ml-3 shrink-0"
-              >
-                {VIEW_TABS.map((t) => {
-                  const active = activeView === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setActiveView(t.id)}
-                      className={`h-7 px-2.5 rounded-md text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-all ${
-                        active
-                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {t.icon}
-                      <span>{t.label}</span>
-                    </button>
-                  );
-                })}
-              </nav>
+              {/* Active view content */}
+              <div className="flex-1 min-h-0 flex flex-col">
+                {activeView === 'table' && (
+                  <LibraryTableView
+                    library={activeLibrary}
+                    records={recordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={libraries}
+                    allRecords={recordsByLibrary}
+                    activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
+                    onSelectRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                    onNewRecord={(preset) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
+                    }
+                    onUpdateRecordField={(rowId, fieldKey, value) =>
+                      handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
+                    }
+                    onJumpToRecord={handleJumpToRecord}
+                    onBulkDelete={(ids) => handleBulkDelete(activeLibrary.id, ids)}
+                    onBulkDuplicate={(ids) => handleBulkDuplicate(activeLibrary.id, ids)}
+                    onPrintRecords={(rows, includeAttachments) =>
+                      handlePrintRecords(activeLibrary, rows, includeAttachments)
+                    }
+                    onNotify={showToast}
+                  />
+                )}
 
-              <div className="ml-auto flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setDesignerLibId(activeLibrary.id)}
-                  className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
-                  title="Edit fields and library settings"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Design</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDrawerState({
-                      libraryId: activeLibrary.id,
-                      recordId: null,
-                      isNew: true,
-                    })
-                  }
-                  className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span className="hidden sm:inline">New {activeLibrary.singularName}</span>
-                </button>
+                {activeView === 'kanban' && (
+                  <LibraryKanbanView
+                    library={activeLibrary}
+                    records={recordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={libraries}
+                    allRecords={recordsByLibrary}
+                    activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
+                    onSelectRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                    onNewRecord={(preset) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
+                    }
+                    onUpdateRecordField={(rowId, fieldKey, value) =>
+                      handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
+                    }
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeView === 'gallery' && (
+                  <LibraryGalleryView
+                    library={activeLibrary}
+                    records={recordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={libraries}
+                    allRecords={recordsByLibrary}
+                    activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
+                    onSelectRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                    onNewRecord={(preset) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
+                    }
+                    onUpdateRecordField={(rowId, fieldKey, value) =>
+                      handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
+                    }
+                    onJumpToRecord={handleJumpToRecord}
+                    onBulkDelete={(ids) => handleBulkDelete(activeLibrary.id, ids)}
+                    onBulkDuplicate={(ids) => handleBulkDuplicate(activeLibrary.id, ids)}
+                    onPrintRecords={(rows, includeAttachments) =>
+                      handlePrintRecords(activeLibrary, rows, includeAttachments)
+                    }
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeView === 'calendar' && (
+                  <CalendarView
+                    mode="library"
+                    library={activeLibrary}
+                    allLibraries={libraries}
+                    allRecords={recordsByLibrary}
+                    onOpenRecord={(libId, row) => handleJumpToRecord(libId, row.__id)}
+                    onNewRecordForDate={(libId, fieldKey, isoDate) =>
+                      setDrawerState({
+                        libraryId: libId,
+                        recordId: null,
+                        isNew: true,
+                        preset: { [fieldKey]: isoDate },
+                      })
+                    }
+                  />
+                )}
+
+                {activeView === 'charts' && (
+                  <LibraryChartsPanel
+                    mode="library"
+                    library={activeLibrary}
+                    allLibraries={libraries}
+                    allRecords={recordsByLibrary}
+                    savedCharts={savedCharts}
+                    onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
+                    onDeleteChart={(id) => setSavedCharts((prev) => prev.filter((x) => x.id !== id))}
+                  />
+                )}
               </div>
-            </header>
-
-            {/* Mobile view switcher bar */}
-            <div className="md:hidden flex items-center gap-1 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto shrink-0">
-              {VIEW_TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveView(t.id)}
-                  className={`h-7 px-2.5 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
-                    activeView === t.id
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {t.icon}
-                  <span>{t.label}</span>
-                </button>
-              ))}
             </div>
-
-            {/* Active view content */}
-            <div className="flex-1 min-h-0 flex flex-col">
-              {activeView === 'table' && (
-                <LibraryTableView
-                  library={activeLibrary}
-                  records={recordsByLibrary[activeLibrary.id] || []}
-                  allLibraries={libraries}
-                  allRecords={recordsByLibrary}
-                  activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
-                  onSelectRecord={(row) =>
-                    setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
-                  }
-                  onNewRecord={(preset) =>
-                    setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
-                  }
-                  onUpdateRecordField={(rowId, fieldKey, value) =>
-                    handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
-                  }
-                  onJumpToRecord={handleJumpToRecord}
-                />
-              )}
-
-              {activeView === 'kanban' && (
-                <LibraryKanbanView
-                  library={activeLibrary}
-                  records={recordsByLibrary[activeLibrary.id] || []}
-                  allLibraries={libraries}
-                  allRecords={recordsByLibrary}
-                  activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
-                  onSelectRecord={(row) =>
-                    setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
-                  }
-                  onNewRecord={(preset) =>
-                    setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
-                  }
-                  onUpdateRecordField={(rowId, fieldKey, value) =>
-                    handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
-                  }
-                />
-              )}
-
-              {activeView === 'gallery' && (
-                <LibraryGalleryView
-                  library={activeLibrary}
-                  records={recordsByLibrary[activeLibrary.id] || []}
-                  allLibraries={libraries}
-                  allRecords={recordsByLibrary}
-                  activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
-                  onSelectRecord={(row) =>
-                    setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
-                  }
-                  onNewRecord={(preset) =>
-                    setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
-                  }
-                  onUpdateRecordField={(rowId, fieldKey, value) =>
-                    handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
-                  }
-                  onJumpToRecord={handleJumpToRecord}
-                />
-              )}
-
-              {activeView === 'calendar' && (
-                <CalendarView
-                  mode="library"
-                  library={activeLibrary}
-                  allLibraries={libraries}
-                  allRecords={recordsByLibrary}
-                  onOpenRecord={(libId, row) => handleJumpToRecord(libId, row.__id)}
-                  onNewRecordForDate={(libId, fieldKey, isoDate) =>
-                    setDrawerState({
-                      libraryId: libId,
-                      recordId: null,
-                      isNew: true,
-                      preset: { [fieldKey]: isoDate },
-                    })
-                  }
-                />
-              )}
-
-              {activeView === 'charts' && (
-                <LibraryChartsPanel
-                  mode="library"
-                  library={activeLibrary}
-                  allLibraries={libraries}
-                  allRecords={recordsByLibrary}
-                  savedCharts={savedCharts}
-                  onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
-                  onDeleteChart={(id) => setSavedCharts((prev) => prev.filter((x) => x.id !== id))}
-                />
-              )}
-            </div>
-          </div>
+          )
         )}
 
         {/* GLOBAL CALENDAR */}
@@ -689,8 +1159,23 @@ export default function App() {
             onImportRecords={handleImportRecords}
             onLogActivity={logActivity}
             onResetWorkspace={handleResetWorkspace}
+            driveUserEmail={driveUserEmail}
+            driveConnected={driveConnected}
+            driveAutoSync={driveAutoSync}
+            driveSyncing={driveSyncing}
+            driveLastSynced={driveLastSynced}
+            driveError={driveError}
+            isOnline={isOnline}
+            onConnectDrive={handleConnectDrive}
+            onDisconnectDrive={handleDisconnectDrive}
+            onToggleDriveAutoSync={() => setDriveAutoSync((v) => !v)}
+            onPushDrive={() => handlePushDrive(false)}
+            onPullDrive={handlePullDrive}
           />
         )}
+
+        {/* ABOUT & SUPPORT */}
+        {activePage === 'about' && <AboutPage />}
       </div>
 
       {/* Ninox-style slide-over Record Inspector Drawer */}
@@ -749,6 +1234,75 @@ export default function App() {
           }}
           onCreate={handleCreateLibrary}
         />
+      )}
+      {/* Offline indicator banner */}
+      <OfflineIndicator />
+
+      {/* Transient toast notification */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-[80] flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl text-[13px] font-medium text-[var(--text-primary)] print:hidden"
+        >
+          <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Printable PDF Export root (hidden on screen, rendered by @media print) */}
+      {printJob && (
+        <div id="fb-print-root" className="hidden print:block p-6 bg-white text-black space-y-6">
+          <div className="border-b border-gray-300 pb-3">
+            <h1 className="text-xl font-bold">{printJob.library.name}</h1>
+            <p className="text-xs text-gray-600">
+              Exported {printJob.rows.length} record{printJob.rows.length === 1 ? '' : 's'} ·{' '}
+              {new Date().toLocaleString()}
+            </p>
+          </div>
+          {printJob.rows.map((row) => (
+            <div key={row.__id} className="border border-gray-300 rounded-lg p-4 space-y-2 break-inside-avoid">
+              <h2 className="text-base font-bold">
+                {summarizeRecordTitle(printJob.library, row)}
+              </h2>
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
+                {printJob.library.fields.map((f) => {
+                  const val = row[f.key];
+                  if (val === undefined || val === null || val === '') return null;
+                  if (f.type === 'password') {
+                    return (
+                      <div key={f.id}>
+                        <span className="font-semibold text-gray-600">{f.label}: </span>
+                        <span>••••••••</span>
+                      </div>
+                    );
+                  }
+                  if (isMediaAsset(val)) {
+                    if (!printJob.includeAttachments) return null;
+                    const asset = val as MediaAsset;
+                    return (
+                      <div key={f.id} className="col-span-2 pt-1">
+                        <div className="font-semibold text-gray-600">{f.label}: {asset.name}</div>
+                        {asset.mime.startsWith('image/') && asset.dataUrl && (
+                          <img
+                            src={asset.dataUrl}
+                            alt={asset.name}
+                            className="mt-1 max-h-40 rounded border border-gray-200 object-contain"
+                          />
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={f.id} className={f.type === 'textarea' ? 'col-span-2' : ''}>
+                      <span className="font-semibold text-gray-600">{f.label}: </span>
+                      <span className="whitespace-pre-wrap">{String(val)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

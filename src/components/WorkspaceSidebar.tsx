@@ -18,11 +18,14 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  Info,
+  KeyRound,
 } from 'lucide-react';
 import { LibraryDef, RecordRow } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 
-export type WorkspacePage = 'home' | 'library' | 'calendar' | 'charts' | 'settings';
+export type WorkspacePage = 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about';
 
 interface WorkspaceSidebarProps {
   libraries: LibraryDef[];
@@ -101,6 +104,12 @@ export function WorkspaceSidebar({
           <LibraryIcon name={lib.icon} className="w-3.5 h-3.5" />
         </span>
         <span className="truncate flex-1 text-left">{lib.name}</span>
+        {lib.passwordHash && (
+          <KeyRound
+            className="w-3 h-3 text-[#1d5ce0] dark:text-[#4f8bff] shrink-0"
+            aria-label="Password protected"
+          />
+        )}
         {lib.locked && (
           <Lock
             className="w-3 h-3 text-[#667085] dark:text-[#64748b] shrink-0"
@@ -203,6 +212,17 @@ export function WorkspaceSidebar({
             <Settings className="w-4 h-4 shrink-0" />
             <span>Settings</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate('about');
+              onCloseMobile();
+            }}
+            className={navItemClass(activePage === 'about')}
+          >
+            <Info className="w-4 h-4 shrink-0" />
+            <span>About</span>
+          </button>
         </div>
 
         {/* My Libraries (User-created) */}
@@ -282,6 +302,7 @@ export function WorkspaceSidebar({
           <Plus className="w-4 h-4" />
           <span>New Library</span>
         </button>
+        <PWAInstallButton variant="sidebar" />
         <button
           type="button"
           onClick={onToggleDarkMode}

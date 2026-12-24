@@ -5,6 +5,7 @@
   :root {
     --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
     --canvas: #f7f8fa;
     --surface: #ffffff;
     --surface-subtle: #f1f3f6;
@@ -16,6 +17,25 @@
     --accent: #1d5ce0;
     --accent-hover: #1649b5;
     --accent-soft: #eef4ff;
+
+    /* Semantic aliases used across workspace components */
+    --bg-canvas: #f7f8fa;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f1f3f6;
+    --bg-elevated: #ffffff;
+    --bg-hover: #f2f4f7;
+    --border-default: #e4e7ec;
+    --border-subtle: #eaecf0;
+    --text-primary: #101828;
+    --text-secondary: #475467;
+    --text-muted: #667085;
+    --text-faint: #98a2b3;
+    --success: #15803d;
+    --success-soft: #ecfdf3;
+    --danger: #d92d20;
+    --danger-soft: #fef3f2;
+    --warning: #b54708;
+    --warning-soft: #fffaeb;
   }
 
   .dark {
@@ -30,14 +50,32 @@
     --accent: #4f8bff;
     --accent-hover: #699cff;
     --accent-soft: #172642;
+
+    --bg-canvas: #0b0f17;
+    --bg-surface: #131926;
+    --bg-subtle: #1b2333;
+    --bg-elevated: #182030;
+    --bg-hover: #1f293d;
+    --border-default: #232c3f;
+    --border-subtle: #1c2435;
+    --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --text-faint: #64748b;
+    --success: #4ade80;
+    --success-soft: #0f291e;
+    --danger: #f87171;
+    --danger-soft: #311519;
+    --warning: #fbbf24;
+    --warning-soft: #2e210b;
   }
 
   html,
   body,
   #root {
     height: 100%;
-    background-color: var(--canvas);
-    color: var(--ink);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -55,6 +93,25 @@
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #fb-print-root,
+  #fb-print-root * {
+    visibility: visible;
+  }
+  #fb-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff !important;
+    color: #111827 !important;
+    padding: 24px;
   }
 }
 

@@ -2,18 +2,90 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fieldbase — Database &amp; Library Workspace</title>
-    <meta name="description" content="Structured local-first database workspace inspired by Ninox and Memento. Build libraries, visual forms, linked records, Kanban boards, calendars, charts, and media fields." />
-    <meta property="og:title" content="Fieldbase — Database &amp; Library Workspace" />
-    <meta property="og:description" content="Structured local-first database workspace inspired by Ninox and Memento. Build libraries, visual forms, linked records, Kanban boards, calendars, charts, and media fields." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Fieldbase — Local-First Database &amp; Library Manager</title>
+    <meta
+      name="description"
+      content="Organize custom libraries, forms, linked records, Markdown notes, attachments, Kanban boards, and charts in Fieldbase with optional Google Drive sync."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#1d5ce0" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Fieldbase" />
+    <meta name="author" content="Fieldbase" />
+
+    <!-- OpenGraph -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Fieldbase" />
+    <meta property="og:title" content="Fieldbase — Local-First Database &amp; Library Manager" />
+    <meta
+      property="og:description"
+      content="Organize custom libraries, forms, linked records, Markdown notes, attachments, Kanban boards, and charts in Fieldbase with optional Google Drive sync."
+    />
+    <meta property="og:image" content="/pwa-512x512.png" />
+
+    <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Fieldbase — Local-First Database &amp; Library Manager" />
+    <meta
+      name="twitter:description"
+      content="Organize custom libraries, forms, linked records, Markdown notes, attachments, Kanban boards, and charts in Fieldbase with optional Google Drive sync."
+    />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
+
+    <!-- Icons -->
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+    <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Schema.org Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Fieldbase",
+        "alternateName": "Fieldbase Database Manager",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "All",
+        "description": "Local-first database manager for structured libraries, custom forms, linked records, Markdown notes, media attachments, Kanban boards, calendars, charts, and optional Google Drive sync.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "email": "mailto:wongan121314@gmail.com"
+        },
+        "featureList": [
+          "Custom libraries and templates",
+          "Table, Kanban, Gallery, Calendar, and Chart views",
+          "Markdown notes with preview",
+          "Barcode/QR, Password, Lookup, and Rollup fields",
+          "Optional password-protected libraries",
+          "Installable Progressive Web App (PWA)",
+          "Optional cross-device sync via Google Drive"
+        ]
+      }
+    </script>
   </head>
   <body>
+    <noscript>
+      <div style="padding: 2rem; font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto;">
+        <h1>Fieldbase — Local-First Database &amp; Library Manager</h1>
+        <p>Fieldbase lets you build structured libraries, custom forms, linked records, Markdown notes, Kanban boards, calendars, and charts with optional Google Drive sync. Please enable JavaScript to launch the interactive workspace.</p>
+        <p>Support &amp; feedback: <a href="mailto:wongan121314@gmail.com">wongan121314@gmail.com</a></p>
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

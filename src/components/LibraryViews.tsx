@@ -9,10 +9,14 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Copy,
+  Download,
   ExternalLink,
+  Eye,
   FileText,
   Filter,
   Image as ImageIcon,
@@ -22,8 +26,11 @@ import {
   Phone,
   Plus,
   Search,
+  Share2,
   SlidersHorizontal,
+  Square,
   Star,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
@@ -33,8 +40,10 @@ import {
   FieldDef,
   FilterCondition,
   LibraryDef,
+  MediaAsset,
   RecordRow,
   SortRule,
+  applyPrefixSuffix,
   formatNumberDisplay,
   getChoicesForField,
   getTitleField,
@@ -46,7 +55,12 @@ import {
   uid,
 } from '../types/database';
 import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
+import { parseSafeInlineCss } from '../utils/security';
 import { LibraryIcon } from './LibraryIcon';
+import { AttachmentPreviewModal } from './AttachmentPreviewModal';
+import { MarkdownPreviewModal } from './MarkdownRenderer';
+import { BarcodePreviewSvg } from './BarcodeField';
+import { resolveLookupOrRollup } from './RecordDrawer';
 
 export interface SharedViewProps {
   library: LibraryDef;
@@ -58,6 +72,10 @@ export interface SharedViewProps {
   onNewRecord: (preset?: Record<string, CellValue>) => void;
   onUpdateRecordField: (rowId: string, fieldKey: string, value: CellValue) => void;
   onJumpToRecord?: (libraryId: string, recordId: string) => void;
+  onBulkDelete?: (recordIds: string[]) => void;
+  onBulkDuplicate?: (recordIds: string[]) => void;
+  onPrintRecords?: (rows: RecordRow[], includeAttachments: boolean) => void;
+  onNotify?: (message: string) => void;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -78,6 +96,9 @@ export function resolveFieldDisplayValue(
     if (typeof res.value === 'boolean') return res.value ? 1 : 0;
     return res.value ?? '';
   }
+  if (field.type === 'lookup' || field.type === 'rollup') {
+    return resolveLookupOrRollup(field, row, row.__id, allLibraries, allRecords);
+  }
   const raw = row[field.key];
   if (field.type === 'relation' && raw && typeof raw === 'string') {
     const targetId = field.options?.targetLibraryId;
@@ -87,7 +108,12 @@ export function resolveFieldDisplayValue(
     const targetRow = targetRows.find((r) => r.__id === raw);
     if (targetLib && targetRow) {
       const displayKey = field.options?.displayField;
-      if (displayKey && targetRow[displayKey] !== undefined && targetRow[displayKey] !== null && targetRow[displayKey] !== '') {
+      if (
+        displayKey &&
+        targetRow[displayKey] !== undefined &&
+        targetRow[displayKey] !== null &&
+        targetRow[displayKey] !== ''
+      ) {
         return String(targetRow[displayKey]);
       }
       return summarizeRecordTitle(targetLib, targetRow);
@@ -98,11 +124,7 @@ export function resolveFieldDisplayValue(
 }
 
 function getChoiceDotColor(field: FieldDef, value: string): string {
-  return (
-    field.options?.choiceColors?.[value] ||
-    CHOICE_DOT_COLORS[value] ||
-    '#667085'
-  );
+  return field.options?.choiceColors?.[value] || CHOICE_DOT_COLORS[value] || '#667085';
 }
 
 function getStringForSearch(
@@ -131,6 +153,7 @@ function applyFiltersAndSort(
   let list = records.filter((row) => {
     if (q) {
       const matched = library.fields.some((f) =>
+        f.type !== 'password' &&
         getStringForSearch(f, row, allLibraries, allRecords).toLowerCase().includes(q)
       );
       if (!matched) return false;
@@ -162,17 +185,13 @@ function applyFiltersAndSort(
         const b = Number(flt.value);
         if (Number.isFinite(a) && Number.isFinite(b)) {
           if (!(a > b)) return false;
-        } else if (!(textVal > flt.value)) {
-          return false;
-        }
+        } else if (!(textVal > flt.value)) return false;
       } else if (flt.op === 'lt') {
         const a = Number(raw);
         const b = Number(flt.value);
         if (Number.isFinite(a) && Number.isFinite(b)) {
           if (!(a < b)) return false;
-        } else if (!(textVal < flt.value)) {
-          return false;
-        }
+        } else if (!(textVal < flt.value)) return false;
       }
     }
     return true;
@@ -191,7 +210,7 @@ function applyFiltersAndSort(
         if (emptyB) return -1;
         let cmp = 0;
         if (
-          ['integer', 'real', 'range', 'rating', 'duration', 'checkbox', 'formula'].includes(
+          ['integer', 'real', 'range', 'rating', 'duration', 'checkbox', 'formula', 'rollup'].includes(
             field.type
           ) &&
           Number.isFinite(Number(va)) &&
@@ -211,8 +230,75 @@ function applyFiltersAndSort(
   return list;
 }
 
+function downloadBlob(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function buildRecordsTextExport(
+  library: LibraryDef,
+  rows: RecordRow[],
+  allLibraries: LibraryDef[],
+  allRecords: Record<string, RecordRow[]>,
+  includeAttachments: boolean
+): string {
+  return rows
+    .map((row, idx) => {
+      const lines = [`=== ${library.singularName} #${idx + 1}: ${summarizeRecordTitle(library, row)} ===`];
+      library.fields.forEach((f) => {
+        if (f.type === 'password') return;
+        const val = resolveFieldDisplayValue(f, row, allLibraries, allRecords);
+        if (val === null || val === undefined || val === '') return;
+        if (isMediaAsset(val)) {
+          if (includeAttachments) {
+            lines.push(`${f.label}: [Attachment] ${val.name} (${val.mime || 'file'})`);
+          }
+          return;
+        }
+        lines.push(`${f.label}: ${typeof val === 'object' ? JSON.stringify(val) : String(val)}`);
+      });
+      return lines.join('\n');
+    })
+    .join('\n\n');
+}
+
+function buildRecordsCsvExport(
+  library: LibraryDef,
+  rows: RecordRow[],
+  allLibraries: LibraryDef[],
+  allRecords: Record<string, RecordRow[]>,
+  includeAttachments: boolean
+): string {
+  const fields = library.fields.filter(
+    (f) => f.type !== 'password' && (includeAttachments || !['file', 'camera', 'audio', 'video', 'signature'].includes(f.type))
+  );
+  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const lines = [fields.map((f) => esc(f.label)).join(',')];
+  rows.forEach((row) => {
+    lines.push(
+      fields
+        .map((f) => {
+          const val = resolveFieldDisplayValue(f, row, allLibraries, allRecords);
+          if (val === null || val === undefined) return '';
+          if (isMediaAsset(val)) return esc(val.name || 'attachment');
+          if (typeof val === 'object') return esc(JSON.stringify(val));
+          return esc(String(val));
+        })
+        .join(',')
+    );
+  });
+  return lines.join('\n');
+}
+
 /* -------------------------------------------------------------------------- */
-/* Compact Cell Renderer                                                      */
+/* Compact Cell Renderer (with clickable Attachment & Markdown previews!)     */
 /* -------------------------------------------------------------------------- */
 
 function CompactCell({
@@ -221,6 +307,8 @@ function CompactCell({
   allLibraries,
   allRecords,
   onJumpToRecord,
+  onPreviewAttachment,
+  onPreviewMarkdown,
   isTitle,
 }: {
   field: FieldDef;
@@ -228,29 +316,71 @@ function CompactCell({
   allLibraries: LibraryDef[];
   allRecords: Record<string, RecordRow[]>;
   onJumpToRecord?: (libraryId: string, recordId: string) => void;
+  onPreviewAttachment?: (asset: MediaAsset, label: string) => void;
+  onPreviewMarkdown?: (title: string, content: string, row: RecordRow) => void;
   isTitle?: boolean;
 }) {
   const raw = row[field.key];
   const display = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
+  const customStyle = parseSafeInlineCss(field.options?.customCss);
 
-  if (field.type === 'formula') {
+  if (field.type === 'password') {
+    if (!raw) return <span className="text-[var(--text-faint)]">—</span>;
+    return <span className="font-mono text-[12px] tracking-widest text-[var(--text-muted)]">••••••••</span>;
+  }
+
+  if (field.type === 'barcode') {
+    if (!raw || typeof raw === 'object') return <span className="text-[var(--text-faint)]">—</span>;
+    return (
+      <div className="inline-flex items-center gap-2 max-w-[200px]">
+        <BarcodePreviewSvg value={String(raw)} compact />
+        <span className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">
+          {applyPrefixSuffix(String(raw), field.options)}
+        </span>
+      </div>
+    );
+  }
+
+  if (field.type === 'formula' || field.type === 'lookup' || field.type === 'rollup') {
     if (display === '' || display === null || display === undefined) {
       return <span className="text-[var(--text-faint)]">—</span>;
     }
     const isErr = display === '#ERR';
     return (
       <span
+        style={customStyle}
         className={`font-mono text-[12.5px] tabular-nums ${
           isErr ? 'text-[var(--danger)]' : 'text-[var(--text-primary)] font-medium'
         }`}
       >
-        {typeof display === 'number' ? formatNumberDisplay(display, field.options) : String(display)}
+        {typeof display === 'number'
+          ? formatNumberDisplay(display, field.options)
+          : applyPrefixSuffix(String(display), field.options)}
       </span>
     );
   }
 
   if (raw === null || raw === undefined || raw === '') {
     return <span className="text-[var(--text-faint)]">—</span>;
+  }
+
+  if (field.type === 'textarea') {
+    const text = String(raw);
+    const mdOn = field.options?.markdown !== false;
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onPreviewMarkdown?.(field.label, text, row);
+        }}
+        title={mdOn ? 'Click to preview Markdown notes' : 'Click to view full text'}
+        className="inline-flex items-center gap-1.5 text-left text-[var(--text-primary)] hover:text-[var(--accent)] max-w-[240px] group"
+      >
+        <Eye className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-70 transition-opacity" />
+        <span className="truncate">{text.replace(/\s+/g, ' ')}</span>
+      </button>
+    );
   }
 
   if (field.type === 'checkbox') {
@@ -268,9 +398,9 @@ function CompactCell({
     const text = String(raw);
     const dot = getChoiceDotColor(field, text);
     return (
-      <span className="inline-flex items-center gap-2 text-[13px] text-[var(--text-primary)] whitespace-nowrap">
+      <span style={customStyle} className="inline-flex items-center gap-2 text-[13px] text-[var(--text-primary)] whitespace-nowrap">
         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dot }} />
-        <span className="truncate">{text}</span>
+        <span className="truncate">{applyPrefixSuffix(text, field.options)}</span>
       </span>
     );
   }
@@ -290,17 +420,15 @@ function CompactCell({
     const max = field.options?.max ?? 100;
     const unit = field.options?.unit ?? '';
     const num = Number(raw);
-    const pct = Number.isFinite(num) && max > min ? Math.max(0, Math.min(100, ((num - min) / (max - min)) * 100)) : 0;
+    const pct =
+      Number.isFinite(num) && max > min ? Math.max(0, Math.min(100, ((num - min) / (max - min)) * 100)) : 0;
     return (
       <div className="flex items-center gap-2.5 min-w-[120px] max-w-[160px]">
         <div className="flex-1 h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-          <div
-            className="h-full rounded-full bg-[var(--accent)] transition-all"
-            style={{ width: `${pct}%` }}
-          />
+          <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: `${pct}%` }} />
         </div>
-        <span className="font-mono text-[12px] tabular-nums text-[var(--text-primary)] w-11 text-right shrink-0">
-          {Number.isFinite(num) ? `${num}${unit}` : String(raw)}
+        <span className="font-mono text-[12px] tabular-nums text-[var(--text-primary)] w-12 text-right shrink-0">
+          {Number.isFinite(num) ? applyPrefixSuffix(`${num}${unit}`, field.options) : String(raw)}
         </span>
       </div>
     );
@@ -338,7 +466,7 @@ function CompactCell({
 
   if (field.type === 'integer' || field.type === 'real') {
     return (
-      <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]">
+      <span style={customStyle} className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]">
         {formatNumberDisplay(raw, field.options)}
       </span>
     );
@@ -438,27 +566,32 @@ function CompactCell({
         ? PenLine
         : FileText;
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)] truncate max-w-[180px]">
-        {field.type === 'camera' && raw.dataUrl ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onPreviewAttachment?.(raw, field.label);
+        }}
+        title="Click to preview or download attachment"
+        className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md hover:bg-[var(--accent-soft)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--accent)] truncate max-w-[190px] transition-colors"
+      >
+        {(field.type === 'camera' || field.type === 'signature' || (raw.mime || '').startsWith('image/')) &&
+        raw.dataUrl ? (
           <img
             src={raw.dataUrl}
             alt={raw.name}
             className="w-6 h-6 rounded object-cover border border-[var(--border-default)] shrink-0"
           />
         ) : (
-          <Icon className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+          <Icon className="w-3.5 h-3.5 shrink-0" />
         )}
-        <span className="truncate">{raw.name || 'Attached'}</span>
-      </span>
+        <span className="truncate underline-offset-2 hover:underline">{raw.name || 'Preview'}</span>
+      </button>
     );
   }
 
   if (typeof raw === 'object' && '__blob__' in raw) {
-    return (
-      <span className="font-mono text-[12px] text-[var(--text-muted)]">
-        BLOB ({raw.bytes} B)
-      </span>
-    );
+    return <span className="font-mono text-[12px] text-[var(--text-muted)]">BLOB ({raw.bytes} B)</span>;
   }
 
   if (field.type === 'date' || field.type === 'datetime' || field.type === 'time') {
@@ -486,17 +619,203 @@ function CompactCell({
 
   return (
     <span
+      style={customStyle}
       className={`block truncate max-w-[260px] ${
         isTitle ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-primary)]'
       }`}
     >
-      {String(raw)}
+      {applyPrefixSuffix(String(raw), field.options)}
     </span>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* Shared Toolbar for Table / Kanban / Gallery                                */
+/* Selection Action Bar (Single vs Multi-record actions)                      */
+/* -------------------------------------------------------------------------- */
+
+function SelectionActionBar({
+  library,
+  selectedRows,
+  allLibraries,
+  allRecords,
+  onClear,
+  onOpenSingle,
+  onDuplicate,
+  onDelete,
+  onPrint,
+  onNotify,
+}: {
+  library: LibraryDef;
+  selectedRows: RecordRow[];
+  allLibraries: LibraryDef[];
+  allRecords: Record<string, RecordRow[]>;
+  onClear: () => void;
+  onOpenSingle?: (row: RecordRow) => void;
+  onDuplicate?: (ids: string[]) => void;
+  onDelete?: (ids: string[]) => void;
+  onPrint?: (rows: RecordRow[], includeAttachments: boolean) => void;
+  onNotify?: (msg: string) => void;
+}) {
+  const [includeAttachments, setIncludeAttachments] = useState(true);
+  const [confirmDel, setConfirmDel] = useState(false);
+
+  if (selectedRows.length === 0) return null;
+  const isSingle = selectedRows.length === 1;
+  const ids = selectedRows.map((r) => r.__id);
+
+  const handleShare = async () => {
+    const text = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments);
+    const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
+    if (typeof nav.share === 'function') {
+      try {
+        await nav.share({
+          title: `${library.name} (${selectedRows.length})`,
+          text,
+        });
+        return;
+      } catch {
+        // user cancelled or fallback
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify?.(`Copied ${selectedRows.length} record${isSingle ? '' : 's'} to clipboard.`);
+    } catch {
+      downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}_selected.txt`, text, 'text/plain');
+      onNotify?.('Exported selected records as text file.');
+    }
+  };
+
+  return (
+    <div className="px-4 sm:px-6 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--accent)]/25 flex flex-wrap items-center gap-2 shrink-0">
+      <span className="text-[12.5px] font-semibold text-[var(--accent)] mr-1">
+        {selectedRows.length} {isSingle ? library.singularName : library.name} selected
+      </span>
+
+      <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] mr-2 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={includeAttachments}
+          onChange={(e) => setIncludeAttachments(e.target.checked)}
+          className="accent-[var(--accent)]"
+        />
+        Include attachments
+      </label>
+
+      {isSingle && onOpenSingle && (
+        <button
+          type="button"
+          onClick={() => onOpenSingle(selectedRows[0])}
+          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        >
+          Open
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={handleShare}
+        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+      >
+        <Share2 className="w-3.5 h-3.5" /> Share
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          const txt = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments);
+          downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}.txt`, txt, 'text/plain');
+          onNotify?.('Exported as Text.');
+        }}
+        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+      >
+        <Download className="w-3.5 h-3.5" /> Text
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          const csv = buildRecordsCsvExport(library, selectedRows, allLibraries, allRecords, includeAttachments);
+          downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}.csv`, csv, 'text/csv');
+          onNotify?.('Exported as CSV.');
+        }}
+        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+      >
+        <Download className="w-3.5 h-3.5" /> CSV
+      </button>
+
+      {onPrint && (
+        <button
+          type="button"
+          onClick={() => onPrint(selectedRows, includeAttachments)}
+          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+        >
+          <FileText className="w-3.5 h-3.5" /> PDF
+        </button>
+      )}
+
+      {onDuplicate && (
+        <button
+          type="button"
+          onClick={() => {
+            onDuplicate(ids);
+            onClear();
+          }}
+          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+        >
+          <Copy className="w-3.5 h-3.5" /> {isSingle ? 'Copy' : `Copy (${selectedRows.length})`}
+        </button>
+      )}
+
+      {onDelete && (
+        confirmDel ? (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onDelete(ids);
+                setConfirmDel(false);
+                onClear();
+              }}
+              className="h-7 px-2.5 rounded-md bg-[var(--danger)] text-white text-[12px] font-semibold"
+            >
+              Confirm Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDel(false)}
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px]"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmDel(true)}
+            className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--danger)]/35 text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] inline-flex items-center gap-1"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete
+          </button>
+        )
+      )}
+
+      <button
+        type="button"
+        onClick={() => {
+          setConfirmDel(false);
+          onClear();
+        }}
+        className="ml-auto h-7 px-2 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
+      >
+        <X className="w-3.5 h-3.5" /> Done
+      </button>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shared Toolbar (Search + Filter + Sort + Select + Columns)                 */
 /* -------------------------------------------------------------------------- */
 
 function ViewToolbar({
@@ -505,8 +824,12 @@ function ViewToolbar({
   onSearchChange,
   filters,
   onFiltersChange,
+  sort,
+  onSortChange,
   totalCount,
   filteredCount,
+  selectionMode,
+  onToggleSelectionMode,
   showColumnButton,
   visibleCols,
   onToggleCol,
@@ -518,8 +841,12 @@ function ViewToolbar({
   onSearchChange: (v: string) => void;
   filters: FilterCondition[];
   onFiltersChange: (next: FilterCondition[]) => void;
+  sort: SortRule | null;
+  onSortChange: (next: SortRule | null) => void;
   totalCount: number;
   filteredCount: number;
+  selectionMode?: boolean;
+  onToggleSelectionMode?: () => void;
   showColumnButton?: boolean;
   visibleCols?: Set<string>;
   onToggleCol?: (key: string) => void;
@@ -542,7 +869,7 @@ function ViewToolbar({
   return (
     <div className="px-4 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-2.5 shrink-0">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[200px] max-w-[340px]">
+        <div className="relative flex-1 min-w-[180px] max-w-[300px]">
           <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-faint)] pointer-events-none" />
           <input
             type="search"
@@ -569,6 +896,53 @@ function ViewToolbar({
           )}
         </button>
 
+        {/* Sort control */}
+        <div className="inline-flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] h-8 overflow-hidden">
+          <select
+            value={sort?.fieldKey || ''}
+            onChange={(e) => {
+              const key = e.target.value;
+              onSortChange(key ? { fieldKey: key, dir: sort?.dir || 'asc' } : null);
+            }}
+            aria-label="Sort by field"
+            className="h-full pl-2.5 pr-1 text-[12.5px] text-[var(--text-secondary)] bg-transparent outline-none cursor-pointer"
+          >
+            <option value="">Sort...</option>
+            {library.fields
+              .filter((f) => f.type !== 'password')
+              .map((f) => (
+                <option key={f.id} value={f.key}>
+                  {f.label}
+                </option>
+              ))}
+          </select>
+          {sort && (
+            <button
+              type="button"
+              onClick={() => onSortChange({ ...sort, dir: sort.dir === 'asc' ? 'desc' : 'asc' })}
+              className="h-full px-2 border-l border-[var(--border-subtle)] text-[var(--accent)] hover:bg-[var(--bg-hover)] flex items-center"
+              title={sort.dir === 'asc' ? 'Ascending (click to reverse)' : 'Descending (click to reverse)'}
+            >
+              {sort.dir === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+
+        {onToggleSelectionMode && (
+          <button
+            type="button"
+            onClick={onToggleSelectionMode}
+            className={`h-8 px-2.5 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
+              selectionMode
+                ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>Select</span>
+          </button>
+        )}
+
         {showColumnButton && visibleCols && onToggleCol && onResetCols && (
           <div className="relative">
             <button
@@ -591,11 +965,7 @@ function ViewToolbar({
                     <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
                       Visible columns
                     </span>
-                    <button
-                      type="button"
-                      onClick={onResetCols}
-                      className="text-[11.5px] text-[var(--accent)] hover:underline"
-                    >
+                    <button type="button" onClick={onResetCols} className="text-[11.5px] text-[var(--accent)] hover:underline">
                       Reset
                     </button>
                   </div>
@@ -643,11 +1013,7 @@ function ViewToolbar({
           {filters.length === 0 ? (
             <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
               <span>No active filters.</span>
-              <button
-                type="button"
-                onClick={addFilter}
-                className="text-[var(--accent)] font-medium hover:underline"
-              >
+              <button type="button" onClick={addFilter} className="text-[var(--accent)] font-medium hover:underline">
                 + Add condition
               </button>
             </div>
@@ -658,11 +1024,7 @@ function ViewToolbar({
                   <select
                     value={flt.fieldKey}
                     onChange={(e) =>
-                      onFiltersChange(
-                        filters.map((x) =>
-                          x.id === flt.id ? { ...x, fieldKey: e.target.value } : x
-                        )
-                      )
+                      onFiltersChange(filters.map((x) => (x.id === flt.id ? { ...x, fieldKey: e.target.value } : x)))
                     }
                     className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
                   >
@@ -676,11 +1038,7 @@ function ViewToolbar({
                     value={flt.op}
                     onChange={(e) =>
                       onFiltersChange(
-                        filters.map((x) =>
-                          x.id === flt.id
-                            ? { ...x, op: e.target.value as FilterCondition['op'] }
-                            : x
-                        )
+                        filters.map((x) => (x.id === flt.id ? { ...x, op: e.target.value as FilterCondition['op'] } : x))
                       )
                     }
                     className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
@@ -698,11 +1056,7 @@ function ViewToolbar({
                       type="text"
                       value={flt.value}
                       onChange={(e) =>
-                        onFiltersChange(
-                          filters.map((x) =>
-                            x.id === flt.id ? { ...x, value: e.target.value } : x
-                          )
-                        )
+                        onFiltersChange(filters.map((x) => (x.id === flt.id ? { ...x, value: e.target.value } : x)))
                       }
                       placeholder="Value..."
                       className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] min-w-[140px]"
@@ -712,25 +1066,16 @@ function ViewToolbar({
                     type="button"
                     onClick={() => onFiltersChange(filters.filter((x) => x.id !== flt.id))}
                     className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)]"
-                    aria-label="Remove filter"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
               <div className="flex items-center gap-3 text-[12px]">
-                <button
-                  type="button"
-                  onClick={addFilter}
-                  className="text-[var(--accent)] font-medium hover:underline"
-                >
+                <button type="button" onClick={addFilter} className="text-[var(--accent)] font-medium hover:underline">
                   + Add condition
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onFiltersChange([])}
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
+                <button type="button" onClick={() => onFiltersChange([])} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                   Clear all
                 </button>
               </div>
@@ -743,7 +1088,7 @@ function ViewToolbar({
 }
 
 /* -------------------------------------------------------------------------- */
-/* 1. TABLE VIEW (High-density grid + summary totals row)                     */
+/* 1. TABLE VIEW                                                              */
 /* -------------------------------------------------------------------------- */
 
 export function LibraryTableView({
@@ -755,11 +1100,19 @@ export function LibraryTableView({
   onSelectRecord,
   onNewRecord,
   onJumpToRecord,
+  onBulkDelete,
+  onBulkDuplicate,
+  onPrintRecords,
+  onNotify,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
   const [sort, setSort] = useState<SortRule | null>(null);
   const [customHidden, setCustomHidden] = useState<Record<string, boolean>>({});
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [previewAsset, setPreviewAsset] = useState<{ asset: MediaAsset; label: string } | null>(null);
+  const [previewMd, setPreviewMd] = useState<{ title: string; content: string; row: RecordRow } | null>(null);
 
   const visibleColsSet = useMemo(() => {
     const s = new Set<string>();
@@ -786,6 +1139,13 @@ export function LibraryTableView({
     [records, library, search, filters, sort, allLibraries, allRecords]
   );
 
+  const selectedRows = useMemo(
+    () => filtered.filter((r) => selectedIds.has(r.__id)),
+    [filtered, selectedIds]
+  );
+
+  const allSelected = filtered.length > 0 && selectedRows.length === filtered.length;
+
   const toggleSort = (fieldKey: string) => {
     setSort((prev) => {
       if (!prev || prev.fieldKey !== fieldKey) return { fieldKey, dir: 'asc' };
@@ -802,9 +1162,18 @@ export function LibraryTableView({
     });
   };
 
+  const toggleRowSelection = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const computeColumnSummary = (field: FieldDef): string | null => {
     if (filtered.length === 0) return null;
-    if (['integer', 'real', 'formula'].includes(field.type)) {
+    if (['integer', 'real', 'formula', 'rollup'].includes(field.type)) {
       const nums = filtered
         .map((r) => Number(resolveFieldDisplayValue(field, r, allLibraries, allRecords)))
         .filter((n) => Number.isFinite(n));
@@ -840,24 +1209,65 @@ export function LibraryTableView({
         onSearchChange={setSearch}
         filters={filters}
         onFiltersChange={setFilters}
+        sort={sort}
+        onSortChange={setSort}
         totalCount={records.length}
         filteredCount={filtered.length}
+        selectionMode={selectionMode}
+        onToggleSelectionMode={() => {
+          setSelectionMode((s) => {
+            if (s) setSelectedIds(new Set());
+            return !s;
+          });
+        }}
         showColumnButton
         visibleCols={visibleColsSet}
         onToggleCol={toggleCol}
         onResetCols={() => setCustomHidden({})}
       />
 
+      {selectionMode && (
+        <SelectionActionBar
+          library={library}
+          selectedRows={selectedRows}
+          allLibraries={allLibraries}
+          allRecords={allRecords}
+          onClear={() => {
+            setSelectedIds(new Set());
+            setSelectionMode(false);
+          }}
+          onOpenSingle={(row) => onSelectRecord(row)}
+          onDuplicate={onBulkDuplicate}
+          onDelete={onBulkDelete}
+          onPrint={onPrintRecords}
+          onNotify={onNotify}
+        />
+      )}
+
       <div className="flex-1 overflow-auto min-h-0 bg-[var(--bg-canvas)]">
         <table className="w-full border-collapse text-[13px] min-w-[640px]">
           <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)] border-b border-[var(--border-default)]">
             <tr>
               <th className="w-11 px-3 py-2.5 text-right text-[11px] font-mono font-medium text-[var(--text-faint)] select-none">
-                #
+                {selectionMode ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allSelected) setSelectedIds(new Set());
+                      else setSelectedIds(new Set(filtered.map((r) => r.__id)));
+                    }}
+                    className="inline-flex items-center justify-center text-[var(--accent)]"
+                    aria-label={allSelected ? 'Deselect all' : 'Select all'}
+                  >
+                    {allSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+                  </button>
+                ) : (
+                  '#'
+                )}
               </th>
               {visibleFields.map((field) => {
                 const active = sort?.fieldKey === field.key;
-                const isNum = ['integer', 'real', 'duration', 'formula'].includes(field.type);
+                const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
                 return (
                   <th
                     key={field.id}
@@ -892,23 +1302,15 @@ export function LibraryTableView({
           <tbody className="divide-y divide-[var(--border-subtle)] bg-[var(--bg-surface)]">
             {filtered.length === 0 ? (
               <tr>
-                <td
-                  colSpan={visibleFields.length + 1}
-                  className="py-16 px-6 text-center text-[var(--text-muted)]"
-                >
+                <td colSpan={visibleFields.length + 1} className="py-16 px-6 text-center text-[var(--text-muted)]">
                   <p className="text-[14px] font-medium text-[var(--text-primary)] mb-1">
                     {records.length === 0 ? `No ${library.name.toLowerCase()} yet` : 'No matching records'}
-                  </p>
-                  <p className="text-[13px] mb-4">
-                    {records.length === 0
-                      ? `Create your first ${library.singularName.toLowerCase()} to start building this library.`
-                      : 'Try clearing your search or filter conditions.'}
                   </p>
                   {records.length === 0 && (
                     <button
                       type="button"
                       onClick={() => onNewRecord()}
-                      className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
+                      className="mt-3 h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
                     >
                       <Plus className="w-4 h-4" />
                       New {library.singularName}
@@ -918,22 +1320,30 @@ export function LibraryTableView({
               </tr>
             ) : (
               filtered.map((row, idx) => {
-                const selected = row.__id === activeRecordId;
+                const isSelected = selectedIds.has(row.__id);
+                const isActive = row.__id === activeRecordId;
                 return (
                   <tr
                     key={row.__id}
-                    onClick={() => onSelectRecord(row)}
+                    onClick={() => {
+                      if (selectionMode) toggleRowSelection(row.__id);
+                      else onSelectRecord(row);
+                    }}
                     className={`cursor-pointer transition-colors ${
-                      selected
-                        ? 'bg-[var(--accent-soft)]'
-                        : 'hover:bg-[var(--bg-hover)]'
+                      isSelected || isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <td className="px-3 py-2.5 text-right font-mono text-[11.5px] tabular-nums text-[var(--text-faint)]">
-                      {idx + 1}
+                      {selectionMode ? (
+                        <span className="inline-flex items-center justify-center text-[var(--accent)]">
+                          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
+                        </span>
+                      ) : (
+                        idx + 1
+                      )}
                     </td>
                     {visibleFields.map((field) => {
-                      const isNum = ['integer', 'real', 'duration', 'formula'].includes(field.type);
+                      const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
                       return (
                         <td
                           key={field.id}
@@ -947,6 +1357,8 @@ export function LibraryTableView({
                             allLibraries={allLibraries}
                             allRecords={allRecords}
                             onJumpToRecord={onJumpToRecord}
+                            onPreviewAttachment={(asset, label) => setPreviewAsset({ asset, label })}
+                            onPreviewMarkdown={(title, content, r) => setPreviewMd({ title, content, row: r })}
                             isTitle={field.key === titleField?.key}
                           />
                         </td>
@@ -958,7 +1370,6 @@ export function LibraryTableView({
             )}
           </tbody>
 
-          {/* Ninox-style summary totals row */}
           {filtered.length > 0 && (
             <tfoot className="sticky bottom-0 z-10 bg-[var(--bg-subtle)] border-t border-[var(--border-default)]">
               <tr>
@@ -967,7 +1378,7 @@ export function LibraryTableView({
                 </td>
                 {visibleFields.map((field) => {
                   const summary = computeColumnSummary(field);
-                  const isNum = ['integer', 'real', 'duration', 'formula'].includes(field.type);
+                  const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
                   return (
                     <td
                       key={field.id}
@@ -984,6 +1395,22 @@ export function LibraryTableView({
           )}
         </table>
       </div>
+
+      {previewAsset && (
+        <AttachmentPreviewModal
+          asset={previewAsset.asset}
+          fieldLabel={previewAsset.label}
+          onClose={() => setPreviewAsset(null)}
+        />
+      )}
+      {previewMd && (
+        <MarkdownPreviewModal
+          title={previewMd.title}
+          content={previewMd.content}
+          onClose={() => setPreviewMd(null)}
+          onEditRecord={() => onSelectRecord(previewMd.row)}
+        />
+      )}
     </div>
   );
 }
@@ -1004,14 +1431,13 @@ export function LibraryKanbanView({
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
+  const [sort, setSort] = useState<SortRule | null>(null);
   const [dragRowId, setDragRowId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [previewAsset, setPreviewAsset] = useState<{ asset: MediaAsset; label: string } | null>(null);
+  const [previewMd, setPreviewMd] = useState<{ title: string; content: string; row: RecordRow } | null>(null);
 
-  const selectFields = useMemo(
-    () => library.fields.filter((f) => f.type === 'select'),
-    [library.fields]
-  );
-
+  const selectFields = useMemo(() => library.fields.filter((f) => f.type === 'select'), [library.fields]);
   const [selectedGroupKey, setSelectedGroupKey] = useState<string>(
     library.kanbanFieldKey || selectFields[0]?.key || ''
   );
@@ -1022,8 +1448,8 @@ export function LibraryKanbanView({
     selectFields[0];
 
   const filtered = useMemo(
-    () => applyFiltersAndSort(records, library, search, filters, null, allLibraries, allRecords),
-    [records, library, search, filters, allLibraries, allRecords]
+    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords),
+    [records, library, search, filters, sort, allLibraries, allRecords]
   );
 
   const titleField = getTitleField(library);
@@ -1065,6 +1491,8 @@ export function LibraryKanbanView({
         onSearchChange={setSearch}
         filters={filters}
         onFiltersChange={setFilters}
+        sort={sort}
+        onSortChange={setSort}
         totalCount={records.length}
         filteredCount={filtered.length}
         rightSlot={
@@ -1073,7 +1501,6 @@ export function LibraryKanbanView({
               value={groupField.key}
               onChange={(e) => setSelectedGroupKey(e.target.value)}
               className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
-              aria-label="Group board by field"
             >
               {selectFields.map((f) => (
                 <option key={f.id} value={f.key}>
@@ -1112,9 +1539,7 @@ export function LibraryKanbanView({
                   e.preventDefault();
                   setDragOverCol(null);
                   const id = e.dataTransfer.getData('text/plain') || dragRowId;
-                  if (id) {
-                    onUpdateRecordField(id, groupField.key, isNone ? '' : colKey);
-                  }
+                  if (id) onUpdateRecordField(id, groupField.key, isNone ? '' : colKey);
                   setDragRowId(null);
                 }}
                 className={`w-[292px] flex flex-col rounded-xl bg-[var(--bg-subtle)] border transition-colors max-h-full ${
@@ -1123,9 +1548,7 @@ export function LibraryKanbanView({
               >
                 <div className="px-3.5 py-3 flex items-center gap-2 shrink-0">
                   <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: dot }} />
-                  <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-                    {label}
-                  </span>
+                  <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{label}</span>
                   <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)] ml-auto">
                     {colRows.length}
                   </span>
@@ -1147,7 +1570,7 @@ export function LibraryKanbanView({
                           setDragOverCol(null);
                         }}
                         onClick={() => onSelectRecord(row)}
-                        className={`group rounded-lg bg-[var(--bg-surface)] border p-3.5 cursor-pointer transition-all ${
+                        className={`rounded-lg bg-[var(--bg-surface)] border p-3.5 cursor-pointer transition-all ${
                           selected
                             ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
                             : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:shadow-sm'
@@ -1156,7 +1579,6 @@ export function LibraryKanbanView({
                         <div className="text-[13.5px] font-semibold text-[var(--text-primary)] leading-snug mb-2">
                           {summarizeRecordTitle(library, row)}
                         </div>
-
                         <div className="space-y-1.5">
                           {cardFields.map((field) => {
                             const raw = row[field.key];
@@ -1170,27 +1592,22 @@ export function LibraryKanbanView({
                                     row={row}
                                     allLibraries={allLibraries}
                                     allRecords={allRecords}
+                                    onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
+                                    onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
                                   />
                                 </div>
                               </div>
                             );
                           })}
                         </div>
-
-                        {/* Accessible quick-move selector on hover/focus */}
                         <div
                           className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <span className="text-[11px] font-mono text-[var(--text-faint)]">
-                            {row.__id.slice(-5)}
-                          </span>
+                          <span className="text-[11px] font-mono text-[var(--text-faint)]">{row.__id.slice(-5)}</span>
                           <select
                             value={isNone ? '' : colKey}
-                            onChange={(e) =>
-                              onUpdateRecordField(row.__id, groupField.key, e.target.value)
-                            }
-                            aria-label={`Move ${summarizeRecordTitle(library, row)} to`}
+                            onChange={(e) => onUpdateRecordField(row.__id, groupField.key, e.target.value)}
                             className="text-[11.5px] text-[var(--text-secondary)] bg-transparent hover:bg-[var(--bg-subtle)] rounded px-1.5 py-0.5 cursor-pointer outline-none"
                           >
                             <option value="">Unassigned</option>
@@ -1210,10 +1627,9 @@ export function LibraryKanbanView({
                   <button
                     type="button"
                     onClick={() => onNewRecord(isNone ? {} : { [groupField.key]: colKey })}
-                    className="w-full h-8 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center justify-center gap-1.5 transition-colors"
+                    className="w-full h-8 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center justify-center gap-1.5"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add {library.singularName}
+                    <Plus className="w-3.5 h-3.5" /> Add {library.singularName}
                   </button>
                 </div>
               </div>
@@ -1221,12 +1637,28 @@ export function LibraryKanbanView({
           })}
         </div>
       </div>
+
+      {previewAsset && (
+        <AttachmentPreviewModal
+          asset={previewAsset.asset}
+          fieldLabel={previewAsset.label}
+          onClose={() => setPreviewAsset(null)}
+        />
+      )}
+      {previewMd && (
+        <MarkdownPreviewModal
+          title={previewMd.title}
+          content={previewMd.content}
+          onClose={() => setPreviewMd(null)}
+          onEditRecord={() => onSelectRecord(previewMd.row)}
+        />
+      )}
     </div>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* 3. GALLERY / CARDS VIEW (Memento-style entry cards)                        */
+/* 3. GALLERY / CARDS VIEW (with selection mode, sorting & previews)          */
 /* -------------------------------------------------------------------------- */
 
 export function LibraryGalleryView({
@@ -1238,13 +1670,27 @@ export function LibraryGalleryView({
   onSelectRecord,
   onNewRecord,
   onJumpToRecord,
+  onBulkDelete,
+  onBulkDuplicate,
+  onPrintRecords,
+  onNotify,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
+  const [sort, setSort] = useState<SortRule | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [previewAsset, setPreviewAsset] = useState<{ asset: MediaAsset; label: string } | null>(null);
+  const [previewMd, setPreviewMd] = useState<{ title: string; content: string; row: RecordRow } | null>(null);
 
   const filtered = useMemo(
-    () => applyFiltersAndSort(records, library, search, filters, null, allLibraries, allRecords),
-    [records, library, search, filters, allLibraries, allRecords]
+    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords),
+    [records, library, search, filters, sort, allLibraries, allRecords]
+  );
+
+  const selectedRows = useMemo(
+    () => filtered.filter((r) => selectedIds.has(r.__id)),
+    [filtered, selectedIds]
   );
 
   const titleField = getTitleField(library);
@@ -1262,6 +1708,15 @@ export function LibraryGalleryView({
     )
     .slice(0, 5);
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
     <div className="flex flex-col h-full min-h-0">
       <ViewToolbar
@@ -1270,9 +1725,36 @@ export function LibraryGalleryView({
         onSearchChange={setSearch}
         filters={filters}
         onFiltersChange={setFilters}
+        sort={sort}
+        onSortChange={setSort}
         totalCount={records.length}
         filteredCount={filtered.length}
+        selectionMode={selectionMode}
+        onToggleSelectionMode={() => {
+          setSelectionMode((s) => {
+            if (s) setSelectedIds(new Set());
+            return !s;
+          });
+        }}
       />
+
+      {selectionMode && (
+        <SelectionActionBar
+          library={library}
+          selectedRows={selectedRows}
+          allLibraries={allLibraries}
+          allRecords={allRecords}
+          onClear={() => {
+            setSelectedIds(new Set());
+            setSelectionMode(false);
+          }}
+          onOpenSingle={(row) => onSelectRecord(row)}
+          onDuplicate={onBulkDuplicate}
+          onDelete={onBulkDelete}
+          onPrint={onPrintRecords}
+          onNotify={onNotify}
+        />
+      )}
 
       <div className="flex-1 overflow-auto p-4 sm:p-6 bg-[var(--bg-canvas)]">
         {filtered.length === 0 ? (
@@ -1285,37 +1767,50 @@ export function LibraryGalleryView({
               onClick={() => onNewRecord()}
               className="mt-3 h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
             >
-              <Plus className="w-4 h-4" />
-              New {library.singularName}
+              <Plus className="w-4 h-4" /> New {library.singularName}
             </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {filtered.map((row) => {
-              const selected = row.__id === activeRecordId;
+              const isSelected = selectedIds.has(row.__id);
+              const isActive = row.__id === activeRecordId;
               const imgAsset = imageField ? row[imageField.key] : undefined;
-              const hasPhoto = isMediaAsset(imgAsset) && !!imgAsset.dataUrl;
+              const hasPhoto = isMediaAsset(imgAsset) && Boolean(imgAsset.dataUrl);
               const title = summarizeRecordTitle(library, row);
               const initial = title.trim().charAt(0).toUpperCase() || '•';
 
               return (
                 <div
                   key={row.__id}
-                  onClick={() => onSelectRecord(row)}
-                  className={`rounded-xl bg-[var(--bg-surface)] border overflow-hidden cursor-pointer transition-all flex flex-col ${
-                    selected
+                  onClick={() => {
+                    if (selectionMode) toggleSelect(row.__id);
+                    else onSelectRecord(row);
+                  }}
+                  className={`relative rounded-xl bg-[var(--bg-surface)] border overflow-hidden cursor-pointer transition-all flex flex-col ${
+                    isSelected || isActive
                       ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
                       : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:shadow-md'
                   }`}
                 >
-                  {hasPhoto && isMediaAsset(imgAsset) && (
-                    <div className="h-36 w-full bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-subtle)]">
-                      <img
-                        src={imgAsset.dataUrl}
-                        alt={title}
-                        className="w-full h-full object-cover"
-                      />
+                  {selectionMode && (
+                    <div className="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-md bg-[var(--bg-surface)]/95 border border-[var(--border-default)] flex items-center justify-center text-[var(--accent)] shadow-xs">
+                      {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-60" />}
                     </div>
+                  )}
+
+                  {hasPhoto && isMediaAsset(imgAsset) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (selectionMode) return;
+                        e.stopPropagation();
+                        setPreviewAsset({ asset: imgAsset, label: imageField?.label || 'Photo' });
+                      }}
+                      className="h-36 w-full bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-subtle)] block"
+                    >
+                      <img src={imgAsset.dataUrl} alt={title} className="w-full h-full object-cover" />
+                    </button>
                   )}
 
                   <div className="p-4 flex-1 flex flex-col">
@@ -1328,7 +1823,7 @@ export function LibraryGalleryView({
                           {initial}
                         </div>
                       )}
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 pr-5">
                         <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] leading-snug truncate">
                           {title}
                         </h3>
@@ -1353,7 +1848,10 @@ export function LibraryGalleryView({
                     <dl className="space-y-2 mt-auto pt-3 border-t border-[var(--border-subtle)] text-[12.5px]">
                       {bodyFields.map((field) => {
                         const raw = row[field.key];
-                        if (field.type !== 'formula' && (raw === null || raw === undefined || raw === '')) {
+                        if (
+                          !['formula', 'lookup', 'rollup'].includes(field.type) &&
+                          (raw === null || raw === undefined || raw === '')
+                        ) {
                           return null;
                         }
                         return (
@@ -1366,6 +1864,8 @@ export function LibraryGalleryView({
                                 allLibraries={allLibraries}
                                 allRecords={allRecords}
                                 onJumpToRecord={onJumpToRecord}
+                                onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
+                                onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
                               />
                             </dd>
                           </div>
@@ -1379,34 +1879,38 @@ export function LibraryGalleryView({
           </div>
         )}
       </div>
+
+      {previewAsset && (
+        <AttachmentPreviewModal
+          asset={previewAsset.asset}
+          fieldLabel={previewAsset.label}
+          onClose={() => setPreviewAsset(null)}
+        />
+      )}
+      {previewMd && (
+        <MarkdownPreviewModal
+          title={previewMd.title}
+          content={previewMd.content}
+          onClose={() => setPreviewMd(null)}
+          onEditRecord={() => onSelectRecord(previewMd.row)}
+        />
+      )}
     </div>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* 4. CALENDAR VIEW (Per-library AND global workspace calendar)               */
+/* 4. CALENDAR VIEW                                                           */
 /* -------------------------------------------------------------------------- */
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
 function toDateKey(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate()
-  ).padStart(2, '0')}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export function CalendarView({
@@ -1428,13 +1932,9 @@ export function CalendarView({
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
 
   const dateFields = useMemo(
-    () =>
-      library
-        ? library.fields.filter((f) => f.type === 'date' || f.type === 'datetime')
-        : [],
+    () => (library ? library.fields.filter((f) => f.type === 'date' || f.type === 'datetime') : []),
     [library]
   );
-
   const [selectedFieldKey, setSelectedFieldKey] = useState<string>(
     library?.calendarFieldKey || dateFields[0]?.key || ''
   );
@@ -1445,11 +1945,7 @@ export function CalendarView({
     dateFields[0];
 
   const eventsByDate = useMemo(() => {
-    const map: Record<
-      string,
-      Array<{ library: LibraryDef; row: RecordRow; fieldKey: string; label: string }>
-    > = {};
-
+    const map: Record<string, Array<{ library: LibraryDef; row: RecordRow; fieldKey: string; label: string }>> = {};
     const libsToScan = mode === 'library' && library ? [library] : allLibraries;
 
     libsToScan.forEach((lib) => {
@@ -1459,18 +1955,12 @@ export function CalendarView({
           : lib.fields.find((x) => x.key === lib.calendarFieldKey) ||
             lib.fields.find((x) => x.type === 'date' || x.type === 'datetime');
       if (!f) return;
-      const rows = allRecords[lib.id] || [];
-      rows.forEach((row) => {
+      (allRecords[lib.id] || []).forEach((row) => {
         const val = row[f.key];
         if (typeof val === 'string' && isIsoDateLike(val)) {
           const dk = val.slice(0, 10);
           if (!map[dk]) map[dk] = [];
-          map[dk].push({
-            library: lib,
-            row,
-            fieldKey: f.key,
-            label: summarizeRecordTitle(lib, row),
-          });
+          map[dk].push({ library: lib, row, fieldKey: f.key, label: summarizeRecordTitle(lib, row) });
         }
       });
     });
@@ -1509,7 +1999,7 @@ export function CalendarView({
           No Date field available for Calendar
         </p>
         <p className="text-[13px] text-[var(--text-muted)] max-w-sm">
-          Open Design Mode to add a Date or Date & time field to place records on the calendar.
+          Open Design Mode to add a Date or Date &amp; time field to place records on the calendar.
         </p>
       </div>
     );
@@ -1517,13 +2007,10 @@ export function CalendarView({
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)]">
-      {/* Header */}
       <div className="px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center gap-3 shrink-0">
         {mode === 'global' && (
           <div className="flex items-center gap-2 mr-2">
-            <h1 className="text-[17px] font-bold tracking-tight text-[var(--text-primary)]">
-              Calendar
-            </h1>
+            <h1 className="text-[17px] font-bold tracking-tight text-[var(--text-primary)]">Calendar</h1>
             <span className="text-[12.5px] text-[var(--text-muted)]">· All libraries</span>
           </div>
         )}
@@ -1572,14 +2059,10 @@ export function CalendarView({
         )}
       </div>
 
-      {/* Grid */}
       <div className="flex-1 overflow-auto min-h-0 flex flex-col">
         <div className="grid grid-cols-7 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] shrink-0">
           {WEEKDAYS.map((wd) => (
-            <div
-              key={wd}
-              className="px-2.5 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]"
-            >
+            <div key={wd} className="px-2.5 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]">
               {wd}
             </div>
           ))}
@@ -1599,9 +2082,7 @@ export function CalendarView({
                 <div className="flex items-center justify-between">
                   <span
                     className={`font-mono text-[11.5px] tabular-nums w-6 h-6 rounded-full inline-flex items-center justify-center ${
-                      isToday
-                        ? 'bg-[var(--accent)] text-white font-semibold'
-                        : 'text-[var(--text-secondary)]'
+                      isToday ? 'bg-[var(--accent)] text-white font-semibold' : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     {cell.day}
@@ -1611,7 +2092,6 @@ export function CalendarView({
                       type="button"
                       onClick={() => onNewRecordForDate(library.id, activeDateField.key, cell.key)}
                       className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] flex items-center justify-center transition-opacity"
-                      title={`Add ${library.singularName} on ${cell.key}`}
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -1624,27 +2104,18 @@ export function CalendarView({
                       key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
                       type="button"
                       onClick={() => onOpenRecord(ev.library.id, ev.row)}
-                      className="w-full text-left px-1.5 py-1 rounded text-[11.5px] leading-tight truncate flex items-center gap-1.5 bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] transition-colors"
+                      className="w-full text-left px-1.5 py-1 rounded text-[11.5px] leading-tight truncate flex items-center gap-1.5 bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                     >
                       {mode === 'global' ? (
-                        <LibraryIcon
-                          name={ev.library.icon}
-                          className="w-3 h-3 shrink-0"
-                          style={{ color: ev.library.color }}
-                        />
+                        <LibraryIcon name={ev.library.icon} className="w-3 h-3 shrink-0" style={{ color: ev.library.color }} />
                       ) : (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: ev.library.color }}
-                        />
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: ev.library.color }} />
                       )}
                       <span className="truncate font-medium">{ev.label}</span>
                     </button>
                   ))}
                   {items.length > 4 && (
-                    <div className="text-[10.5px] font-mono text-[var(--text-muted)] px-1">
-                      +{items.length - 4} more
-                    </div>
+                    <div className="text-[10.5px] font-mono text-[var(--text-muted)] px-1">+{items.length - 4} more</div>
                   )}
                 </div>
               </div>

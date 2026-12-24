@@ -9,6 +9,7 @@ import {
   ArrowUp,
   Check,
   Copy,
+  KeyRound,
   Lock,
   Plus,
   Save,
@@ -27,6 +28,7 @@ import {
   slugifyKey,
   uid,
 } from '../types/database';
+import { hashLibraryPassword } from '../utils/security';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
 
 interface FieldDesignerModalProps {
@@ -72,6 +74,8 @@ export function FieldDesignerModal({
   const [choicesText, setChoicesText] = useState('');
   const [mimeText, setMimeText] = useState('');
   const [extText, setExtText] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [pwNotice, setPwNotice] = useState<string | null>(null);
 
   const selectedField = draftLib.fields.find((f) => f.id === selectedFieldId) || null;
 
@@ -795,11 +799,11 @@ export function FieldDesignerModal({
                     </div>
                   )}
 
-                  {/* NUMBER FORMAT */}
+                  {/* NUMBER FORMAT & AUTOMATION */}
                   {(selectedField.type === 'integer' || selectedField.type === 'real') && (
                     <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                        Display Format
+                        Number Settings
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <select
@@ -815,7 +819,7 @@ export function FieldDesignerModal({
                           <option value="currency">Currency</option>
                           <option value="percent">Percent</option>
                         </select>
-                        {selectedField.options?.displayFormat === 'currency' && (
+                        {selectedField.options?.displayFormat === 'currency' ? (
                           <input
                             type="text"
                             value={selectedField.options?.currencySymbol || '$'}
@@ -827,7 +831,50 @@ export function FieldDesignerModal({
                             placeholder="$"
                             className={`${INPUT_SM} font-mono`}
                           />
+                        ) : (
+                          <input
+                            type="number"
+                            min="0.001"
+                            step="any"
+                            value={selectedField.options?.step ?? (selectedField.type === 'integer' ? 1 : 0.01)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                step: Number(e.target.value),
+                              })
+                            }
+                            placeholder="Step"
+                            title="Step increment"
+                            className={`${INPUT_SM} font-mono`}
+                          />
                         )}
+                      </div>
+                      <div className="space-y-1.5 text-[12px] text-[var(--text-secondary)]">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.autoIncrement)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                autoIncrement: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Auto-increment on new records
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.usePreviousValue)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                usePreviousValue: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Pre-fill with previous record value
+                        </label>
                       </div>
                     </div>
                   )}
@@ -880,52 +927,254 @@ export function FieldDesignerModal({
                   )}
 
                   {/* RELATION */}
-                  {selectedField.type === 'relation' && (
-                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                        Relationship
+                  {selectedField.type === 'relation' && (() => {
+                    const targetLib = otherLibraries.find(
+                      (l) => l.id === selectedField.options?.targetLibraryId
+                    );
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Relationship
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Target library
+                          </label>
+                          <select
+                            value={selectedField.options?.targetLibraryId || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                targetLibraryId: e.target.value,
+                                displayField: undefined,
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="">— Choose library —</option>
+                            {otherLibraries.map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {targetLib && (
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Display column
+                            </label>
+                            <select
+                              value={selectedField.options?.displayField || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  displayField: e.target.value || undefined,
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="">Auto (library title field)</option>
+                              {targetLib.fields.map((f) => (
+                                <option key={f.id} value={f.key}>
+                                  {f.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            On delete behavior
+                          </label>
+                          <select
+                            value={selectedField.options?.onDelete || 'SET NULL'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                onDelete: e.target.value as 'SET NULL' | 'RESTRICT' | 'CASCADE',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="SET NULL">Set null (keep child)</option>
+                            <option value="RESTRICT">Restrict (block delete)</option>
+                            <option value="CASCADE">Cascade (delete child)</option>
+                          </select>
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                          Target library
-                        </label>
-                        <select
-                          value={selectedField.options?.targetLibraryId || ''}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, {
-                              targetLibraryId: e.target.value,
-                            })
-                          }
-                          className={INPUT_SM}
-                        >
-                          <option value="">— Choose library —</option>
-                          {otherLibraries.map((l) => (
-                            <option key={l.id} value={l.id}>
-                              {l.name}
-                            </option>
-                          ))}
-                        </select>
+                    );
+                  })()}
+
+                  {/* LOOKUP */}
+                  {selectedField.type === 'lookup' && (() => {
+                    const relationFields = draftLib.fields.filter((f) => f.type === 'relation');
+                    const chosenRel = relationFields.find(
+                      (f) => f.key === selectedField.options?.lookupRelationKey
+                    );
+                    const targetLib = allLibraries.find(
+                      (l) => l.id === chosenRel?.options?.targetLibraryId
+                    );
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Lookup Settings
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Link field in this library
+                          </label>
+                          <select
+                            value={selectedField.options?.lookupRelationKey || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                lookupRelationKey: e.target.value,
+                                lookupTargetFieldKey: undefined,
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="">— Select link field —</option>
+                            {relationFields.map((f) => (
+                              <option key={f.id} value={f.key}>
+                                {f.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {targetLib && (
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Column to display from {targetLib.name}
+                            </label>
+                            <select
+                              value={selectedField.options?.lookupTargetFieldKey || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  lookupTargetFieldKey: e.target.value,
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="">— Choose column —</option>
+                              {targetLib.fields.map((f) => (
+                                <option key={f.id} value={f.key}>
+                                  {f.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                          On delete behavior
-                        </label>
-                        <select
-                          value={selectedField.options?.onDelete || 'SET NULL'}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, {
-                              onDelete: e.target.value as 'SET NULL' | 'RESTRICT' | 'CASCADE',
-                            })
-                          }
-                          className={INPUT_SM}
-                        >
-                          <option value="SET NULL">Set null (keep child)</option>
-                          <option value="RESTRICT">Restrict (block delete)</option>
-                          <option value="CASCADE">Cascade (delete child)</option>
-                        </select>
+                    );
+                  })()}
+
+                  {/* ROLLUP */}
+                  {selectedField.type === 'rollup' && (() => {
+                    const childLib = allLibraries.find(
+                      (l) => l.id === selectedField.options?.rollupLibraryId
+                    );
+                    const backLinks = childLib
+                      ? childLib.fields.filter(
+                          (f) => f.type === 'relation' && f.options?.targetLibraryId === draftLib.id
+                        )
+                      : [];
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Rollup Settings
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Child library
+                          </label>
+                          <select
+                            value={selectedField.options?.rollupLibraryId || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                rollupLibraryId: e.target.value,
+                                rollupRelationKey: undefined,
+                                rollupTargetFieldKey: undefined,
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="">— Choose library —</option>
+                            {otherLibraries.map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {childLib && (
+                          <>
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Link field pointing back here
+                              </label>
+                              <select
+                                value={selectedField.options?.rollupRelationKey || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    rollupRelationKey: e.target.value,
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="">— Select link field —</option>
+                                {backLinks.map((f) => (
+                                  <option key={f.id} value={f.key}>
+                                    {f.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                  Aggregate
+                                </label>
+                                <select
+                                  value={selectedField.options?.rollupAgg || 'count'}
+                                  onChange={(e) =>
+                                    updateFieldOptions(selectedField.id, {
+                                      rollupAgg: e.target.value as 'count' | 'sum' | 'avg' | 'min' | 'max',
+                                    })
+                                  }
+                                  className={INPUT_SM}
+                                >
+                                  <option value="count">Count</option>
+                                  <option value="sum">Sum</option>
+                                  <option value="avg">Average</option>
+                                  <option value="min">Min</option>
+                                  <option value="max">Max</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                  Field
+                                </label>
+                                <select
+                                  value={selectedField.options?.rollupTargetFieldKey || ''}
+                                  onChange={(e) =>
+                                    updateFieldOptions(selectedField.id, {
+                                      rollupTargetFieldKey: e.target.value,
+                                    })
+                                  }
+                                  className={INPUT_SM}
+                                >
+                                  <option value="">Any record</option>
+                                  {childLib.fields.map((f) => (
+                                    <option key={f.id} value={f.key}>
+                                      {f.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          </>
+                        )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* FORMULA */}
                   {selectedField.type === 'formula' && (
@@ -945,6 +1194,239 @@ export function FieldDesignerModal({
                       <p className="text-[11px] text-[var(--text-faint)]">
                         Reference fields with {'{field_key}'}. Supports + - * /, ROUND, ABS, MIN, MAX, IF, UPPER, LOWER.
                       </p>
+                    </div>
+                  )}
+
+                  {/* TEXT / MARKDOWN / INPUT TILES */}
+                  {['text', 'textarea', 'email', 'url', 'tel', 'barcode'].includes(selectedField.type) && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 text-[12px] text-[var(--text-secondary)]">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Input Tiles &amp; Formatting
+                      </div>
+                      {selectedField.type === 'textarea' && (
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.markdown !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { markdown: e.target.checked })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Enable Markdown &amp; preview mode
+                        </label>
+                      )}
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedField.options?.enableVoiceInput !== false}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, {
+                              enableVoiceInput: e.target.checked,
+                            })
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        Show voice-to-text microphone tile
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedField.options?.enableColorTile)}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, {
+                              enableColorTile: e.target.checked,
+                            })
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        Show optional color picker tile
+                      </label>
+                    </div>
+                  )}
+
+                  {/* VALIDATION, DEFAULTS, PREFIX/SUFFIX, AUTO-GEN, AUTOCOMPLETE, CUSTOM CSS */}
+                  {!['formula', 'lookup', 'rollup', 'file', 'camera', 'audio', 'video', 'signature'].includes(
+                    selectedField.type
+                  ) && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Defaults, Rules &amp; Styling
+                      </div>
+                      <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedField.options?.unique)}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, { unique: e.target.checked })
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        Require unique values
+                      </label>
+                      <div>
+                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                          Default value
+                        </label>
+                        <input
+                          type="text"
+                          value={selectedField.options?.defaultValue ?? ''}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, {
+                              defaultValue: e.target.value || undefined,
+                            })
+                          }
+                          placeholder="Initial value for new records"
+                          className={INPUT_SM}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Prefix
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.prefix || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { prefix: e.target.value })
+                            }
+                            placeholder="e.g. INV-"
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Suffix
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.suffix || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { suffix: e.target.value })
+                            }
+                            placeholder="e.g. kg"
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                      </div>
+                      {['text', 'barcode', 'password'].includes(selectedField.type) && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Auto-generate
+                            </label>
+                            <select
+                              value={selectedField.options?.autoGenerate || 'none'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  autoGenerate: e.target.value as
+                                    | 'none'
+                                    | 'random_number'
+                                    | 'random_string'
+                                    | 'uuid',
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="none">None</option>
+                              <option value="random_number">Random number</option>
+                              <option value="random_string">Random code</option>
+                              <option value="uuid">UUID</option>
+                            </select>
+                          </div>
+                          {selectedField.options?.autoGenerate &&
+                            selectedField.options.autoGenerate !== 'none' &&
+                            selectedField.options.autoGenerate !== 'uuid' && (
+                              <div>
+                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                  Length
+                                </label>
+                                <input
+                                  type="number"
+                                  min="3"
+                                  max="32"
+                                  value={selectedField.options?.autoGenLength ?? 8}
+                                  onChange={(e) =>
+                                    updateFieldOptions(selectedField.id, {
+                                      autoGenLength: Number(e.target.value),
+                                    })
+                                  }
+                                  className={`${INPUT_SM} font-mono`}
+                                />
+                              </div>
+                            )}
+                        </div>
+                      )}
+                      {['text', 'email', 'tel', 'url'].includes(selectedField.type) && (
+                        <div className="space-y-2">
+                          <label className="block text-[11px] text-[var(--text-muted)]">
+                            Autocomplete from another library
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
+                              value={selectedField.options?.autocompleteSource?.libraryId || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  autocompleteSource: e.target.value
+                                    ? { libraryId: e.target.value, fieldKey: '' }
+                                    : undefined,
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="">None</option>
+                              {otherLibraries.map((l) => (
+                                <option key={l.id} value={l.id}>
+                                  {l.name}
+                                </option>
+                              ))}
+                            </select>
+                            {selectedField.options?.autocompleteSource?.libraryId && (
+                              <select
+                                value={selectedField.options.autocompleteSource.fieldKey || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    autocompleteSource: {
+                                      libraryId:
+                                        selectedField.options!.autocompleteSource!.libraryId,
+                                      fieldKey: e.target.value,
+                                    },
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="">Column...</option>
+                                {(
+                                  otherLibraries.find(
+                                    (l) =>
+                                      l.id ===
+                                      selectedField.options?.autocompleteSource?.libraryId
+                                  )?.fields || []
+                                ).map((f) => (
+                                  <option key={f.id} value={f.key}>
+                                    {f.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                          Custom CSS (safe inline properties)
+                        </label>
+                        <input
+                          type="text"
+                          value={selectedField.options?.customCss || ''}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, { customCss: e.target.value })
+                          }
+                          placeholder="color: #1d5ce0; font-weight: 600;"
+                          className={`${INPUT_SM} font-mono`}
+                        />
+                      </div>
                     </div>
                   )}
                 </>
@@ -1099,6 +1581,59 @@ export function FieldDesignerModal({
                   ))}
                 </div>
               </div>
+            </div>
+
+            {/* Optional Password Protection */}
+            <div className="p-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-[13.5px] font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[var(--accent)]" />
+                    {draftLib.passwordHash ? 'Password protection enabled' : 'Optional password protection'}
+                  </div>
+                  <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                    Protect this library with a salted SHA-256 password hash before viewing or editing records.
+                  </p>
+                </div>
+                {draftLib.passwordHash && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftLib({ ...draftLib, passwordHash: undefined });
+                      setPwNotice('Password removed. Save Design to apply.');
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--danger)]/40 text-[var(--danger)] hover:bg-[var(--danger-soft)] text-[12px] font-medium shrink-0"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => {
+                    setNewPassword(e.target.value);
+                    setPwNotice(null);
+                  }}
+                  placeholder={draftLib.passwordHash ? 'Enter new password to change...' : 'Set library password (min 4 chars)...'}
+                  className="flex-1 min-w-[200px] h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="button"
+                  disabled={newPassword.length < 4}
+                  onClick={async () => {
+                    const hash = await hashLibraryPassword(newPassword);
+                    setDraftLib((prev) => ({ ...prev, passwordHash: hash }));
+                    setNewPassword('');
+                    setPwNotice('Password set! Click Save Design to apply.');
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12px] font-semibold shrink-0"
+                >
+                  {draftLib.passwordHash ? 'Update Password' : 'Set Password'}
+                </button>
+              </div>
+              {pwNotice && <p className="text-[12px] text-[var(--success)]">{pwNotice}</p>}
             </div>
 
             {/* Lock / Unlock deletion */}

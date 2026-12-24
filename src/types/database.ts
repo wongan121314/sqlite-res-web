@@ -45,7 +45,11 @@ export type FieldType =
   | 'video'
   | 'signature'
   | 'relation'
-  | 'formula';
+  | 'formula'
+  | 'password'
+  | 'barcode'
+  | 'lookup'
+  | 'rollup';
 
 export type LibraryIconName =
   | 'building'
@@ -104,6 +108,34 @@ export interface FieldOptions {
 
   // Formula (safe AST expression)
   expression?: string;
+
+  // Markdown (for textarea / notes)
+  markdown?: boolean;
+
+  // Validation & automation
+  unique?: boolean;
+  autoGenerate?: 'none' | 'random_number' | 'random_string' | 'uuid';
+  autoGenLength?: number;
+  prefix?: string;
+  suffix?: string;
+  autocompleteSource?: { libraryId: string; fieldKey: string };
+  autoIncrement?: boolean;
+  usePreviousValue?: boolean;
+  customCss?: string;
+
+  // Optional input tiles
+  enableVoiceInput?: boolean;
+  enableColorTile?: boolean;
+
+  // Lookup (pulls column from a related record)
+  lookupRelationKey?: string;
+  lookupTargetFieldKey?: string;
+
+  // Rollup (aggregates column from linked child records)
+  rollupLibraryId?: string;
+  rollupRelationKey?: string;
+  rollupTargetFieldKey?: string;
+  rollupAgg?: 'count' | 'sum' | 'avg' | 'min' | 'max';
 }
 
 export interface FieldDef {
@@ -132,6 +164,7 @@ export interface LibraryDef {
   description: string;
   isStarter?: boolean;
   locked?: boolean;
+  passwordHash?: string;
   defaultView: ViewMode;
   kanbanFieldKey?: string;
   calendarFieldKey?: string;
@@ -209,7 +242,11 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
 
   // Links & Logic
   { type: 'relation', label: 'Link to library', category: 'Links & Logic', defaultSection: 'Links', defaultWidth: 'half', description: 'Relational link to a record in another library', defaultOptions: { onDelete: 'SET NULL' } },
+  { type: 'lookup', label: 'Lookup field', category: 'Links & Logic', defaultSection: 'Calculations', defaultWidth: 'half', description: 'Display a column from a linked record' },
+  { type: 'rollup', label: 'Rollup summary', category: 'Links & Logic', defaultSection: 'Calculations', defaultWidth: 'half', description: 'Aggregate count, sum, avg, min, or max from child records', defaultOptions: { rollupAgg: 'count' } },
   { type: 'formula', label: 'Calculated formula', category: 'Links & Logic', defaultSection: 'Calculations', defaultWidth: 'half', description: 'Safe formula e.g. ROUND({hours} * 95, 2)', defaultOptions: { expression: '' } },
+  { type: 'password', label: 'Password / secret', category: 'Basic', defaultSection: 'Security', defaultWidth: 'half', description: 'Masked password input with reveal & copy controls' },
+  { type: 'barcode', label: 'Barcode / QR code', category: 'Contact & Location', defaultSection: 'Details', defaultWidth: 'half', description: 'Scan with camera or type barcode / QR values' },
   { type: 'json', label: 'JSON data', category: 'Links & Logic', defaultSection: 'Advanced', defaultWidth: 'full', description: 'Structured validated JSON payload' },
 ];
 
@@ -296,24 +333,32 @@ export function summarizeRecordTitle(lib: LibraryDef, row: RecordRow): string {
   return `${lib.singularName} ${row.__id.slice(-5)}`;
 }
 
+export function applyPrefixSuffix(text: string, opts?: FieldOptions): string {
+  if (!text) return text;
+  const pre = opts?.prefix || '';
+  const suf = opts?.suffix || '';
+  return `${pre}${text}${suf}`;
+}
+
 export function formatNumberDisplay(
   value: CellValue | undefined,
   opts?: FieldOptions
 ): string {
   if (value === null || value === undefined || value === '') return '';
   const n = Number(value);
-  if (!Number.isFinite(n)) return String(value);
+  if (!Number.isFinite(n)) return applyPrefixSuffix(String(value), opts);
+  let core: string;
   if (opts?.displayFormat === 'currency') {
     const sym = opts.currencySymbol || '$';
-    return `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+    core = `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  } else if (opts?.displayFormat === 'percent') {
+    core = `${n}%`;
+  } else if (opts?.unit) {
+    core = `${n}${opts.unit}`;
+  } else {
+    core = n.toLocaleString(undefined, { maximumFractionDigits: 4 });
   }
-  if (opts?.displayFormat === 'percent') {
-    return `${n}%`;
-  }
-  if (opts?.unit) {
-    return `${n}${opts.unit}`;
-  }
-  return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  return applyPrefixSuffix(core, opts);
 }
 
 export function isSafeHttpUrl(raw: string): boolean {

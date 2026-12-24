@@ -5,11 +5,16 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Database,
   Download,
+  KeyRound,
   Lock,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sun,
@@ -17,14 +22,16 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   CellValue,
   LibraryDef,
   RecordRow,
-  uid,
 } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export interface WorkspaceBackup {
   id: string;
@@ -58,9 +65,21 @@ interface WorkspaceSettingsProps {
   onImportRecords: (libraryId: string, rows: Record<string, CellValue>[]) => void;
   onLogActivity: (kind: ActivityEntry['kind'], summary: string) => void;
   onResetWorkspace: () => void;
+  driveUserEmail: string | null;
+  driveConnected: boolean;
+  driveAutoSync: boolean;
+  driveSyncing: boolean;
+  driveLastSynced: string | null;
+  driveError: string | null;
+  isOnline: boolean;
+  onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => Promise<void>;
+  onToggleDriveAutoSync: () => void;
+  onPushDrive: () => Promise<void>;
+  onPullDrive: () => Promise<void>;
 }
 
-type SettingsTab = 'libraries' | 'backup' | 'transfer' | 'sql' | 'appearance';
+type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'appearance';
 
 export function computeChecksum(text: string): string {
   let h = 2166136261;
@@ -171,10 +190,24 @@ export function WorkspaceSettings({
   onImportRecords,
   onLogActivity,
   onResetWorkspace,
+  driveUserEmail,
+  driveConnected,
+  driveAutoSync,
+  driveSyncing,
+  driveLastSynced,
+  driveError,
+  isOnline,
+  onConnectDrive,
+  onDisconnectDrive,
+  onToggleDriveAutoSync,
+  onPushDrive,
+  onPullDrive,
 }: WorkspaceSettingsProps) {
   const [tab, setTab] = useState<SettingsTab>('libraries');
   const [confirmDeleteLibId, setConfirmDeleteLibId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmPush, setConfirmPush] = useState(false);
+  const [confirmPull, setConfirmPull] = useState(false);
 
   // Backup state
   const [backupLabel, setBackupLabel] = useState('');
@@ -324,7 +357,16 @@ export function WorkspaceSettings({
           <div className="min-w-0">
             <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate flex items-center gap-1.5">
               {lib.name}
-              {lib.locked && <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
+              {lib.locked && (
+                <span title="Deletion locked" className="inline-flex">
+                  <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                </span>
+              )}
+              {lib.passwordHash && (
+                <span title="Password protected" className="inline-flex">
+                  <KeyRound className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                </span>
+              )}
             </div>
             <div className="text-[12px] text-[var(--text-muted)] font-mono tabular-nums">
               {lib.group} · {lib.fields.length} fields · {count} records
@@ -380,6 +422,7 @@ export function WorkspaceSettings({
 
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'libraries', label: 'Libraries', icon: <Database className="w-4 h-4" /> },
+    { id: 'sync', label: 'Device Sync', icon: <Cloud className="w-4 h-4" /> },
     { id: 'backup', label: 'Backup & Restore', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'transfer', label: 'Import & Export', icon: <Download className="w-4 h-4" /> },
     { id: 'sql', label: 'SQL Console', icon: <Terminal className="w-4 h-4" /> },
@@ -458,6 +501,219 @@ export function WorkspaceSettings({
               <div className="divide-y divide-[var(--border-subtle)]">
                 {starterLibs.map(renderLibraryRow)}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* DEVICE SYNC TAB */}
+        {tab === 'sync' && (
+          <div className="space-y-5">
+            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    {driveConnected ? (
+                      <Cloud className="w-5 h-5 text-[var(--accent)]" />
+                    ) : (
+                      <CloudOff className="w-5 h-5 text-[var(--text-muted)]" />
+                    )}
+                    <h3 className="text-[16px] font-bold text-[var(--text-primary)]">
+                      Optional Google Drive Device Sync
+                    </h3>
+                  </div>
+                  <p className="text-[13px] text-[var(--text-muted)] max-w-xl leading-relaxed">
+                    Sync your libraries, records, and saved charts across devices using your private
+                    Google Drive app-data folder (<code className="font-mono text-[12px]">appDataFolder</code>).
+                    Syncing only starts after you grant permission and pauses automatically when offline.
+                  </p>
+                </div>
+
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium border ${
+                    isOnline
+                      ? 'border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success)]'
+                      : 'border-[var(--warning)]/30 bg-[var(--warning-soft)] text-[var(--warning)]'
+                  }`}
+                >
+                  {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                  {isOnline ? 'Online' : 'Offline'}
+                </div>
+              </div>
+
+              {driveError && (
+                <div className="px-3.5 py-2.5 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[13px] text-[var(--danger)] flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="flex-1">{driveError}</span>
+                </div>
+              )}
+
+              {!driveConnected ? (
+                <div className="pt-1 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={driveSyncing || !isOnline}
+                    onClick={async () => {
+                      await onConnectDrive();
+                    }}
+                    className="inline-flex items-center gap-3 px-4 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 disabled:opacity-50 font-medium text-[13.5px] shadow-xs transition-colors"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                      />
+                    </svg>
+                    <span>{driveSyncing ? 'Connecting…' : 'Sign in with Google'}</span>
+                  </button>
+                  {!isOnline && (
+                    <span className="text-[12.5px] text-[var(--text-muted)]">
+                      Connect to the internet to enable Google Drive sync.
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                        Connected as {driveUserEmail || 'Google account'}
+                      </div>
+                      <div className="text-[12px] text-[var(--text-muted)] font-mono">
+                        {driveLastSynced
+                          ? `Last synced: ${new Date(driveLastSynced).toLocaleString()}`
+                          : 'Not synced yet'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={driveSyncing}
+                      onClick={async () => {
+                        setConfirmPush(false);
+                        setConfirmPull(false);
+                        await onDisconnectDrive();
+                      }}
+                      className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+
+                  {/* Auto-sync toggle */}
+                  <label className="flex items-center justify-between gap-4 p-4 rounded-xl border border-[var(--border-default)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors">
+                    <div>
+                      <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                        Automatically sync when online
+                      </div>
+                      <div className="text-[12.5px] text-[var(--text-muted)]">
+                        Saves changes to Google Drive a few seconds after edits while connected to the internet.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={driveAutoSync}
+                      onChange={onToggleDriveAutoSync}
+                      className="w-4 h-4 accent-[var(--accent)] shrink-0"
+                    />
+                  </label>
+
+                  {/* Manual push / pull with explicit confirmations */}
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    {confirmPush ? (
+                      <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[12.5px]">
+                        <span className="text-[var(--text-primary)] font-medium">
+                          Overwrite cloud sync file with this device&apos;s data?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmPush(false)}
+                          className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={driveSyncing || !isOnline}
+                          onClick={async () => {
+                            setConfirmPush(false);
+                            await onPushDrive();
+                          }}
+                          className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white font-semibold"
+                        >
+                          Confirm Push
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={driveSyncing || !isOnline}
+                        onClick={() => {
+                          setConfirmPull(false);
+                          setConfirmPush(true);
+                        }}
+                        className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[13px] font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />
+                        Push to Drive
+                      </button>
+                    )}
+
+                    {confirmPull ? (
+                      <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] text-[12.5px]">
+                        <span className="text-[var(--text-primary)] font-medium">
+                          Replace local workspace with cloud copy? (A safety backup is created first.)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmPull(false)}
+                          className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={driveSyncing || !isOnline}
+                          onClick={async () => {
+                            setConfirmPull(false);
+                            await onPullDrive();
+                          }}
+                          className="h-7 px-2.5 rounded-md bg-amber-600 text-white font-semibold"
+                        >
+                          Confirm Pull
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={driveSyncing || !isOnline}
+                        onClick={() => {
+                          setConfirmPush(false);
+                          setConfirmPull(true);
+                        }}
+                        className="h-9 px-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-50 text-[var(--text-primary)] text-[13px] font-medium inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Pull from Drive
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-[12px] text-[var(--text-faint)]">
+                    For security, your Google access token stays in memory for this session only and is never written to browser storage.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -794,6 +1050,18 @@ export function WorkspaceSettings({
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 Switch to {darkMode ? 'Light' : 'Dark'} mode
               </button>
+            </div>
+
+            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                  Install Fieldbase app (Mobile &amp; Desktop)
+                </h3>
+                <p className="text-[12.5px] text-[var(--text-muted)]">
+                  Add Fieldbase to your home screen for full-screen access and offline reliability.
+                </p>
+              </div>
+              <PWAInstallButton variant="settings" />
             </div>
 
             <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--danger)]/30 p-5 flex flex-wrap items-center justify-between gap-4">

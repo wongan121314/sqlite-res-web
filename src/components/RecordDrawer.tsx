@@ -3,18 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
+  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   Link2,
   Mail,
+  Mic,
+  MicOff,
+  Palette,
   Phone,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Trash2,
@@ -24,6 +31,7 @@ import {
   CHOICE_DOT_COLORS,
   CellValue,
   FieldDef,
+  LIBRARY_COLORS,
   LibraryDef,
   RecordRow,
   getChoicesForField,
@@ -32,6 +40,7 @@ import {
   summarizeRecordTitle,
 } from '../types/database';
 import { evaluateSafeFormula } from '../utils/safeFormula';
+import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
 import {
   AddressField,
   CalculatorModal,
@@ -51,6 +60,8 @@ import {
   VideoRecorderField,
 } from './MediaPickers';
 import { LibraryIcon } from './LibraryIcon';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { BarcodeFieldInput } from './BarcodeField';
 
 interface RecordDrawerProps {
   library: LibraryDef;
@@ -72,19 +83,98 @@ interface RecordDrawerProps {
 const INPUT_BASE =
   'w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] transition-colors disabled:opacity-60';
 
+export function resolveLookupOrRollup(
+  field: FieldDef,
+  row: Record<string, CellValue | undefined>,
+  recordId: string | undefined,
+  allLibraries: LibraryDef[],
+  allRecords: Record<string, RecordRow[]>
+): CellValue {
+  if (field.type === 'lookup') {
+    const relKey = field.options?.lookupRelationKey;
+    const targetFieldKey = field.options?.lookupTargetFieldKey;
+    if (!relKey || !targetFieldKey) return '';
+    const parentId = row[relKey];
+    if (!parentId || typeof parentId !== 'string') return '';
+    // Find which library the relation points to across all libraries by checking field defs
+    for (const lib of allLibraries) {
+      const targetRow = (allRecords[lib.id] || []).find((r) => r.__id === parentId);
+      if (targetRow && targetRow[targetFieldKey] !== undefined) {
+        return targetRow[targetFieldKey] ?? '';
+      }
+    }
+    return '';
+  }
+
+  if (field.type === 'rollup') {
+    const childLibId = field.options?.rollupLibraryId;
+    const relKey = field.options?.rollupRelationKey;
+    const targetKey = field.options?.rollupTargetFieldKey;
+    const agg = field.options?.rollupAgg || 'count';
+    if (!childLibId || !relKey || !recordId) return '';
+    const childRows = (allRecords[childLibId] || []).filter(
+      (r) => String(r[relKey] ?? '') === recordId
+    );
+    if (agg === 'count') {
+      if (!targetKey) return childRows.length;
+      return childRows.filter((r) => r[targetKey] !== null && r[targetKey] !== undefined && r[targetKey] !== '').length;
+    }
+    if (!targetKey) return childRows.length;
+    const nums = childRows.map((r) => Number(r[targetKey])).filter((n) => Number.isFinite(n));
+    if (nums.length === 0) return 0;
+    if (agg === 'sum') return Math.round(nums.reduce((a, b) => a + b, 0) * 100) / 100;
+    if (agg === 'avg') return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100;
+    if (agg === 'min') return Math.min(...nums);
+    if (agg === 'max') return Math.max(...nums);
+  }
+  return '';
+}
+
+function getRelationDisplayLabel(targetLib: LibraryDef, row: RecordRow, displayField?: string): string {
+  if (displayField && row[displayField] !== undefined && row[displayField] !== null && row[displayField] !== '') {
+    const v = row[displayField];
+    if (typeof v !== 'object') return String(v);
+  }
+  return summarizeRecordTitle(targetLib, row);
+}
+
 function buildInitialDraft(
   library: LibraryDef,
   record: RecordRow | null,
   isNew: boolean,
+  existingRows: RecordRow[],
   initialPreset?: Record<string, CellValue>
 ): Record<string, CellValue> {
   const draft: Record<string, CellValue> = {};
   library.fields.forEach((f) => {
     if (!isNew && record && record[f.key] !== undefined) {
       draft[f.key] = record[f.key] ?? '';
-    } else if (initialPreset && initialPreset[f.key] !== undefined) {
+      return;
+    }
+    if (initialPreset && initialPreset[f.key] !== undefined) {
       draft[f.key] = initialPreset[f.key];
-    } else if (f.options?.defaultValue !== undefined) {
+      return;
+    }
+    if (isNew && (f.type === 'integer' || f.type === 'real')) {
+      if (f.options?.autoIncrement) {
+        const step = f.options.step && f.options.step > 0 ? f.options.step : 1;
+        const maxNum = existingRows.reduce((m, r) => {
+          const n = Number(r[f.key]);
+          return Number.isFinite(n) && n > m ? n : m;
+        }, 0);
+        draft[f.key] = maxNum + step;
+        return;
+      }
+      if (f.options?.usePreviousValue && existingRows[0]?.[f.key] !== undefined) {
+        draft[f.key] = existingRows[0][f.key] ?? '';
+        return;
+      }
+    }
+    if (isNew && f.options?.autoGenerate && f.options.autoGenerate !== 'none') {
+      draft[f.key] = generateRandomValue(f.options.autoGenerate, f.options.autoGenLength ?? 8);
+      return;
+    }
+    if (f.options?.defaultValue !== undefined) {
       draft[f.key] = f.options.defaultValue;
     } else if (f.type === 'range') {
       draft[f.key] = f.options?.min ?? 0;
@@ -96,6 +186,160 @@ function buildInitialDraft(
   });
   return draft;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Voice-to-Text Input Tile (Web Speech API with graceful fallback)           */
+/* -------------------------------------------------------------------------- */
+
+interface SpeechRecognitionResultLike {
+  [index: number]: { transcript: string };
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+}
+
+function getSpeechCtor(): (new () => SpeechRecognitionLike) | null {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+function VoiceTileButton({
+  disabled,
+  onTranscript,
+}: {
+  disabled?: boolean;
+  onTranscript: (text: string) => void;
+}) {
+  const [listening, setListening] = useState(false);
+  const [unsupported, setUnsupported] = useState(false);
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => {
+    return () => {
+      recRef.current?.stop();
+    };
+  }, []);
+
+  const toggle = () => {
+    if (listening) {
+      recRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const Ctor = getSpeechCtor();
+    if (!Ctor) {
+      setUnsupported(true);
+      setTimeout(() => setUnsupported(false), 3200);
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.lang = navigator.language || 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (ev) => {
+        const res = ev.results?.[0]?.[0]?.transcript;
+        if (res) onTranscript(res);
+      };
+      rec.onerror = () => setListening(false);
+      rec.onend = () => setListening(false);
+      recRef.current = rec;
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={toggle}
+      title={unsupported ? 'Speech recognition not supported in this browser' : listening ? 'Stop dictating' : 'Voice to text'}
+      aria-label={listening ? 'Stop voice input' : 'Start voice input'}
+      className={`h-[38px] w-[38px] rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+        listening
+          ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+          : unsupported
+          ? 'border-[var(--warning)] text-[var(--warning)]'
+          : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+      }`}
+    >
+      {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+    </button>
+  );
+}
+
+function ColorTilePicker({
+  onPick,
+}: {
+  onPick: (hex: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        title="Pick a color"
+        aria-label="Open color picker tile"
+        className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center"
+      >
+        <Palette className="w-4 h-4" />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <div className="absolute right-0 top-10 z-20 p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-lg flex flex-col gap-2 w-44">
+            <div className="grid grid-cols-4 gap-1.5">
+              {LIBRARY_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => {
+                    onPick(hex);
+                    setOpen(false);
+                  }}
+                  className="w-7 h-7 rounded-md border border-black/10 hover:scale-105 transition-transform"
+                  style={{ backgroundColor: hex }}
+                  title={hex}
+                />
+              ))}
+            </div>
+            <label className="flex items-center justify-between text-[11px] text-[var(--text-muted)] pt-1 border-t border-[var(--border-subtle)] cursor-pointer">
+              <span>Custom hex</span>
+              <input
+                type="color"
+                onChange={(e) => onPick(e.target.value)}
+                className="w-6 h-5 p-0 border-0 bg-transparent cursor-pointer"
+              />
+            </label>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* RecordDrawer                                                               */
+/* -------------------------------------------------------------------------- */
 
 export function RecordDrawer({
   library,
@@ -113,8 +357,9 @@ export function RecordDrawer({
   onJumpToRecord,
   onAddLinkedChild,
 }: RecordDrawerProps) {
+  const existingRows = allRecords[library.id] || [];
   const [draft, setDraft] = useState<Record<string, CellValue>>(() =>
-    buildInitialDraft(library, record, isNew, initialPreset)
+    buildInitialDraft(library, record, isNew, existingRows, initialPreset)
   );
   const [dirty, setDirty] = useState(isNew);
   const [error, setError] = useState<string | null>(null);
@@ -122,11 +367,11 @@ export function RecordDrawer({
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(buildInitialDraft(library, record, isNew, initialPreset));
+    setDraft(buildInitialDraft(library, record, isNew, allRecords[library.id] || [], initialPreset));
     setDirty(isNew);
     setError(null);
     setConfirmDelete(false);
-  }, [library, record?.__id, isNew, initialPreset]);
+  }, [library, record?.__id, isNew, initialPreset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -142,7 +387,6 @@ export function RecordDrawer({
     setError(null);
   };
 
-  // Group fields by section preserving order
   const sections = useMemo(() => {
     const map = new Map<string, FieldDef[]>();
     library.fields.forEach((f) => {
@@ -153,14 +397,9 @@ export function RecordDrawer({
     return Array.from(map.entries());
   }, [library.fields]);
 
-  // Discover child libraries pointing to this library via a relation field
   const linkedChildren = useMemo(() => {
     if (isNew || !record) return [];
-    const results: Array<{
-      childLib: LibraryDef;
-      fkField: FieldDef;
-      rows: RecordRow[];
-    }> = [];
+    const results: Array<{ childLib: LibraryDef; fkField: FieldDef; rows: RecordRow[] }> = [];
     allLibraries.forEach((otherLib) => {
       otherLib.fields.forEach((f) => {
         if (f.type === 'relation' && f.options?.targetLibraryId === library.id) {
@@ -181,31 +420,33 @@ export function RecordDrawer({
   const handleSave = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     for (const f of library.fields) {
-      if (f.type === 'formula' || f.readonly) continue;
-      if (f.required) {
-        const v = draft[f.key];
-        const empty =
-          v === null ||
-          v === undefined ||
-          (typeof v === 'string' && v.trim() === '');
-        if (empty) {
-          setError(`"${f.label}" is required.`);
+      if (['formula', 'lookup', 'rollup'].includes(f.type) || f.readonly) continue;
+      const v = draft[f.key];
+      const strV = typeof v === 'string' ? v.trim() : v === null || v === undefined ? '' : String(v);
+      if (f.required && strV === '') {
+        setError(`"${f.label}" is required.`);
+        return;
+      }
+      if (f.options?.unique && strV !== '') {
+        const dup = existingRows.find(
+          (r) => r.__id !== record?.__id && String(r[f.key] ?? '').trim().toLowerCase() === strV.toLowerCase()
+        );
+        if (dup) {
+          setError(`"${f.label}" must be unique — "${strV}" is already used by another record.`);
           return;
         }
       }
-      if (f.type === 'json' && typeof draft[f.key] === 'string' && (draft[f.key] as string).trim()) {
+      if (f.type === 'json' && strV) {
         try {
-          JSON.parse(draft[f.key] as string);
+          JSON.parse(strV);
         } catch {
           setError(`"${f.label}" contains invalid JSON.`);
           return;
         }
       }
-      if (f.type === 'url' && typeof draft[f.key] === 'string' && (draft[f.key] as string).trim()) {
-        if (!isSafeHttpUrl((draft[f.key] as string).trim())) {
-          setError(`"${f.label}" must start with http:// or https://.`);
-          return;
-        }
+      if (f.type === 'url' && strV && !isSafeHttpUrl(strV)) {
+        setError(`"${f.label}" must start with http:// or https://.`);
+        return;
       }
     }
     onSave(draft, isNew, record?.__id);
@@ -220,19 +461,16 @@ export function RecordDrawer({
 
   return (
     <>
-      {/* Subtle backdrop */}
       <div
         className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px] lg:bg-black/10"
         onClick={onClose}
       />
 
-      {/* Slide-over inspector drawer */}
       <aside
         role="dialog"
         aria-label={titleText}
-        className="fixed inset-y-0 right-0 z-50 w-full max-w-[620px] bg-[var(--bg-surface)] border-l border-[var(--border-default)] shadow-2xl flex flex-col"
+        className="fixed inset-y-0 right-0 z-50 w-full max-w-[640px] bg-[var(--bg-surface)] border-l border-[var(--border-default)] shadow-2xl flex flex-col"
       >
-        {/* Header bar */}
         <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-default)] flex items-center gap-2 shrink-0 bg-[var(--bg-surface)]">
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
@@ -258,7 +496,6 @@ export function RecordDrawer({
                 onClick={() => hasPrev && onNavigateRecord(siblingIds[currentIdx - 1])}
                 className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-30 flex items-center justify-center text-[var(--text-secondary)]"
                 title="Previous record"
-                aria-label="Previous record"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -268,7 +505,6 @@ export function RecordDrawer({
                 onClick={() => hasNext && onNavigateRecord(siblingIds[currentIdx + 1])}
                 className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-30 flex items-center justify-center text-[var(--text-secondary)]"
                 title="Next record"
-                aria-label="Next record"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -278,16 +514,14 @@ export function RecordDrawer({
                 onClick={() => onDuplicate(record)}
                 className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
                 title="Duplicate record"
-                aria-label="Duplicate record"
               >
                 <Copy className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] hidden sm:flex"
+                className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] hidden sm:flex items-center justify-center text-[var(--text-secondary)]"
                 title="Print record"
-                aria-label="Print record"
               >
                 <Printer className="w-3.5 h-3.5" />
               </button>
@@ -300,7 +534,6 @@ export function RecordDrawer({
                     : 'hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger)]'
                 }`}
                 title="Delete record"
-                aria-label="Delete record"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -317,7 +550,6 @@ export function RecordDrawer({
           </button>
         </div>
 
-        {/* Inline delete confirmation */}
         {confirmDelete && record && !isNew && (
           <div className="px-5 py-3 bg-[var(--danger-soft)] border-b border-[var(--danger)]/20 flex items-center justify-between gap-3 shrink-0">
             <span className="text-[13px] font-medium text-[var(--danger)]">
@@ -342,7 +574,6 @@ export function RecordDrawer({
           </div>
         )}
 
-        {/* Scrollable form body */}
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
           {error && (
             <div className="px-3.5 py-2.5 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/25 text-[13px] text-[var(--danger)]">
@@ -373,29 +604,37 @@ export function RecordDrawer({
                       'audio',
                       'video',
                       'signature',
+                      'barcode',
                     ].includes(field.type);
+
+                  const customStyle = parseSafeInlineCss(field.options?.customCss);
 
                   return (
                     <div
                       key={field.id}
+                      style={customStyle}
                       className={isFull ? 'sm:col-span-2' : 'sm:col-span-1'}
                     >
                       <label className="flex items-center justify-between gap-2 mb-1.5">
                         <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
                           {field.label}
-                          {field.required && (
-                            <span className="text-[var(--danger)] ml-0.5">*</span>
+                          {field.required && <span className="text-[var(--danger)] ml-0.5">*</span>}
+                          {field.options?.unique && (
+                            <span className="ml-1.5 font-mono text-[10px] text-[var(--text-faint)]">
+                              unique
+                            </span>
                           )}
                         </span>
-                        {field.type === 'formula' && (
+                        {['formula', 'lookup', 'rollup'].includes(field.type) && (
                           <span className="font-mono text-[10.5px] text-[var(--text-faint)]">
-                            fx
+                            {field.type}
                           </span>
                         )}
                       </label>
 
                       <FieldControl
                         field={field}
+                        recordId={record?.__id}
                         value={draft[field.key]}
                         draft={draft}
                         allLibraries={allLibraries}
@@ -417,7 +656,6 @@ export function RecordDrawer({
             </section>
           ))}
 
-          {/* Ninox-style linked child sub-tables */}
           {!isNew && record && linkedChildren.length > 0 && (
             <section className="space-y-4 pt-2">
               {linkedChildren.map(({ childLib, fkField, rows }) => (
@@ -472,10 +710,7 @@ export function RecordDrawer({
                               <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
                                 <span
                                   className="w-2 h-2 rounded-full"
-                                  style={{
-                                    backgroundColor:
-                                      CHOICE_DOT_COLORS[statusVal] || '#667085',
-                                  }}
+                                  style={{ backgroundColor: CHOICE_DOT_COLORS[statusVal] || '#667085' }}
                                 />
                                 {statusVal}
                               </span>
@@ -490,7 +725,6 @@ export function RecordDrawer({
             </section>
           )}
 
-          {/* Metadata timestamps */}
           {!isNew && record && (
             <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-[var(--text-faint)]">
               <span>ID: {record.__id.slice(-8)}</span>
@@ -500,7 +734,6 @@ export function RecordDrawer({
           )}
         </form>
 
-        {/* Footer actions */}
         <div className="px-5 py-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0">
           <div className="text-[12px] text-[var(--text-muted)]">
             {dirty ? 'Unsaved changes' : 'All changes saved'}
@@ -510,7 +743,7 @@ export function RecordDrawer({
               <button
                 type="button"
                 onClick={() => {
-                  setDraft(buildInitialDraft(library, record, false));
+                  setDraft(buildInitialDraft(library, record, false, existingRows));
                   setDirty(false);
                   setError(null);
                 }}
@@ -554,6 +787,7 @@ export function RecordDrawer({
 
 function FieldControl({
   field,
+  recordId,
   value,
   draft,
   allLibraries,
@@ -563,6 +797,7 @@ function FieldControl({
   onJumpToRecord,
 }: {
   field: FieldDef;
+  recordId?: string;
   value: CellValue | undefined;
   draft: Record<string, CellValue>;
   allLibraries: LibraryDef[];
@@ -571,44 +806,236 @@ function FieldControl({
   onOpenCalc: () => void;
   onJumpToRecord: (libraryId: string, recordId: string) => void;
 }) {
+  const [mdPreview, setMdPreview] = useState(false);
+  const [showPw, setShowPw] = useState(false);
+  const [copiedPw, setCopiedPw] = useState(false);
+
   const strVal =
     value === null || value === undefined || typeof value === 'object' ? '' : String(value);
   const disabled = Boolean(field.readonly);
   const mediaVal: MediaAsset | null = isMediaAsset(value) ? value : null;
+  const prefix = field.options?.prefix || '';
+  const suffix = field.options?.suffix || '';
+  const showVoice = field.options?.enableVoiceInput !== false;
+  const showColorTile = Boolean(field.options?.enableColorTile);
+
+  // Cross-library autocomplete suggestions
+  const autocompleteId = `ac-${field.id}`;
+  const suggestions = useMemo(() => {
+    const src = field.options?.autocompleteSource;
+    if (!src?.libraryId || !src?.fieldKey) return [];
+    const rows = allRecords[src.libraryId] || [];
+    const seen = new Set<string>();
+    rows.forEach((r) => {
+      const v = r[src.fieldKey];
+      if (v !== null && v !== undefined && typeof v !== 'object' && String(v).trim()) {
+        seen.add(String(v).trim());
+      }
+    });
+    return Array.from(seen).slice(0, 60);
+  }, [field.options?.autocompleteSource, allRecords]);
+
+  const wrapPrefixSuffix = (node: React.ReactNode) => {
+    if (!prefix && !suffix) return node;
+    return (
+      <div className="flex items-stretch flex-1 min-w-0">
+        {prefix && (
+          <span className="px-2.5 inline-flex items-center rounded-l-lg border border-r-0 border-[var(--border-default)] bg-[var(--bg-subtle)] font-mono text-[12px] text-[var(--text-muted)] shrink-0">
+            {prefix}
+          </span>
+        )}
+        <div className="flex-1 min-w-0">{node}</div>
+        {suffix && (
+          <span className="px-2.5 inline-flex items-center rounded-r-lg border border-l-0 border-[var(--border-default)] bg-[var(--bg-subtle)] font-mono text-[12px] text-[var(--text-muted)] shrink-0">
+            {suffix}
+          </span>
+        )}
+      </div>
+    );
+  };
 
   switch (field.type) {
-    case 'textarea':
+    case 'textarea': {
+      const mdOn = field.options?.markdown !== false;
       return (
-        <textarea
-          rows={3}
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
-          className={`${INPUT_BASE} resize-y min-h-[82px]`}
-        />
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            {mdOn ? (
+              <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11.5px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setMdPreview(false)}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    !mdPreview
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Write
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMdPreview(true)}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    mdPreview
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Preview
+                </button>
+              </div>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center gap-1.5">
+              {showVoice && !disabled && !mdPreview && (
+                <VoiceTileButton
+                  disabled={disabled}
+                  onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)}
+                />
+              )}
+              {showColorTile && !disabled && (
+                <ColorTilePicker onPick={(hex) => onChange(strVal ? `${strVal} ${hex}` : hex)} />
+              )}
+            </div>
+          </div>
+
+          {mdOn && mdPreview ? (
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5 min-h-[96px]">
+              <MarkdownRenderer content={strVal} />
+            </div>
+          ) : (
+            <textarea
+              rows={4}
+              value={strVal}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value)}
+              placeholder={
+                field.options?.placeholder ||
+                (mdOn
+                  ? 'Write notes (Markdown supported: **bold**, # heading, - [ ] task, [link](https://...))'
+                  : `Enter ${field.label.toLowerCase()}...`)
+              }
+              className={`${INPUT_BASE} resize-y min-h-[96px]`}
+            />
+          )}
+        </div>
       );
+    }
+
+    case 'password':
+      return (
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <input
+              type={showPw ? 'text' : 'password'}
+              value={strVal}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value)}
+              placeholder="Enter secret or password..."
+              className={`${INPUT_BASE} font-mono pr-10`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPw((s) => !s)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              aria-label={showPw ? 'Hide password' : 'Show password'}
+            >
+              {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          {strVal && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(strVal);
+                  setCopiedPw(true);
+                  setTimeout(() => setCopiedPw(false), 1500);
+                } catch {
+                  // ignore
+                }
+              }}
+              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
+              title="Copy password"
+            >
+              {copiedPw ? <Check className="w-4 h-4 text-[var(--success)]" /> : <Copy className="w-4 h-4" />}
+            </button>
+          )}
+          {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 10))
+              }
+              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
+              title="Generate new value"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      );
+
+    case 'barcode':
+      return (
+        <div className="space-y-1.5">
+          <BarcodeFieldInput
+            value={strVal}
+            disabled={disabled}
+            placeholder={field.options?.placeholder}
+            onChange={(next) => onChange(next)}
+          />
+          {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
+              }
+              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" /> Regenerate code
+            </button>
+          )}
+        </div>
+      );
+
+    case 'lookup':
+    case 'rollup': {
+      const val = resolveLookupOrRollup(field, draft, recordId, allLibraries, allRecords);
+      return (
+        <div className="px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] font-mono text-[13.5px] tabular-nums text-[var(--text-primary)]">
+          {val === null || val === undefined || val === '' ? (
+            <span className="text-[var(--text-faint)]">—</span>
+          ) : (
+            `${prefix}${String(val)}${suffix}`
+          )}
+        </div>
+      );
+    }
 
     case 'integer':
     case 'real':
       return (
         <div className="flex items-center gap-1.5">
-          <input
-            type="number"
-            step={field.type === 'integer' ? '1' : 'any'}
-            value={strVal}
-            disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder={field.options?.placeholder || '0'}
-            className={`${INPUT_BASE} font-mono tabular-nums`}
-          />
+          {wrapPrefixSuffix(
+            <input
+              type="number"
+              step={field.options?.step ? String(field.options.step) : field.type === 'integer' ? '1' : 'any'}
+              value={strVal}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value)}
+              placeholder={field.options?.placeholder || '0'}
+              className={`${INPUT_BASE} font-mono tabular-nums ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+            />
+          )}
           {!disabled && (
             <button
               type="button"
               onClick={onOpenCalc}
               className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
               title="Open calculator"
-              aria-label="Open calculator"
             >
               <Calculator className="w-4 h-4" />
             </button>
@@ -639,8 +1066,10 @@ function FieldControl({
             />
             {showVal && (
               <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--accent)] min-w-[52px] text-right">
+                {prefix}
                 {numVal}
                 {unit}
+                {suffix}
               </span>
             )}
             {showNum && (
@@ -657,18 +1086,9 @@ function FieldControl({
             )}
           </div>
           <div className="flex justify-between text-[11px] font-mono tabular-nums text-[var(--text-faint)]">
-            <span>
-              Min {min}
-              {unit}
-            </span>
-            <span>
-              Step {step}
-              {unit}
-            </span>
-            <span>
-              Max {max}
-              {unit}
-            </span>
+            <span>Min {min}{unit}</span>
+            <span>Step {step}{unit}</span>
+            <span>Max {max}{unit}</span>
           </div>
         </div>
       );
@@ -764,60 +1184,15 @@ function FieldControl({
     }
 
     case 'date':
-      return (
-        <input
-          type="date"
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${INPUT_BASE} font-mono`}
-        />
-      );
-
+      return <input type="date" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'time':
-      return (
-        <input
-          type="time"
-          step="1"
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${INPUT_BASE} font-mono`}
-        />
-      );
-
+      return <input type="time" step="1" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'datetime':
-      return (
-        <input
-          type="datetime-local"
-          value={strVal.replace(' ', 'T').slice(0, 16)}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${INPUT_BASE} font-mono`}
-        />
-      );
-
+      return <input type="datetime-local" value={strVal.replace(' ', 'T').slice(0, 16)} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'month':
-      return (
-        <input
-          type="month"
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${INPUT_BASE} font-mono`}
-        />
-      );
-
+      return <input type="month" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'week':
-      return (
-        <input
-          type="week"
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${INPUT_BASE} font-mono`}
-        />
-      );
+      return <input type="week" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
 
     case 'color': {
       const safeHex = /^#[0-9a-fA-F]{6}$/.test(strVal) ? strVal : '#1d5ce0';
@@ -847,12 +1222,16 @@ function FieldControl({
         <div className="flex items-center gap-1.5">
           <input
             type="email"
+            list={suggestions.length > 0 ? autocompleteId : undefined}
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
             placeholder="name@company.com"
             className={INPUT_BASE}
           />
+          {showVoice && !disabled && (
+            <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(txt.replace(/\s+/g, ''))} />
+          )}
           {strVal.trim() && (
             <a
               href={`mailto:${encodeURIComponent(strVal.trim())}`}
@@ -862,6 +1241,13 @@ function FieldControl({
               <Mail className="w-4 h-4" />
             </a>
           )}
+          {suggestions.length > 0 && (
+            <datalist id={autocompleteId}>
+              {suggestions.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+          )}
         </div>
       );
 
@@ -870,6 +1256,7 @@ function FieldControl({
         <div className="flex items-center gap-1.5">
           <input
             type="tel"
+            list={suggestions.length > 0 ? autocompleteId : undefined}
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
@@ -885,6 +1272,13 @@ function FieldControl({
               <Phone className="w-4 h-4" />
             </a>
           )}
+          {suggestions.length > 0 && (
+            <datalist id={autocompleteId}>
+              {suggestions.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+          )}
         </div>
       );
 
@@ -893,6 +1287,7 @@ function FieldControl({
         <div className="flex items-center gap-1.5">
           <input
             type="url"
+            list={suggestions.length > 0 ? autocompleteId : undefined}
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
@@ -909,6 +1304,13 @@ function FieldControl({
             >
               <ExternalLink className="w-4 h-4" />
             </a>
+          )}
+          {suggestions.length > 0 && (
+            <datalist id={autocompleteId}>
+              {suggestions.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
           )}
         </div>
       );
@@ -930,7 +1332,7 @@ function FieldControl({
             </option>
             {targetRows.map((r) => (
               <option key={r.__id} value={r.__id}>
-                {targetLib ? summarizeRecordTitle(targetLib, r) : r.__id}
+                {targetLib ? getRelationDisplayLabel(targetLib, r, field.options?.displayField) : r.__id}
               </option>
             ))}
           </select>
@@ -960,167 +1362,129 @@ function FieldControl({
           ) : res.value === null || res.value === undefined ? (
             <span className="text-[var(--text-faint)]">—</span>
           ) : (
-            <span className="text-[var(--text-primary)] font-medium">{String(res.value)}</span>
+            <span className="text-[var(--text-primary)] font-medium">
+              {prefix}
+              {String(res.value)}
+              {suffix}
+            </span>
           )}
         </div>
       );
     }
 
-    /* Legacy rich editors wrapped in clean light-surface panels for crisp dark-mode contrast */
     case 'rating':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <RatingField
-            value={strVal}
-            min={field.options?.min ?? 1}
-            max={field.options?.max ?? 5}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <RatingField value={strVal} min={field.options?.min ?? 1} max={field.options?.max ?? 5} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'duration':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <DurationField
-            value={strVal}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <DurationField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'multiselect':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <MultiSelectField
-            value={strVal}
-            choices={getChoicesForField(field)}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <MultiSelectField value={strVal} choices={getChoicesForField(field)} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'address':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <AddressField
-            value={strVal}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <AddressField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'contact':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <ContactField
-            value={strVal}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <ContactField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'location':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <LocationField
-            value={strVal}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <LocationField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'json':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <JsonField
-            value={strVal}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <JsonField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'file':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <FilePickerField
-            value={mediaVal}
-            disabled={disabled}
-            allowedMimeTypes={field.options?.allowedMimeTypes}
-            allowedExtensions={field.options?.allowedExtensions}
-            multiple={field.options?.multiple}
-            onChange={(next) => onChange(next)}
-          />
+          <FilePickerField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} multiple={field.options?.multiple} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'camera':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <CameraCaptureField
-            value={mediaVal}
-            disabled={disabled}
-            allowedMimeTypes={field.options?.allowedMimeTypes}
-            allowedExtensions={field.options?.allowedExtensions}
-            onChange={(next) => onChange(next)}
-          />
+          <CameraCaptureField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'audio':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <AudioRecorderField
-            value={mediaVal}
-            disabled={disabled}
-            allowedMimeTypes={field.options?.allowedMimeTypes}
-            allowedExtensions={field.options?.allowedExtensions}
-            onChange={(next) => onChange(next)}
-          />
+          <AudioRecorderField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'video':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <VideoRecorderField
-            value={mediaVal}
-            disabled={disabled}
-            allowedMimeTypes={field.options?.allowedMimeTypes}
-            allowedExtensions={field.options?.allowedExtensions}
-            onChange={(next) => onChange(next)}
-          />
+          <VideoRecorderField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} onChange={(next) => onChange(next)} />
         </div>
       );
-
     case 'signature':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <SignaturePadField
-            value={mediaVal}
-            disabled={disabled}
-            onChange={(next) => onChange(next)}
-          />
+          <SignaturePadField value={mediaVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
 
     default:
       return (
-        <input
-          type="text"
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
-          className={INPUT_BASE}
-        />
+        <div className="flex items-center gap-1.5">
+          {wrapPrefixSuffix(
+            <input
+              type="text"
+              list={suggestions.length > 0 ? autocompleteId : undefined}
+              value={strVal}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value)}
+              placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
+              className={`${INPUT_BASE} ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+            />
+          )}
+          {showVoice && !disabled && (
+            <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)} />
+          )}
+          {showColorTile && !disabled && (
+            <ColorTilePicker onPick={(hex) => onChange(hex)} />
+          )}
+          {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
+              }
+              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
+              title="Generate random value"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          )}
+          {suggestions.length > 0 && (
+            <datalist id={autocompleteId}>
+              {suggestions.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+          )}
+        </div>
       );
   }
 }
