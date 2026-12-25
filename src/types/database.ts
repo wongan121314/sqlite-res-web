@@ -24,6 +24,9 @@ export type FieldType =
   | 'rating'
   | 'duration'
   | 'checkbox'
+  | 'checkbox_group'
+  | 'radio'
+  | 'list'
   | 'select'
   | 'multiselect'
   | 'date'
@@ -145,6 +148,28 @@ export interface FieldOptions {
   minuteStep?: number;
   allowCustomInput?: boolean;
   defaultToNow?: boolean;
+  enableRepeat?: boolean;
+  defaultRepeat?: 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+  // Conditional field visibility / dependency
+  visibilityRule?: FieldVisibilityRule;
+}
+
+export type VisibilityOp =
+  | 'is_not_empty'
+  | 'is_empty'
+  | 'eq'
+  | 'neq'
+  | 'contains'
+  | 'gt'
+  | 'lt'
+  | 'is_true'
+  | 'is_false';
+
+export interface FieldVisibilityRule {
+  fieldKey: string;
+  op: VisibilityOp;
+  value?: string;
 }
 
 export interface FieldDef {
@@ -247,7 +272,10 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
 
   // Choice & Scale
   { type: 'select', label: 'Single choice', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'half', description: 'Dropdown selector or radio buttons', defaultOptions: { choices: ['Option A', 'Option B', 'Option C'], displayMode: 'dropdown' } },
+  { type: 'radio', label: 'Radio buttons', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'full', description: 'Pick one option from visible radio boxes', defaultOptions: { choices: ['Option A', 'Option B', 'Option C'] } },
+  { type: 'checkbox_group', label: 'Checkbox group', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'full', description: 'Pick multiple options with checkboxes', defaultOptions: { choices: ['Choice 1', 'Choice 2', 'Choice 3'] } },
   { type: 'multiselect', label: 'Multiple choice', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'full', description: 'Checkboxes and tags stored as JSON array', defaultOptions: { choices: ['Tag 1', 'Tag 2', 'Tag 3'] } },
+  { type: 'list', label: 'List items', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'full', description: 'Ordered list of custom items (add, remove, reorder)', defaultOptions: { choices: [] } },
   { type: 'range', label: 'Range slider', category: 'Choice & Scale', defaultSection: 'Measurements', defaultWidth: 'full', description: 'Slider with min, max, step/stage, unit & live value', defaultOptions: { min: 0, max: 100, step: 5, unit: '%', showValue: true, showNumberInput: true } },
   { type: 'rating', label: 'Star rating', category: 'Choice & Scale', defaultSection: 'Measurements', defaultWidth: 'half', description: 'Interactive star score (1–5 or 1–10)', defaultOptions: { min: 1, max: 5 } },
   { type: 'color', label: 'Color swatch', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'half', description: 'Hex color picker (#RRGGBB)' },
@@ -451,4 +479,102 @@ export function computeRecordChangesCount(
   if (!fkField) return 0;
   const rows = allRecords[targetLibId] || [];
   return rows.filter((r) => String(r[fkField.key] ?? '') === row.__id).length;
+}
+
+/**
+ * Evaluates a field's optional visibility/dependency rule against the current record draft.
+ * Returns true if the field should be shown (and validated).
+ */
+export function evaluateFieldVisibility(
+  field: FieldDef,
+  draft: Record<string, CellValue | undefined>
+): boolean {
+  const rule = field.options?.visibilityRule;
+  if (!rule || !rule.fieldKey) return true;
+  if (rule.fieldKey === field.key) return true; // avoid self-dependency
+
+  const raw = draft[rule.fieldKey];
+  const str =
+    raw === null || raw === undefined
+      ? ''
+      : typeof raw === 'object'
+        ? JSON.stringify(raw)
+        : String(raw).trim();
+  const isEmpty = str === '' || str === '[]';
+  const target = (rule.value ?? '').trim();
+
+  switch (rule.op) {
+    case 'is_not_empty':
+      return !isEmpty;
+    case 'is_empty':
+      return isEmpty;
+    case 'is_true':
+      return str === '1' || str.toLowerCase() === 'true' || str.toLowerCase() === 'yes';
+    case 'is_false':
+      return isEmpty || str === '0' || str.toLowerCase() === 'false' || str.toLowerCase() === 'no';
+    case 'eq':
+      return str.toLowerCase() === target.toLowerCase();
+    case 'neq':
+      return str.toLowerCase() !== target.toLowerCase();
+    case 'contains':
+      return target === '' ? !isEmpty : str.toLowerCase().includes(target.toLowerCase());
+    case 'gt': {
+      const a = Number(str);
+      const b = Number(target);
+      return Number.isFinite(a) && Number.isFinite(b) ? a > b : str > target;
+    }
+    case 'lt': {
+      const a = Number(str);
+      const b = Number(target);
+      return Number.isFinite(a) && Number.isFinite(b) ? a < b : str < target;
+    }
+    default:
+      return true;
+  }
+}
+
+/**
+ * Normalizes a cell value so uniqueness checks catch identical or near-identical
+ * entries (extra spaces, casing, phone formatting, numeric equivalents, list order).
+ */
+export function normalizeValueForUniqueness(raw: CellValue | undefined, field: FieldDef): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw === 'object') {
+    if (isMediaAsset(raw)) return (raw.name || '').trim().toLowerCase();
+    return '';
+  }
+  const str = String(raw).trim();
+  if (!str) return '';
+
+  if (field.type === 'integer' || field.type === 'real' || field.type === 'range' || field.type === 'rating') {
+    const n = Number(str);
+    return Number.isFinite(n) ? String(n) : str.toLowerCase();
+  }
+  if (field.type === 'tel') {
+    const digits = str.replace(/\D+/g, '');
+    return digits || str.toLowerCase();
+  }
+  if (field.type === 'multiselect' || field.type === 'checkbox_group' || field.type === 'list') {
+    const items = parseMultiValues(str).map((s) => s.toLowerCase().replace(/\s+/g, ' ')).sort();
+    return items.join('|');
+  }
+  return str.toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function findUniqueConflict(
+  field: FieldDef,
+  value: CellValue | undefined,
+  rows: RecordRow[],
+  excludeRecordId?: string
+): RecordRow | null {
+  if (!field.options?.unique) return null;
+  const norm = normalizeValueForUniqueness(value, field);
+  if (!norm) return null;
+  return (
+    rows.find(
+      (r) =>
+        r.__id !== excludeRecordId &&
+        normalizeValueForUniqueness(r[field.key], field) === norm
+    ) || null
+  );
 }

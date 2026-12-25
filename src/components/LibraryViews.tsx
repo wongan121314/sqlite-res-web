@@ -441,7 +441,7 @@ function CompactCell({
     );
   }
 
-  if (field.type === 'select') {
+  if (field.type === 'select' || field.type === 'radio') {
     const text = String(raw);
     const dot = getChoiceDotColor(field, text);
     return (
@@ -452,7 +452,7 @@ function CompactCell({
     );
   }
 
-  if (field.type === 'multiselect') {
+  if (field.type === 'multiselect' || field.type === 'checkbox_group' || field.type === 'list') {
     const items = parseMultiValues(raw);
     if (items.length === 0) return <span className="text-[var(--text-faint)]">—</span>;
     return (

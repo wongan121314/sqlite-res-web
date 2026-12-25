@@ -45,6 +45,8 @@ import {
   LIBRARY_COLORS,
   LibraryDef,
   RecordRow,
+  evaluateFieldVisibility,
+  findUniqueConflict,
   getChoicesForField,
   isMediaAsset,
   isSafeHttpUrl,
@@ -56,8 +58,12 @@ import {
   formatDateScheduleSummary,
   getNowValueForFieldType,
   parseDateSchedule,
+  parseFlexibleDate,
+  serializeDateSchedule,
+  toLocalDateKey,
 } from '../utils/dateUtils';
 import { DateScheduleEditor } from './DateScheduleEditor';
+import { CheckboxGroupField, ListItemsField, RadioGroupField } from './ListCheckboxRadioEditors';
 import {
   AddressField,
   CalculatorModal,
@@ -189,6 +195,29 @@ function buildInitialDraft(
     }
     if (isNew && f.options?.autoGenerate && f.options.autoGenerate !== 'none') {
       draft[f.key] = generateRandomValue(f.options.autoGenerate, f.options.autoGenLength ?? 8);
+      return;
+    }
+    if (
+      isNew &&
+      (f.type === 'date' || f.type === 'datetime') &&
+      f.options?.enableRepeat !== false &&
+      f.options?.defaultRepeat &&
+      f.options.defaultRepeat !== 'none'
+    ) {
+      const baseDt = new Date();
+      const dateStr = toLocalDateKey(baseDt);
+      const timeStr = f.type === 'datetime' ? getNowValueForFieldType('time').slice(0, f.options?.showSeconds ? 8 : 5) : undefined;
+      draft[f.key] = serializeDateSchedule({
+        __schedule__: 1,
+        date: dateStr,
+        ...(timeStr ? { time: timeStr } : {}),
+        repeat: {
+          freq: f.options.defaultRepeat,
+          interval: 1,
+          ...(f.options.defaultRepeat === 'weekly' ? { daysOfWeek: [parseFlexibleDate(dateStr)?.getDay() ?? baseDt.getDay()] } : {}),
+          endType: 'never',
+        },
+      });
       return;
     }
     if (isNew && f.options?.defaultToNow && ['date', 'time', 'datetime', 'month', 'week'].includes(f.type)) {
@@ -442,18 +471,18 @@ export function RecordDrawer({
     if (e) e.preventDefault();
     for (const f of library.fields) {
       if (['formula', 'lookup', 'rollup'].includes(f.type) || f.readonly) continue;
+      if (!evaluateFieldVisibility(f, draft)) continue;
       const v = draft[f.key];
       const strV = typeof v === 'string' ? v.trim() : v === null || v === undefined ? '' : String(v);
-      if (f.required && strV === '') {
+      const isEmptyList = (f.type === 'multiselect' || f.type === 'checkbox_group' || f.type === 'list') && strV === '[]';
+      if (f.required && (strV === '' || isEmptyList)) {
         setError(`"${f.label}" is required.`);
         return;
       }
-      if (f.options?.unique && strV !== '') {
-        const dup = existingRows.find(
-          (r) => r.__id !== record?.__id && String(r[f.key] ?? '').trim().toLowerCase() === strV.toLowerCase()
-        );
+      if (f.options?.unique && strV !== '' && !isEmptyList) {
+        const dup = findUniqueConflict(f, v, existingRows, record?.__id);
         if (dup) {
-          setError(`"${f.label}" must be unique — "${strV}" is already used by another record.`);
+          setError(`"${f.label}" must be unique — another record already has a matching value ("${strV}").`);
           return;
         }
       }
@@ -612,7 +641,10 @@ export function RecordDrawer({
             </div>
           )}
 
-          {sections.map(([sectionName, fields]) => (
+          {sections.map(([sectionName, fields]) => {
+            const visibleFields = fields.filter((f) => evaluateFieldVisibility(f, draft));
+            if (visibleFields.length === 0) return null;
+            return (
             <section key={sectionName} className="space-y-3.5">
               <h3
                 className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] pb-1.5 border-b border-[var(--border-subtle)]"
@@ -622,13 +654,16 @@ export function RecordDrawer({
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {fields.map((field) => {
+                {visibleFields.map((field) => {
                   const isFull =
                     field.width === 'full' ||
                     [
                       'textarea',
                       'range',
                       'multiselect',
+                      'checkbox_group',
+                      'radio',
+                      'list',
                       'address',
                       'location',
                       'contact',
@@ -642,6 +677,10 @@ export function RecordDrawer({
                     ].includes(field.type);
 
                   const customStyle = parseSafeInlineCss(field.options?.customCss);
+                  const uniqueDup =
+                    field.options?.unique && !['formula', 'lookup', 'rollup'].includes(field.type)
+                      ? findUniqueConflict(field, draft[field.key], existingRows, record?.__id)
+                      : null;
 
                   return (
                     <div
@@ -681,6 +720,12 @@ export function RecordDrawer({
                         onJumpToRecord={onJumpToRecord}
                       />
 
+                      {uniqueDup && (
+                        <p className="mt-1 text-[11.5px] font-medium text-[var(--danger)]">
+                          Duplicate value — another record already uses a matching entry for {field.label}.
+                        </p>
+                      )}
+
                       {field.helpText && (
                         <p className="mt-1 text-[11.5px] text-[var(--text-faint)]">
                           {field.helpText}
@@ -691,7 +736,8 @@ export function RecordDrawer({
                 })}
               </div>
             </section>
-          ))}
+            );
+          })}
 
           {!isNew && record && linkedChildren.length > 0 && (
             <section className="space-y-4 pt-2">
@@ -1429,7 +1475,9 @@ function FieldControl({
     case 'datetime':
     case 'month':
     case 'week': {
-      const supportsSchedule = field.type === 'date' || field.type === 'datetime';
+      const supportsSchedule =
+        (field.type === 'date' || field.type === 'datetime') &&
+        field.options?.enableRepeat !== false;
       const parsedSchedule = supportsSchedule ? parseDateSchedule(strVal) : null;
       const allowCustom = Boolean(field.options?.allowCustomInput);
       const showSec = Boolean(field.options?.showSeconds);
@@ -1745,6 +1793,34 @@ function FieldControl({
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
           <DurationField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
+      );
+    case 'radio':
+      return (
+        <RadioGroupField
+          value={strVal}
+          choices={getChoicesForField(field)}
+          required={field.required}
+          disabled={disabled}
+          onChange={(next) => onChange(next)}
+        />
+      );
+    case 'checkbox_group':
+      return (
+        <CheckboxGroupField
+          value={strVal}
+          choices={getChoicesForField(field)}
+          disabled={disabled}
+          onChange={(next) => onChange(next)}
+        />
+      );
+    case 'list':
+      return (
+        <ListItemsField
+          value={strVal}
+          suggestions={getChoicesForField(field)}
+          disabled={disabled}
+          onChange={(next) => onChange(next)}
+        />
       );
     case 'multiselect':
       return (

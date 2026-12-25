@@ -25,6 +25,7 @@ import {
   LIBRARY_COLORS,
   LibraryDef,
   ViewMode,
+  VisibilityOp,
   slugifyKey,
   uid,
 } from '../types/database';
@@ -696,11 +697,15 @@ export function FieldDesignerModal({
                     </div>
                   )}
 
-                  {/* CHOICE & MULTISELECT */}
-                  {(selectedField.type === 'select' || selectedField.type === 'multiselect') && (
+                  {/* CHOICE, RADIO, CHECKBOX GROUP, MULTISELECT & LIST */}
+                  {(selectedField.type === 'select' ||
+                    selectedField.type === 'radio' ||
+                    selectedField.type === 'checkbox_group' ||
+                    selectedField.type === 'multiselect' ||
+                    selectedField.type === 'list') && (
                     <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                        Choices
+                        {selectedField.type === 'list' ? 'Suggested List Items (Optional)' : 'Choices'}
                       </div>
                       {selectedField.type === 'select' && (
                         <div>
@@ -723,7 +728,9 @@ export function FieldDesignerModal({
                       )}
                       <div>
                         <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                          One option per line
+                          {selectedField.type === 'list'
+                            ? 'Optional quick-add suggestions (one per line)'
+                            : 'One option per line'}
                         </label>
                         <textarea
                           rows={5}
@@ -737,7 +744,7 @@ export function FieldDesignerModal({
                               .filter(Boolean);
                             updateFieldOptions(selectedField.id, { choices: list });
                           }}
-                          placeholder={'Open\nIn Progress\nDone'}
+                          placeholder={selectedField.type === 'list' ? 'Item 1\nItem 2\nItem 3' : 'Open\nIn Progress\nDone'}
                           className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] font-mono"
                         />
                       </div>
@@ -1098,6 +1105,50 @@ export function FieldDesignerModal({
                           />
                           Default new records to current date/time
                         </label>
+                        {(selectedField.type === 'date' || selectedField.type === 'datetime') && (
+                          <>
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={selectedField.options?.enableRepeat !== false}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    enableRepeat: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              Allow repeat &amp; multiple dates (tasks/events style)
+                            </label>
+                            {selectedField.options?.enableRepeat !== false && (
+                              <div className="pt-1">
+                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                  Default repeat rule for new records
+                                </label>
+                                <select
+                                  value={selectedField.options?.defaultRepeat || 'none'}
+                                  onChange={(e) =>
+                                    updateFieldOptions(selectedField.id, {
+                                      defaultRepeat: e.target.value as
+                                        | 'none'
+                                        | 'daily'
+                                        | 'weekly'
+                                        | 'monthly'
+                                        | 'yearly',
+                                    })
+                                  }
+                                  className={INPUT_SM}
+                                >
+                                  <option value="none">Does not repeat</option>
+                                  <option value="daily">Daily</option>
+                                  <option value="weekly">Weekly</option>
+                                  <option value="monthly">Monthly</option>
+                                  <option value="yearly">Yearly</option>
+                                </select>
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1605,6 +1656,102 @@ export function FieldDesignerModal({
                       </div>
                     </div>
                   )}
+
+                  {/* VISIBILITY / DEPENDENCY RULE (ALL FIELD TYPES) */}
+                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Visibility Dependency
+                      </span>
+                      {selectedField.options?.visibilityRule?.fieldKey && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateFieldOptions(selectedField.id, { visibilityRule: undefined })
+                          }
+                          className="text-[11px] text-[var(--danger)] hover:underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-faint)] leading-snug">
+                      Only show this field in forms when another field matches a condition.
+                    </p>
+                    <select
+                      value={selectedField.options?.visibilityRule?.fieldKey || ''}
+                      onChange={(e) => {
+                        const key = e.target.value;
+                        if (!key) {
+                          updateFieldOptions(selectedField.id, { visibilityRule: undefined });
+                        } else {
+                          updateFieldOptions(selectedField.id, {
+                            visibilityRule: {
+                              fieldKey: key,
+                              op: selectedField.options?.visibilityRule?.op || 'is_not_empty',
+                              value: selectedField.options?.visibilityRule?.value || '',
+                            },
+                          });
+                        }
+                      }}
+                      className={INPUT_SM}
+                    >
+                      <option value="">Always visible</option>
+                      {draftLib.fields
+                        .filter((f) => f.id !== selectedField.id)
+                        .map((f) => (
+                          <option key={f.id} value={f.key}>
+                            Show when "{f.label}"…
+                          </option>
+                        ))}
+                    </select>
+                    {selectedField.options?.visibilityRule?.fieldKey && (() => {
+                      const op = selectedField.options.visibilityRule.op;
+                      const needsVal = ['eq', 'neq', 'contains', 'gt', 'lt'].includes(op);
+                      return (
+                        <div className="space-y-2">
+                          <select
+                            value={op}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                visibilityRule: {
+                                  ...selectedField.options!.visibilityRule!,
+                                  op: e.target.value as VisibilityOp,
+                                },
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="is_not_empty">is not empty</option>
+                            <option value="is_empty">is empty</option>
+                            <option value="eq">equals</option>
+                            <option value="neq">does not equal</option>
+                            <option value="contains">contains</option>
+                            <option value="gt">is greater than</option>
+                            <option value="lt">is less than</option>
+                            <option value="is_true">is checked / Yes</option>
+                            <option value="is_false">is unchecked / No</option>
+                          </select>
+                          {needsVal && (
+                            <input
+                              type="text"
+                              value={selectedField.options.visibilityRule.value || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  visibilityRule: {
+                                    ...selectedField.options!.visibilityRule!,
+                                    value: e.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="Value to match…"
+                              className={INPUT_SM}
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </>
               )}
             </div>
