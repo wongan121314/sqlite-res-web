@@ -14,7 +14,7 @@ import {
   Download,
   RefreshCw,
 } from 'lucide-react';
-import { saveAttachmentBlob } from '../utils/persistence';
+import { loadAttachmentBlob, saveAttachmentBlobDetailed } from '../utils/persistence';
 
 export interface MediaAsset {
   __media__: true;
@@ -26,6 +26,7 @@ export interface MediaAsset {
   blob?: Blob | File;
   dataUrl?: string;
   truncated?: boolean;
+  storageMode?: 'managed' | 'blob';
 }
 
 export function isMediaAsset(val: unknown): val is MediaAsset {
@@ -39,8 +40,10 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// Cap persisted data URLs at 4 MB (IndexedDB backs up snapshots cleanly beyond localStorage quota).
-const MAX_INLINE_DATA_URL_BYTES = 4 * 1024 * 1024;
+// Keep helper export clean without artificial 4 MB base64 cap.
+function createAttachmentId(prefix = 'att'): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
 
 // Never render SVG or HTML inline for XSS safety.
 const SAFE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -109,13 +112,73 @@ function isPreviewableOrDownloadableDoc(name: string, mime: string): boolean {
   return DOC_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Could not read captured media.'));
-    reader.readAsDataURL(blob);
-  });
+function useResolvedAssetUrl(asset: MediaAsset | null | undefined): string | null {
+  const [url, setUrl] = useState<string | null>(asset?.dataUrl || null);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+
+    if (!asset) {
+      setUrl(null);
+      return;
+    }
+    if (asset.blob instanceof Blob) {
+      createdUrl = URL.createObjectURL(asset.blob);
+      setUrl(createdUrl);
+      return () => {
+        if (createdUrl) URL.revokeObjectURL(createdUrl);
+      };
+    }
+    if (asset.id) {
+      loadAttachmentBlob(asset.id)
+        .then((blob) => {
+          if (!active) return;
+          if (blob) {
+            createdUrl = URL.createObjectURL(blob);
+            setUrl(createdUrl);
+          } else {
+            setUrl(asset.dataUrl || null);
+          }
+        })
+        .catch(() => {
+          if (active) setUrl(asset.dataUrl || null);
+        });
+      return () => {
+        active = false;
+        if (createdUrl) URL.revokeObjectURL(createdUrl);
+      };
+    }
+    setUrl(asset.dataUrl || null);
+  }, [asset?.id, asset?.blob, asset?.dataUrl]);
+
+  return url;
+}
+
+async function persistMediaBlob(
+  kind: MediaAsset['kind'],
+  name: string,
+  mime: string,
+  blob: Blob | File
+): Promise<{ asset?: MediaAsset; error?: string }> {
+  const id = createAttachmentId(kind);
+  const res = await saveAttachmentBlobDetailed(id, blob);
+  if (!res.ok) {
+    return {
+      error: res.error || 'Could not save attachment to local IndexedDB storage.',
+    };
+  }
+  return {
+    asset: {
+      __media__: true,
+      kind,
+      id,
+      name,
+      mime,
+      size: blob.size,
+      blob,
+    },
+  };
 }
 
 function normalizeMime(rawMime: string): string {
@@ -130,25 +193,26 @@ function formatTimer(sec: number): string {
 
 export function MediaPreviewInline({ asset }: { asset: MediaAsset }) {
   const mime = normalizeMime(asset.mime);
-  if (asset.dataUrl && SAFE_IMAGE_MIMES.has(mime)) {
+  const resolvedUrl = useResolvedAssetUrl(asset);
+  if (resolvedUrl && SAFE_IMAGE_MIMES.has(mime)) {
     return (
       <img
-        src={asset.dataUrl}
+        src={resolvedUrl}
         alt={asset.name}
-        className="max-w-[200px] max-h-[140px] rounded border border-[#e1ded7] object-cover"
+        className="max-w-[200px] max-h-[140px] rounded border border-[#e1ded7] object-cover bg-white"
       />
     );
   }
-  if (asset.dataUrl && SAFE_AUDIO_MIMES.has(mime)) {
-    return <audio controls preload="metadata" src={asset.dataUrl} className="w-full max-w-[260px]" />;
+  if (resolvedUrl && SAFE_AUDIO_MIMES.has(mime)) {
+    return <audio controls preload="metadata" src={resolvedUrl} className="w-full max-w-[260px]" />;
   }
-  if (asset.dataUrl && SAFE_VIDEO_MIMES.has(mime)) {
+  if (resolvedUrl && SAFE_VIDEO_MIMES.has(mime)) {
     return (
       <video
         controls
         playsInline
         preload="metadata"
-        src={asset.dataUrl}
+        src={resolvedUrl}
         className="max-w-full sm:max-w-[260px] max-h-[180px] rounded border border-[#e1ded7]"
       />
     );
@@ -198,39 +262,20 @@ export function FilePickerField({
     const file = e.target.files?.[0];
     if (!file) return;
     const mime = inferMimeFromName(file.name, file.type);
-    const safeForInline =
+    const safeMime =
       SAFE_IMAGE_MIMES.has(mime) ||
       SAFE_AUDIO_MIMES.has(mime) ||
       SAFE_VIDEO_MIMES.has(mime) ||
-      isPreviewableOrDownloadableDoc(file.name, mime);
-    let dataUrl: string | undefined;
-    let truncated = false;
-    if (safeForInline && file.size <= MAX_INLINE_DATA_URL_BYTES) {
-      try {
-        dataUrl = await blobToDataUrl(file);
-      } catch {
-        setError('Could not read file for preview.');
-      }
-    } else if (safeForInline && file.size > MAX_INLINE_DATA_URL_BYTES) {
-      truncated = true;
+      isPreviewableOrDownloadableDoc(file.name, mime)
+        ? mime
+        : mime || 'application/octet-stream';
+    const { asset, error: saveErr } = await persistMediaBlob('file', file.name, safeMime, file);
+    if (saveErr || !asset) {
+      setError(saveErr || 'Could not save file to local storage.');
+      e.target.value = '';
+      return;
     }
-    const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      await saveAttachmentBlob(id, file);
-    } catch {
-      // ignore
-    }
-    onChange({
-      __media__: true,
-      kind: 'file',
-      id,
-      name: file.name,
-      mime,
-      size: file.size,
-      blob: file,
-      dataUrl,
-      truncated,
-    });
+    onChange(asset);
     e.target.value = '';
   };
 
@@ -318,7 +363,7 @@ export function CameraCaptureField({
     if (!vid) return;
     const width = vid.videoWidth || 640;
     const height = vid.videoHeight || 480;
-    const maxDim = 960;
+    const maxDim = 1280;
     const scale = Math.min(1, maxDim / Math.max(width, height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(width * scale);
@@ -326,17 +371,28 @@ export function CameraCaptureField({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-    const approxBytes = Math.round((dataUrl.length * 3) / 4);
-    onChange({
-      __media__: true,
-      kind: 'camera',
-      name: `snapshot_${Date.now()}.jpg`,
-      mime: 'image/jpeg',
-      size: approxBytes,
-      dataUrl,
-    });
-    stopStream();
+    canvas.toBlob(
+      async (blob) => {
+        if (!blob) {
+          setError('Could not capture photo.');
+          return;
+        }
+        const { asset, error: saveErr } = await persistMediaBlob(
+          'camera',
+          `snapshot_${Date.now()}.jpg`,
+          'image/jpeg',
+          blob
+        );
+        if (saveErr || !asset) {
+          setError(saveErr || 'Could not save photo to local storage.');
+          return;
+        }
+        onChange(asset);
+        stopStream();
+      },
+      'image/jpeg',
+      0.85
+    );
   };
 
   const handleFallback = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -346,18 +402,16 @@ export function CameraCaptureField({
     const mime = normalizeMime(file.type);
     if (!SAFE_IMAGE_MIMES.has(mime)) {
       setError('Choose a PNG, JPEG, GIF, or WEBP image.');
+      e.target.value = '';
       return;
     }
-    const dataUrl = file.size <= MAX_INLINE_DATA_URL_BYTES ? await blobToDataUrl(file) : undefined;
-    onChange({
-      __media__: true,
-      kind: 'camera',
-      name: file.name,
-      mime,
-      size: file.size,
-      dataUrl,
-      truncated: file.size > MAX_INLINE_DATA_URL_BYTES,
-    });
+    const { asset, error: saveErr } = await persistMediaBlob('camera', file.name, mime, file);
+    if (saveErr || !asset) {
+      setError(saveErr || 'Could not save image to local storage.');
+      e.target.value = '';
+      return;
+    }
+    onChange(asset);
     e.target.value = '';
   };
 
@@ -477,17 +531,18 @@ export function AudioRecorderField({
       recorder.onstop = async () => {
         const finalMime = normalizeMime(recorder.mimeType || mimeType || 'audio/webm');
         const blob = new Blob(chunksRef.current, { type: finalMime });
-        const dataUrl = blob.size <= MAX_INLINE_DATA_URL_BYTES ? await blobToDataUrl(blob) : undefined;
         const ext = finalMime.includes('ogg') ? 'ogg' : finalMime.includes('mp4') ? 'm4a' : 'webm';
-        onChange({
-          __media__: true,
-          kind: 'audio',
-          name: `audio_${Date.now()}.${ext}`,
-          mime: finalMime,
-          size: blob.size,
-          dataUrl,
-          truncated: blob.size > MAX_INLINE_DATA_URL_BYTES,
-        });
+        const { asset, error: saveErr } = await persistMediaBlob(
+          'audio',
+          `audio_${Date.now()}.${ext}`,
+          finalMime,
+          blob
+        );
+        if (saveErr || !asset) {
+          setError(saveErr || 'Could not save audio recording to local storage.');
+        } else {
+          onChange(asset);
+        }
         cleanup();
       };
 
@@ -511,17 +566,14 @@ export function AudioRecorderField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    const mime = normalizeMime(file.type || 'audio/mpeg');
-    const dataUrl = file.size <= MAX_INLINE_DATA_URL_BYTES ? await blobToDataUrl(file) : undefined;
-    onChange({
-      __media__: true,
-      kind: 'audio',
-      name: file.name,
-      mime,
-      size: file.size,
-      dataUrl,
-      truncated: file.size > MAX_INLINE_DATA_URL_BYTES,
-    });
+    const mime = inferMimeFromName(file.name, file.type || 'audio/mpeg');
+    const { asset, error: saveErr } = await persistMediaBlob('audio', file.name, mime, file);
+    if (saveErr || !asset) {
+      setError(saveErr || 'Could not save audio file to local storage.');
+      e.target.value = '';
+      return;
+    }
+    onChange(asset);
     e.target.value = '';
   };
 
@@ -635,17 +687,18 @@ export function VideoRecorderField({
       recorder.onstop = async () => {
         const finalMime = normalizeMime(recorder.mimeType || mimeType || 'video/webm');
         const blob = new Blob(chunksRef.current, { type: finalMime });
-        const dataUrl = blob.size <= MAX_INLINE_DATA_URL_BYTES ? await blobToDataUrl(blob) : undefined;
         const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
-        onChange({
-          __media__: true,
-          kind: 'video',
-          name: `video_${Date.now()}.${ext}`,
-          mime: finalMime,
-          size: blob.size,
-          dataUrl,
-          truncated: blob.size > MAX_INLINE_DATA_URL_BYTES,
-        });
+        const { asset, error: saveErr } = await persistMediaBlob(
+          'video',
+          `video_${Date.now()}.${ext}`,
+          finalMime,
+          blob
+        );
+        if (saveErr || !asset) {
+          setError(saveErr || 'Could not save video recording to local storage.');
+        } else {
+          onChange(asset);
+        }
         cleanup();
       };
 
@@ -667,17 +720,14 @@ export function VideoRecorderField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    const mime = normalizeMime(file.type || 'video/mp4');
-    const dataUrl = file.size <= MAX_INLINE_DATA_URL_BYTES ? await blobToDataUrl(file) : undefined;
-    onChange({
-      __media__: true,
-      kind: 'video',
-      name: file.name,
-      mime,
-      size: file.size,
-      dataUrl,
-      truncated: file.size > MAX_INLINE_DATA_URL_BYTES,
-    });
+    const mime = inferMimeFromName(file.name, file.type || 'video/mp4');
+    const { asset, error: saveErr } = await persistMediaBlob('video', file.name, mime, file);
+    if (saveErr || !asset) {
+      setError(saveErr || 'Could not save video file to local storage.');
+      e.target.value = '';
+      return;
+    }
+    onChange(asset);
     e.target.value = '';
   };
 
@@ -741,6 +791,7 @@ function SelectedAssetCard({
   onClear: () => void;
   disabled?: boolean;
 }) {
+  const resolvedUrl = useResolvedAssetUrl(asset);
   return (
     <div className="pt-1.5 space-y-1.5">
       <MediaPreviewInline asset={asset} />
@@ -749,9 +800,9 @@ function SelectedAssetCard({
           {asset.name} · {asset.mime} · {formatBytes(asset.size)}
         </span>
         <div className="flex items-center gap-2">
-          {asset.dataUrl && (
+          {resolvedUrl && (
             <a
-              href={asset.dataUrl}
+              href={resolvedUrl}
               download={asset.name}
               className="inline-flex items-center gap-1 text-[#2c4c86] hover:underline"
             >
@@ -771,9 +822,9 @@ function SelectedAssetCard({
           )}
         </div>
       </div>
-      {asset.truncated && (
-        <p className="text-[11px] text-[#945d06]">
-          Saved metadata only (exceeds 4 MB browser preview limit). Use the local Python server for large file storage.
+      {asset.id && (
+        <p className="text-[10.5px] text-[#1d6b66]">
+          Saved in local IndexedDB binary storage (no base64 expansion).
         </p>
       )}
     </div>

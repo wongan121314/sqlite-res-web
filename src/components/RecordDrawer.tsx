@@ -99,7 +99,11 @@ interface RecordDrawerProps {
   allLibraries: LibraryDef[];
   allRecords: Record<string, RecordRow[]>;
   onClose: () => void;
-  onSave: (draft: Record<string, CellValue>, isNew: boolean, existingId?: string) => void;
+  onSave: (
+    draft: Record<string, CellValue>,
+    isNew: boolean,
+    existingId?: string
+  ) => Promise<{ ok: boolean; error?: string }> | void;
   onDelete: (recordId: string) => void;
   onDuplicate: (row: RecordRow) => void;
   onNavigateRecord: (recordId: string) => void;
@@ -417,6 +421,7 @@ export function RecordDrawer({
     buildInitialDraft(library, record, isNew, existingRows, initialPreset)
   );
   const [dirty, setDirty] = useState(isNew);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
@@ -492,8 +497,10 @@ export function RecordDrawer({
   const hasPrev = !isNew && currentIdx > 0;
   const hasNext = !isNew && currentIdx >= 0 && currentIdx < siblingIds.length - 1;
 
-  const handleSave = (e?: React.FormEvent) => {
+  const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (saving) return;
+    setError(null);
     for (const f of library.fields) {
       if (isLayoutFieldType(f.type)) continue;
       if (['formula', 'lookup', 'rollup'].includes(f.type) || f.readonly) continue;
@@ -525,8 +532,23 @@ export function RecordDrawer({
         return;
       }
     }
-    onSave(draft, isNew, record?.__id);
-    setDirty(false);
+    setSaving(true);
+    try {
+      const result = await onSave(draft, isNew, record?.__id);
+      if (result && !result.ok) {
+        setError(result.error || 'Could not save record to local storage. Please try again.');
+        return;
+      }
+      setDirty(false);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not save record to local storage. Please try again.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const titleText = isNew
@@ -1186,10 +1208,10 @@ export function RecordDrawer({
 
         <div className="px-5 py-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0">
           <div className="text-[12px] text-[var(--text-muted)]">
-            {dirty ? 'Unsaved changes' : 'All changes saved'}
+            {saving ? 'Saving to IndexedDB…' : dirty ? 'Unsaved changes' : 'All changes saved'}
           </div>
           <div className="flex items-center gap-2">
-            {dirty && !isNew && (
+            {dirty && !isNew && !saving && (
               <button
                 type="button"
                 onClick={() => {
@@ -1205,8 +1227,8 @@ export function RecordDrawer({
             )}
             <button
               type="button"
-              onClick={() => handleSave()}
-              disabled={!dirty && !isNew}
+              onClick={() => void handleSave()}
+              disabled={saving || (!dirty && !isNew)}
               style={{
                 backgroundColor: formTheme?.accentColor || undefined,
                 borderRadius: formTheme?.borderRadius || undefined,
@@ -1214,7 +1236,11 @@ export function RecordDrawer({
               className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
-              {isNew ? `Create ${library.singularName}` : 'Save Record'}
+              {saving
+                ? 'Saving…'
+                : isNew
+                  ? `Create ${library.singularName}`
+                  : 'Save Record'}
             </button>
           </div>
         </div>

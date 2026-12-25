@@ -18,6 +18,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { MediaAsset } from './MediaPickers';
+import { loadAttachmentBlob, saveAttachmentBlobDetailed } from '../utils/persistence';
 import { evaluateCalculatorExpression, formatDuration } from '../utils/safeFormula';
 
 export function CalculatorModal({
@@ -166,7 +167,9 @@ export function SignaturePadField({
   const drawingRef = useRef(false);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
-  const [hasStroke, setHasStroke] = useState(Boolean(value?.dataUrl));
+  const [hasStroke, setHasStroke] = useState(Boolean(value?.id || value?.blob || value?.dataUrl));
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const sigIdRef = useRef<string>(value?.id || `sig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -175,14 +178,38 @@ export function SignaturePadField({
     if (!ctx) return;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (value?.dataUrl) {
+
+    let active = true;
+    let objectUrl: string | null = null;
+    const loadExisting = async () => {
+      let src: string | null = null;
+      if (value?.blob instanceof Blob) {
+        objectUrl = URL.createObjectURL(value.blob);
+        src = objectUrl;
+      } else if (value?.id) {
+        const blob = await loadAttachmentBlob(value.id);
+        if (blob && active) {
+          objectUrl = URL.createObjectURL(blob);
+          src = objectUrl;
+        }
+      }
+      if (!src && value?.dataUrl) {
+        src = value.dataUrl;
+      }
+      if (!src || !active) return;
       const img = new Image();
       img.onload = () => {
+        if (!active) return;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         setHasStroke(true);
       };
-      img.src = value.dataUrl;
-    }
+      img.src = src;
+    };
+    void loadExisting();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
     // Load once when mounted for this field
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -199,16 +226,29 @@ export function SignaturePadField({
   const commitSnapshot = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    const approxBytes = Math.round((dataUrl.length * 3) / 4);
-    onChange({
-      __media__: true,
-      kind: 'camera',
-      name: `signature_${Date.now()}.png`,
-      mime: 'image/png',
-      size: approxBytes,
-      dataUrl,
-    });
+    setSaveError(null);
+    canvas.toBlob(async (blob) => {
+      if (!blob) {
+        setSaveError('Could not encode signature.');
+        return;
+      }
+      const id = value?.id || sigIdRef.current || `sig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      sigIdRef.current = id;
+      const res = await saveAttachmentBlobDetailed(id, blob);
+      if (!res.ok) {
+        setSaveError(res.error || 'Could not save signature to IndexedDB.');
+        return;
+      }
+      onChange({
+        __media__: true,
+        kind: 'camera',
+        id,
+        name: value?.name || `signature_${Date.now()}.png`,
+        mime: 'image/png',
+        size: blob.size,
+        blob,
+      });
+    }, 'image/png');
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -256,15 +296,7 @@ export function SignaturePadField({
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const approxBytes = Math.round((url.length * 3) / 4);
-      onChange({
-        __media__: true,
-        kind: 'camera',
-        name: `signature_${Date.now()}.png`,
-        mime: 'image/png',
-        size: approxBytes,
-        dataUrl: url,
-      });
+      commitSnapshot();
     };
     img.src = url;
   };
@@ -314,6 +346,7 @@ export function SignaturePadField({
         }`}
         aria-label="Signature drawing canvas"
       />
+      {saveError && <p className="text-[11px] text-[#9e2f2f]">{saveError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5">
           <button

@@ -1230,8 +1230,8 @@ export function FieldDesignerModal({
                             }
                             className={INPUT_SM}
                           >
-                            <option value="managed">Managed file</option>
-                            <option value="blob">SQLite BLOB</option>
+                            <option value="managed">Managed file (IndexedDB Blob)</option>
+                            <option value="blob">SQLite BLOB (IndexedDB Blob in browser)</option>
                           </select>
                         </div>
                       </div>

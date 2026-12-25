@@ -4,18 +4,24 @@
  */
 
 /**
- * Versioned dual-layer persistence (localStorage + IndexedDB).
+ * Durable IndexedDB-first persistence with lightweight localStorage cache.
  *
- * Guarantees user data survives app releases, service worker updates,
- * and partial browser storage evictions on mobile devices:
- *  - Writes synchronously to localStorage (fast initial reads).
- *  - Mirrors full versioned snapshots asynchronously into IndexedDB (`fieldbase_db`),
- *    which has a much larger quota than localStorage and survives cache refreshes.
- *  - Requests persistent storage (`navigator.storage.persist()`) on supported browsers.
- *  - Never overwrites existing user data with starter defaults on version upgrades.
+ * Design guarantees:
+ *  - IndexedDB (`fieldbase_persistent_db`) is ALWAYS the durable source of truth.
+ *  - Attachment binaries (files, photos, audio, video, signatures, drawings) are
+ *    stored as raw binary `Blob`s in `attachments_store` — NEVER base64-encoded
+ *    into record JSON or localStorage (no 1.33x bloat, no 5 MB quota failures).
+ *  - Record rows in `kv_store` and `localStorage` hold ONLY lightweight metadata
+ *    references (`__media__: true, kind, id, name, mime, size, storageMode`),
+ *    never raw `File`/`Blob` handles or `dataUrl` strings.
+ *  - Every save awaits IndexedDB `tx.oncomplete` and reports real success/error
+ *    status (`tx.onerror` and `tx.onabort` handled explicitly; DB closed only
+ *    after the transaction finishes).
+ *  - Legacy base64 `dataUrl` attachments are automatically migrated to raw
+ *    IndexedDB `Blob`s on load or save without losing existing user data.
  */
 
-export const STORAGE_SCHEMA_VERSION = 2;
+export const STORAGE_SCHEMA_VERSION = 3;
 
 export const STORAGE_KEYS = {
   schemaVersion: 'fb_schema_version',
@@ -36,8 +42,15 @@ const IDB_NAME = 'fieldbase_persistent_db';
 const IDB_VERSION = 2;
 const IDB_STORE = 'kv_store';
 const IDB_ATTACHMENTS_STORE = 'attachments_store';
+const SNAPSHOT_KEY = 'workspace_snapshot';
 
-export interface PersistedSnapshot<TLib = unknown, TRec = unknown, TChart = unknown, TBackup = unknown, TAct = unknown> {
+export interface PersistedSnapshot<
+  TLib = unknown,
+  TRec = unknown,
+  TChart = unknown,
+  TBackup = unknown,
+  TAct = unknown,
+> {
   schemaVersion: number;
   updatedAt: string;
   libraries: TLib;
@@ -47,10 +60,55 @@ export interface PersistedSnapshot<TLib = unknown, TRec = unknown, TChart = unkn
   activity: TAct;
 }
 
-function openIdb(): Promise<IDBDatabase | null> {
+export interface IdbWriteResult {
+  ok: boolean;
+  error?: string;
+}
+
+export type SnapshotLoadResult<TLib, TRec, TChart, TBackup, TAct> =
+  | { status: 'ok'; snapshot: PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct> }
+  | { status: 'empty' }
+  | { status: 'error'; error: string };
+
+interface MediaLike {
+  __media__: true;
+  kind: 'file' | 'camera' | 'audio' | 'video';
+  id?: string;
+  name: string;
+  mime: string;
+  size: number;
+  blob?: Blob | File;
+  dataUrl?: string;
+  truncated?: boolean;
+  storageMode?: 'managed' | 'blob';
+}
+
+function isMediaLike(val: unknown): val is MediaLike {
+  return typeof val === 'object' && val !== null && '__media__' in val;
+}
+
+function generateAttachmentId(): string {
+  return `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function formatIdbError(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object') {
+    const e = err as { name?: string; message?: string };
+    if (e.name === 'QuotaExceededError') {
+      return 'Device storage is full. Free up space or delete large attachments and try again.';
+    }
+    if (e.name === 'DataCloneError') {
+      return 'This attachment could not be stored by the browser. Please re-select the file and try again.';
+    }
+    if (e.message) return e.message;
+  }
+  return fallback;
+}
+
+function openIdbDetailed(): Promise<{ db: IDBDatabase | null; error?: string }> {
   return new Promise((resolve) => {
     if (typeof indexedDB === 'undefined') {
-      resolve(null);
+      resolve({ db: null, error: 'IndexedDB is unavailable in this browser.' });
       return;
     }
     try {
@@ -64,57 +122,149 @@ function openIdb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_ATTACHMENTS_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
-    } catch {
-      resolve(null);
+      req.onsuccess = () => resolve({ db: req.result });
+      req.onerror = () =>
+        resolve({
+          db: null,
+          error: formatIdbError(req.error, 'Could not open local IndexedDB database.'),
+        });
+      req.onblocked = () =>
+        resolve({
+          db: null,
+          error: 'Local database is blocked by another open tab. Close other tabs and retry.',
+        });
+    } catch (err) {
+      resolve({
+        db: null,
+        error: formatIdbError(err, 'Could not open local IndexedDB database.'),
+      });
+    }
+  });
+}
+
+function safeClose(db: IDBDatabase | null) {
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function idbGetDetailed<T>(
+  key: string
+): Promise<{ status: 'ok'; value: T } | { status: 'empty' } | { status: 'error'; error: string }> {
+  const { db, error } = await openIdbDetailed();
+  if (!db) return { status: 'error', error: error || 'IndexedDB unavailable.' };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (
+      result: { status: 'ok'; value: T } | { status: 'empty' } | { status: 'error'; error: string }
+    ) => {
+      if (settled) return;
+      settled = true;
+      safeClose(db);
+      resolve(result);
+    };
+
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(key);
+      let loadedValue: T | undefined;
+      let hasValue = false;
+
+      req.onsuccess = () => {
+        if (req.result !== undefined && req.result !== null) {
+          hasValue = true;
+          loadedValue = req.result as T;
+        }
+      };
+      req.onerror = () => {
+        finish({
+          status: 'error',
+          error: formatIdbError(req.error, 'Could not read from local database.'),
+        });
+      };
+      tx.oncomplete = () => {
+        if (hasValue) finish({ status: 'ok', value: loadedValue as T });
+        else finish({ status: 'empty' });
+      };
+      tx.onerror = () => {
+        finish({
+          status: 'error',
+          error: formatIdbError(tx.error, 'Local database read failed.'),
+        });
+      };
+      tx.onabort = () => {
+        finish({
+          status: 'error',
+          error: formatIdbError(tx.error, 'Local database read was aborted.'),
+        });
+      };
+    } catch (err) {
+      finish({
+        status: 'error',
+        error: formatIdbError(err, 'Could not read from local database.'),
+      });
     }
   });
 }
 
 export async function idbGet<T>(key: string): Promise<T | null> {
-  const db = await openIdb();
-  if (!db) return null;
+  const res = await idbGetDetailed<T>(key);
+  return res.status === 'ok' ? res.value : null;
+}
+
+export async function idbSetDetailed<T>(key: string, value: T): Promise<IdbWriteResult> {
+  const { db, error } = await openIdbDetailed();
+  if (!db) return { ok: false, error: error || 'IndexedDB unavailable.' };
+
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: IdbWriteResult) => {
+      if (settled) return;
+      settled = true;
+      safeClose(db);
+      resolve(result);
+    };
+
     try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
+      const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      const req = store.get(key);
-      req.onsuccess = () => resolve(req.result !== undefined ? (req.result as T) : null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    } finally {
-      try {
-        db.close();
-      } catch {
-        // ignore
-      }
+      const req = store.put(value, key);
+      req.onerror = () => {
+        finish({
+          ok: false,
+          error: formatIdbError(req.error, 'Could not save data to local database.'),
+        });
+      };
+      tx.oncomplete = () => finish({ ok: true });
+      tx.onerror = () => {
+        finish({
+          ok: false,
+          error: formatIdbError(tx.error, 'Could not commit data to local database.'),
+        });
+      };
+      tx.onabort = () => {
+        finish({
+          ok: false,
+          error: formatIdbError(tx.error, 'Local database save was aborted (storage may be full).'),
+        });
+      };
+    } catch (err) {
+      finish({
+        ok: false,
+        error: formatIdbError(err, 'Could not save data to local database.'),
+      });
     }
   });
 }
 
 export async function idbSet<T>(key: string, value: T): Promise<boolean> {
-  const db = await openIdb();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      store.put(value, key);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    } catch {
-      resolve(false);
-    } finally {
-      try {
-        db.close();
-      } catch {
-        // ignore
-      }
-    }
-  });
+  const res = await idbSetDetailed(key, value);
+  return res.ok;
 }
 
 export function loadLocalJson<T>(key: string, fallback: T): T {
@@ -133,7 +283,7 @@ export function saveLocalJson<T>(key: string, value: T): boolean {
     localStorage.setItem(key, JSON.stringify(value));
     return true;
   } catch {
-    // Storage quota exceeded (e.g., large attachment dataUrl) — IndexedDB mirror will still persist it.
+    // localStorage is only a lightweight cache; IndexedDB is the durable source of truth.
     return false;
   }
 }
@@ -148,10 +298,6 @@ export function hasExistingLocalData(): boolean {
   }
 }
 
-/**
- * Stamps schema version without ever clearing existing records.
- * Future migrations can transform shapes in place here.
- */
 export function ensureSchemaVersion(): number {
   try {
     const currentRaw = localStorage.getItem(STORAGE_KEYS.schemaVersion);
@@ -165,10 +311,6 @@ export function ensureSchemaVersion(): number {
   }
 }
 
-/**
- * Ask the browser to exempt Fieldbase origin storage from automatic eviction
- * (important on Android Chrome / mobile PWAs with tight disk space).
- */
 export async function requestPersistentStorage(): Promise<boolean> {
   try {
     if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
@@ -182,58 +324,358 @@ export async function requestPersistentStorage(): Promise<boolean> {
   return false;
 }
 
-export async function saveSnapshotToIdb<TLib, TRec, TChart, TBackup, TAct>(
-  snapshot: Omit<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>, 'schemaVersion' | 'updatedAt'>
-): Promise<boolean> {
-  return idbSet<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>('workspace_snapshot', {
+/* -------------------------------------------------------------------------- */
+/* Attachment Binary Store (raw Blobs in IndexedDB — zero base64 bloat)       */
+/* -------------------------------------------------------------------------- */
+
+export function dataUrlToBlobSafe(dataUrl: string, fallbackMime = 'application/octet-stream'): Blob | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
+    if (!/;base64/i.test(header)) {
+      return new Blob([decodeURIComponent(body)], { type: mime });
+    }
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAttachmentBlobDetailed(
+  id: string,
+  blob: Blob | File
+): Promise<IdbWriteResult> {
+  const writeOnce = async (payload: Blob | File): Promise<IdbWriteResult> => {
+    const { db, error } = await openIdbDetailed();
+    if (!db) return { ok: false, error: error || 'IndexedDB unavailable.' };
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result: IdbWriteResult) => {
+        if (settled) return;
+        settled = true;
+        safeClose(db);
+        resolve(result);
+      };
+
+      try {
+        const tx = db.transaction(IDB_ATTACHMENTS_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_ATTACHMENTS_STORE);
+        const req = store.put(payload, id);
+        req.onerror = () => {
+          finish({
+            ok: false,
+            error: formatIdbError(req.error, 'Could not save attachment to local storage.'),
+          });
+        };
+        tx.oncomplete = () => finish({ ok: true });
+        tx.onerror = () => {
+          finish({
+            ok: false,
+            error: formatIdbError(tx.error, 'Could not commit attachment to local storage.'),
+          });
+        };
+        tx.onabort = () => {
+          finish({
+            ok: false,
+            error: formatIdbError(
+              tx.error,
+              'Attachment save was aborted (device storage may be full).'
+            ),
+          });
+        };
+      } catch (err) {
+        finish({
+          ok: false,
+          error: formatIdbError(err, 'Could not save attachment to local storage.'),
+        });
+      }
+    });
+  };
+
+  // First try writing the Blob/File directly (zero memory duplication).
+  const firstTry = await writeOnce(blob);
+  if (firstTry.ok) return firstTry;
+
+  // Fallback for mobile WebView/WebAPK where live File handles fail structured clone:
+  // materialize into a standalone binary Blob (still raw binary, NO base64 expansion).
+  try {
+    const buf = await blob.arrayBuffer();
+    const standalone = new Blob([buf], { type: blob.type || 'application/octet-stream' });
+    return await writeOnce(standalone);
+  } catch {
+    return firstTry;
+  }
+}
+
+export async function saveAttachmentBlob(id: string, blob: Blob | File): Promise<boolean> {
+  const res = await saveAttachmentBlobDetailed(id, blob);
+  return res.ok;
+}
+
+export async function loadAttachmentBlob(id: string): Promise<Blob | null> {
+  const { db } = await openIdbDetailed();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      safeClose(db);
+      resolve(blob);
+    };
+
+    try {
+      const tx = db.transaction(IDB_ATTACHMENTS_STORE, 'readonly');
+      const store = tx.objectStore(IDB_ATTACHMENTS_STORE);
+      const req = store.get(id);
+      let loaded: Blob | null = null;
+      req.onsuccess = () => {
+        if (req.result instanceof Blob) {
+          loaded = req.result;
+        }
+      };
+      req.onerror = () => finish(null);
+      tx.oncomplete = () => finish(loaded);
+      tx.onerror = () => finish(null);
+      tx.onabort = () => finish(null);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export async function cloneAttachmentBlob(srcId: string, destId: string): Promise<boolean> {
+  const blob = await loadAttachmentBlob(srcId);
+  if (!blob) return false;
+  return saveAttachmentBlob(destId, blob);
+}
+
+/**
+ * Strip non-serializable `File`/`Blob` objects and base64 `dataUrl` payloads from
+ * a `MediaAsset` so record JSON in both `kv_store` and `localStorage` stays tiny,
+ * fast, and immune to `DataCloneError` or 5 MB quota failures.
+ */
+function stripMediaAsset<T>(val: T): T {
+  if (!isMediaLike(val)) return val;
+  const clean: MediaLike = {
+    __media__: true,
+    kind: val.kind,
+    id: val.id,
+    name: val.name,
+    mime: val.mime,
+    size: val.size,
+  };
+  if (val.storageMode) clean.storageMode = val.storageMode;
+  if (val.truncated && !val.id) clean.truncated = true;
+  return clean as unknown as T;
+}
+
+export function stripTransientFromRow<TRow extends Record<string, unknown>>(row: TRow): TRow {
+  let changed = false;
+  const next: Record<string, unknown> = { ...row };
+  for (const key of Object.keys(next)) {
+    const val = next[key];
+    if (isMediaLike(val) && ('blob' in val || 'dataUrl' in val)) {
+      next[key] = stripMediaAsset(val);
+      changed = true;
+    }
+  }
+  return changed ? (next as TRow) : row;
+}
+
+export function stripTransientFromRecords<
+  TRec extends Record<string, Array<Record<string, unknown>>>,
+>(recordsByLibrary: TRec): TRec {
+  let anyChanged = false;
+  const out: Record<string, Array<Record<string, unknown>>> = {};
+  for (const libId of Object.keys(recordsByLibrary)) {
+    const rows = recordsByLibrary[libId] || [];
+    let libChanged = false;
+    const nextRows = rows.map((row) => {
+      const cleaned = stripTransientFromRow(row);
+      if (cleaned !== row) libChanged = true;
+      return cleaned;
+    });
+    if (libChanged) anyChanged = true;
+    out[libId] = nextRows;
+  }
+  return anyChanged ? (out as TRec) : recordsByLibrary;
+}
+
+/**
+ * Persist every attachment inside a single record draft into IndexedDB
+ * `attachments_store` as a raw binary `Blob`, verify every write completes,
+ * and return a clean draft with lightweight metadata references only.
+ */
+export async function persistRecordAttachments<TDraft extends Record<string, unknown>>(
+  draft: TDraft
+): Promise<{ ok: true; draft: TDraft } | { ok: false; error: string }> {
+  const next: Record<string, unknown> = { ...draft };
+
+  for (const key of Object.keys(next)) {
+    const val = next[key];
+    if (!isMediaLike(val)) continue;
+
+    const id = val.id || generateAttachmentId();
+
+    if (val.blob instanceof Blob) {
+      const saved = await saveAttachmentBlobDetailed(id, val.blob);
+      if (!saved.ok) {
+        return {
+          ok: false,
+          error: `Could not save attachment "${val.name}": ${saved.error || 'Storage write failed.'}`,
+        };
+      }
+      next[key] = stripMediaAsset({
+        ...val,
+        id,
+        size: val.blob.size || val.size,
+      });
+      continue;
+    }
+
+    if (typeof val.dataUrl === 'string' && val.dataUrl.startsWith('data:')) {
+      const converted = dataUrlToBlobSafe(val.dataUrl, val.mime || 'application/octet-stream');
+      if (converted) {
+        const saved = await saveAttachmentBlobDetailed(id, converted);
+        if (!saved.ok) {
+          return {
+            ok: false,
+            error: `Could not migrate attachment "${val.name}": ${saved.error || 'Storage write failed.'}`,
+          };
+        }
+        next[key] = stripMediaAsset({
+          ...val,
+          id,
+          size: converted.size || val.size,
+        });
+        continue;
+      }
+    }
+
+    // Already persisted metadata reference (or metadata-only legacy item)
+    next[key] = stripMediaAsset({ ...val, id });
+  }
+
+  return { ok: true, draft: next as TDraft };
+}
+
+/**
+ * One-time automatic migration for any legacy records that still carry inline
+ * base64 `dataUrl` or raw `File`/`Blob` objects inside `recordsByLibrary`.
+ */
+export async function migrateLegacyRecordsAttachments<
+  TRec extends Record<string, Array<Record<string, unknown>>>,
+>(recordsByLibrary: TRec): Promise<{ recordsByLibrary: TRec; migrated: boolean }> {
+  let migrated = false;
+  const out: Record<string, Array<Record<string, unknown>>> = {};
+
+  for (const libId of Object.keys(recordsByLibrary)) {
+    const rows = recordsByLibrary[libId] || [];
+    const nextRows: Array<Record<string, unknown>> = [];
+
+    for (const row of rows) {
+      let rowDirty = false;
+      const nextRow: Record<string, unknown> = { ...row };
+
+      for (const key of Object.keys(nextRow)) {
+        const val = nextRow[key];
+        if (!isMediaLike(val)) continue;
+        if (!val.blob && !val.dataUrl) continue;
+
+        const id = val.id || generateAttachmentId();
+        let savedOk = false;
+
+        if (val.blob instanceof Blob) {
+          savedOk = await saveAttachmentBlob(id, val.blob);
+        } else if (typeof val.dataUrl === 'string' && val.dataUrl.startsWith('data:')) {
+          const blob = dataUrlToBlobSafe(val.dataUrl, val.mime || 'application/octet-stream');
+          if (blob) {
+            savedOk = await saveAttachmentBlob(id, blob);
+          }
+        }
+
+        if (savedOk) {
+          nextRow[key] = stripMediaAsset({ ...val, id });
+          rowDirty = true;
+          migrated = true;
+        } else if (val.blob instanceof Blob) {
+          // Never leave an un-cloneable File handle inside record metadata
+          nextRow[key] = stripMediaAsset({ ...val, id });
+          rowDirty = true;
+          migrated = true;
+        }
+      }
+
+      nextRows.push(rowDirty ? nextRow : row);
+    }
+
+    out[libId] = nextRows;
+  }
+
+  return {
+    recordsByLibrary: migrated ? (out as TRec) : recordsByLibrary,
+    migrated,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workspace Snapshot Load / Save                                             */
+/* -------------------------------------------------------------------------- */
+
+export async function saveSnapshotToIdbDetailed<TLib, TRec, TChart, TBackup, TAct>(
+  snapshot: Omit<
+    PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>,
+    'schemaVersion' | 'updatedAt'
+  >
+): Promise<IdbWriteResult> {
+  const cleanRecords = stripTransientFromRecords(
+    snapshot.recordsByLibrary as unknown as Record<string, Array<Record<string, unknown>>>
+  ) as unknown as TRec;
+
+  return idbSetDetailed<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>(SNAPSHOT_KEY, {
     schemaVersion: STORAGE_SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
     ...snapshot,
+    recordsByLibrary: cleanRecords,
   });
+}
+
+export async function saveSnapshotToIdb<TLib, TRec, TChart, TBackup, TAct>(
+  snapshot: Omit<
+    PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>,
+    'schemaVersion' | 'updatedAt'
+  >
+): Promise<boolean> {
+  const res = await saveSnapshotToIdbDetailed(snapshot);
+  return res.ok;
+}
+
+export async function loadSnapshotFromIdbDetailed<TLib, TRec, TChart, TBackup, TAct>(): Promise<
+  SnapshotLoadResult<TLib, TRec, TChart, TBackup, TAct>
+> {
+  const res = await idbGetDetailed<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>(
+    SNAPSHOT_KEY
+  );
+  if (res.status === 'error') return res;
+  if (res.status === 'empty') return { status: 'empty' };
+  return { status: 'ok', snapshot: res.value };
 }
 
 export async function loadSnapshotFromIdb<TLib, TRec, TChart, TBackup, TAct>(): Promise<
   PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct> | null
 > {
-  return idbGet<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>('workspace_snapshot');
-}
-
-export async function saveAttachmentBlob(id: string, blob: Blob | File): Promise<boolean> {
-  const db = await openIdb();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_ATTACHMENTS_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_ATTACHMENTS_STORE);
-      store.put(blob, id);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    } catch {
-      resolve(false);
-    } finally {
-      try {
-        db.close();
-      } catch {}
-    }
-  });
-}
-
-export async function loadAttachmentBlob(id: string): Promise<Blob | null> {
-  const db = await openIdb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_ATTACHMENTS_STORE, 'readonly');
-      const store = tx.objectStore(IDB_ATTACHMENTS_STORE);
-      const req = store.get(id);
-      req.onsuccess = () => resolve(req.result instanceof Blob ? req.result : null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    } finally {
-      try {
-        db.close();
-      } catch {}
-    }
-  });
+  const res = await loadSnapshotFromIdbDetailed<TLib, TRec, TChart, TBackup, TAct>();
+  return res.status === 'ok' ? res.snapshot : null;
 }

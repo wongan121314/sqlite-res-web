@@ -68,13 +68,17 @@ import {
 } from './services/googleDriveSync';
 import {
   STORAGE_KEYS,
+  cloneAttachmentBlob,
   ensureSchemaVersion,
   hasExistingLocalData,
   loadLocalJson,
-  loadSnapshotFromIdb,
+  loadSnapshotFromIdbDetailed,
+  migrateLegacyRecordsAttachments,
+  persistRecordAttachments,
   requestPersistentStorage,
   saveLocalJson,
-  saveSnapshotToIdb,
+  saveSnapshotToIdbDetailed,
+  stripTransientFromRecords,
 } from './utils/persistence';
 import {
   EMPTY_TOMBSTONES,
@@ -204,7 +208,22 @@ export default function App() {
     normalizeTombstones(loadLocalJson<SyncTombstones>(STORAGE_KEYS.driveTombstones, EMPTY_TOMBSTONES))
   );
 
+  const [isIdbHydrated, setIsIdbHydrated] = useState(false);
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
   const idbHydratedRef = useRef(false);
+  const idbLoadFailedRef = useRef(false);
+
+  const librariesRef = useRef(libraries);
+  const recordsByLibraryRef = useRef(recordsByLibrary);
+  const savedChartsRef = useRef(savedCharts);
+  const backupsRef = useRef(backups);
+  const activityRef = useRef(activity);
+
+  librariesRef.current = libraries;
+  recordsByLibraryRef.current = recordsByLibrary;
+  savedChartsRef.current = savedCharts;
+  backupsRef.current = backups;
+  activityRef.current = activity;
 
   const persistTombstones = useCallback((next: SyncTombstones) => {
     setDriveTombstones(next);
@@ -225,64 +244,156 @@ export default function App() {
     };
   }, []);
 
-  // Versioned persistence bootstrap: request persistent storage & recover from IndexedDB if localStorage was cleared by an app update
+  // IndexedDB-first startup hydration: NEVER skip IndexedDB just because localStorage has keys,
+  // because stale/truncated localStorage would otherwise overwrite newer IndexedDB records!
   useEffect(() => {
+    let active = true;
     ensureSchemaVersion();
     void requestPersistentStorage();
 
-    if (!hasExistingLocalData()) {
-      void loadSnapshotFromIdb<
+    const hydrate = async () => {
+      const res = await loadSnapshotFromIdbDetailed<
         LibraryDef[],
         Record<string, RecordRow[]>,
         SavedChartDef[],
         WorkspaceBackup[],
         ActivityEntry[]
-      >().then((snap) => {
-        if (snap && Array.isArray(snap.libraries) && snap.libraries.length > 0 && snap.recordsByLibrary) {
+      >();
+      if (!active) return;
+
+      if (res.status === 'ok') {
+        const snap = res.snapshot;
+        if (
+          snap &&
+          Array.isArray(snap.libraries) &&
+          snap.libraries.length > 0 &&
+          snap.recordsByLibrary
+        ) {
+          const { recordsByLibrary: migratedRecords, migrated } =
+            await migrateLegacyRecordsAttachments(snap.recordsByLibrary);
+          if (!active) return;
+
           setLibraries(snap.libraries);
-          setRecordsByLibrary(snap.recordsByLibrary);
+          setRecordsByLibrary(migratedRecords);
           setSavedCharts(snap.savedCharts || []);
           setBackups(snap.backups || []);
           setActivity(snap.activity || []);
+          librariesRef.current = snap.libraries;
+          recordsByLibraryRef.current = migratedRecords;
+          savedChartsRef.current = snap.savedCharts || [];
+          backupsRef.current = snap.backups || [];
+          activityRef.current = snap.activity || [];
+
+          // Refresh lightweight localStorage cache with stripped records
+          saveLocalJson(STORAGE_KEYS.libraries, snap.libraries);
+          saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(migratedRecords));
+
+          if (migrated) {
+            const writeRes = await saveSnapshotToIdbDetailed({
+              libraries: snap.libraries,
+              recordsByLibrary: migratedRecords,
+              savedCharts: snap.savedCharts || [],
+              backups: snap.backups || [],
+              activity: snap.activity || [],
+            });
+            if (!writeRes.ok && active) {
+              setPersistenceError(writeRes.error || 'Could not save migrated attachments to IndexedDB.');
+            }
+          }
         }
         idbHydratedRef.current = true;
-      });
-    } else {
+        setIsIdbHydrated(true);
+        return;
+      }
+
+      if (res.status === 'empty') {
+        // First launch or upgrading from localStorage-only version: migrate into IndexedDB right away
+        const seedLibs = hasExistingLocalData()
+          ? loadLocalJson<LibraryDef[]>(STORAGE_KEYS.libraries, INITIAL_LIBRARIES)
+          : INITIAL_LIBRARIES;
+        const seedRecs = hasExistingLocalData()
+          ? loadLocalJson<Record<string, RecordRow[]>>(STORAGE_KEYS.records, INITIAL_RECORDS)
+          : INITIAL_RECORDS;
+        const seedCharts = loadLocalJson<SavedChartDef[]>(STORAGE_KEYS.charts, []);
+        const seedBackups = loadLocalJson<WorkspaceBackup[]>(STORAGE_KEYS.backups, []);
+        const seedActivity = loadLocalJson<ActivityEntry[]>(STORAGE_KEYS.activity, []);
+
+        const { recordsByLibrary: migratedRecords } = await migrateLegacyRecordsAttachments(seedRecs);
+        if (!active) return;
+
+        setLibraries(seedLibs);
+        setRecordsByLibrary(migratedRecords);
+        librariesRef.current = seedLibs;
+        recordsByLibraryRef.current = migratedRecords;
+
+        const initWrite = await saveSnapshotToIdbDetailed({
+          libraries: seedLibs,
+          recordsByLibrary: migratedRecords,
+          savedCharts: seedCharts,
+          backups: seedBackups,
+          activity: seedActivity,
+        });
+        if (!initWrite.ok && active) {
+          setPersistenceError(initWrite.error || 'Could not initialize local IndexedDB storage.');
+        }
+        idbHydratedRef.current = true;
+        setIsIdbHydrated(true);
+        return;
+      }
+
+      // IndexedDB open/read failed: show error and NEVER overwrite IndexedDB from stale localStorage
+      idbLoadFailedRef.current = true;
+      setPersistenceError(res.error || 'Could not open local IndexedDB database.');
       idbHydratedRef.current = true;
-    }
+      setIsIdbHydrated(true);
+    };
+
+    void hydrate();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Persist to localStorage (fast synchronous writes)
+  // Persist lightweight cache to localStorage ONLY AFTER IndexedDB hydration completes
   useEffect(() => {
+    if (!isIdbHydrated) return;
     saveLocalJson(STORAGE_KEYS.libraries, libraries);
-  }, [libraries]);
+  }, [isIdbHydrated, libraries]);
   useEffect(() => {
-    saveLocalJson(STORAGE_KEYS.records, recordsByLibrary);
-  }, [recordsByLibrary]);
+    if (!isIdbHydrated) return;
+    saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(recordsByLibrary));
+  }, [isIdbHydrated, recordsByLibrary]);
   useEffect(() => {
+    if (!isIdbHydrated) return;
     saveLocalJson(STORAGE_KEYS.charts, savedCharts);
-  }, [savedCharts]);
+  }, [isIdbHydrated, savedCharts]);
   useEffect(() => {
+    if (!isIdbHydrated) return;
     saveLocalJson(STORAGE_KEYS.backups, backups);
-  }, [backups]);
+  }, [isIdbHydrated, backups]);
   useEffect(() => {
+    if (!isIdbHydrated) return;
     saveLocalJson(STORAGE_KEYS.activity, activity);
-  }, [activity]);
+  }, [isIdbHydrated, activity]);
 
-  // Debounced full snapshot mirror to IndexedDB (survives releases & larger attachments beyond localStorage quota)
+  // Persist full snapshot to IndexedDB on any non-record state change (libraries, charts, backups, inline edits)
   useEffect(() => {
-    if (!idbHydratedRef.current) return;
+    if (!isIdbHydrated || !idbHydratedRef.current || idbLoadFailedRef.current) return;
     const timer = window.setTimeout(() => {
-      void saveSnapshotToIdb({
+      void saveSnapshotToIdbDetailed({
         libraries,
         recordsByLibrary,
         savedCharts,
         backups,
         activity,
+      }).then((res) => {
+        if (!res.ok) {
+          setPersistenceError(res.error || 'Could not save workspace changes to IndexedDB.');
+        }
       });
-    }, 600);
+    }, 150);
     return () => window.clearTimeout(timer);
-  }, [libraries, recordsByLibrary, savedCharts, backups, activity]);
+  }, [isIdbHydrated, libraries, recordsByLibrary, savedCharts, backups, activity]);
 
   // Apply Tailwind v4 dark class
   useEffect(() => {
@@ -726,34 +837,69 @@ export default function App() {
 
   /* ---- Record CRUD ---- */
 
-  const handleSaveRecord = (
+  const handleSaveRecord = async (
     libraryId: string,
     draft: Record<string, CellValue>,
     isNew: boolean,
     existingId?: string
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
+    // 1. Write all attachment binaries to IndexedDB attachments_store FIRST and verify completion.
+    const attResult = await persistRecordAttachments(draft as Record<string, unknown>);
+    if (!attResult.ok) {
+      setPersistenceError(attResult.error);
+      showToast('Save failed — attachment could not be stored');
+      return { ok: false, error: attResult.error };
+    }
+    const cleanDraft = attResult.draft as Record<string, CellValue>;
+
+    // 2. Build next records snapshot synchronously against the latest ref.
     const now = new Date().toISOString();
-    setRecordsByLibrary((prev) => {
-      const current = prev[libraryId] || [];
-      if (isNew || !existingId) {
-        const newRow: RecordRow = {
-          __id: uid('rec'),
-          __createdAt: now,
-          __updatedAt: now,
-          ...draft,
-        };
-        return { ...prev, [libraryId]: [newRow, ...current] };
+    const prevRecords = recordsByLibraryRef.current;
+    const current = prevRecords[libraryId] || [];
+    const nextRows =
+      isNew || !existingId
+        ? [
+            {
+              __id: uid('rec'),
+              __createdAt: now,
+              __updatedAt: now,
+              ...cleanDraft,
+            } as RecordRow,
+            ...current,
+          ]
+        : current.map((r) =>
+            r.__id === existingId ? { ...r, ...cleanDraft, __updatedAt: now } : r
+          );
+    const nextRecordsByLibrary: Record<string, RecordRow[]> = {
+      ...prevRecords,
+      [libraryId]: nextRows,
+    };
+
+    // 3. Commit the full snapshot to IndexedDB BEFORE reporting success or closing the drawer.
+    if (!idbLoadFailedRef.current) {
+      const snapRes = await saveSnapshotToIdbDetailed({
+        libraries: librariesRef.current,
+        recordsByLibrary: nextRecordsByLibrary,
+        savedCharts: savedChartsRef.current,
+        backups: backupsRef.current,
+        activity: activityRef.current,
+      });
+      if (!snapRes.ok) {
+        const msg = snapRes.error || 'Could not save record to IndexedDB.';
+        setPersistenceError(msg);
+        showToast('Save failed — please try again');
+        return { ok: false, error: msg };
       }
-      return {
-        ...prev,
-        [libraryId]: current.map((r) =>
-          r.__id === existingId ? { ...r, ...draft, __updatedAt: now } : r
-        ),
-      };
-    });
-    // Dismiss the current entry form once saved so it no longer appears as unsaved
+    }
+
+    // 4. Both attachment blobs and record metadata are safely persisted!
+    recordsByLibraryRef.current = nextRecordsByLibrary;
+    setRecordsByLibrary(nextRecordsByLibrary);
+    saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(nextRecordsByLibrary));
+    setPersistenceError(null);
     setDrawerState(null);
-    showToast(isNew ? 'Record created' : 'Record saved');
+    showToast(isNew ? 'Record & attachments saved' : 'Record saved');
+    return { ok: true };
   };
 
   const handleUpdateRecordField = (
@@ -763,12 +909,26 @@ export default function App() {
     value: CellValue
   ) => {
     const now = new Date().toISOString();
-    setRecordsByLibrary((prev) => ({
-      ...prev,
-      [libraryId]: (prev[libraryId] || []).map((r) =>
-        r.__id === rowId ? { ...r, [fieldKey]: value, __updatedAt: now } : r
-      ),
-    }));
+    const applyUpdate = (val: CellValue) => {
+      setRecordsByLibrary((prev) => ({
+        ...prev,
+        [libraryId]: (prev[libraryId] || []).map((r) =>
+          r.__id === rowId ? { ...r, [fieldKey]: val, __updatedAt: now } : r
+        ),
+      }));
+    };
+    if (isMediaAsset(value)) {
+      void persistRecordAttachments({ [fieldKey]: value } as Record<string, unknown>).then((res) => {
+        if (!res.ok) {
+          setPersistenceError(res.error);
+          showToast('Could not save attachment');
+          return;
+        }
+        applyUpdate((res.draft as Record<string, CellValue>)[fieldKey]);
+      });
+      return;
+    }
+    applyUpdate(value);
   };
 
   const handleDeleteRecord = (libraryId: string, recordId: string) => {
@@ -880,18 +1040,35 @@ export default function App() {
 
   const handleDuplicateRecord = (libraryId: string, row: RecordRow) => {
     const now = new Date().toISOString();
+    const clonedData = JSON.parse(JSON.stringify(row)) as RecordRow;
+    const blobCopyJobs: Array<Promise<boolean>> = [];
+    Object.keys(clonedData).forEach((k) => {
+      const val = clonedData[k];
+      if (isMediaAsset(val) && val.id) {
+        const newAttId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+        blobCopyJobs.push(cloneAttachmentBlob(val.id, newAttId));
+        clonedData[k] = { ...val, id: newAttId };
+      }
+    });
     const clone: RecordRow = {
-      ...JSON.parse(JSON.stringify(row)),
+      ...clonedData,
       __id: uid('rec'),
       __createdAt: now,
       __updatedAt: now,
     };
-    setRecordsByLibrary((prev) => ({
-      ...prev,
-      [libraryId]: [clone, ...(prev[libraryId] || [])],
-    }));
-    setDrawerState({ libraryId, recordId: clone.__id, isNew: false });
-    showToast('Record duplicated');
+    const commitClone = () => {
+      setRecordsByLibrary((prev) => ({
+        ...prev,
+        [libraryId]: [clone, ...(prev[libraryId] || [])],
+      }));
+      setDrawerState({ libraryId, recordId: clone.__id, isNew: false });
+      showToast('Record duplicated');
+    };
+    if (blobCopyJobs.length > 0) {
+      void Promise.all(blobCopyJobs).then(commitClone);
+    } else {
+      commitClone();
+    }
   };
 
   const handleImportRecords = (libraryId: string, newRows: Record<string, CellValue>[]) => {
@@ -1024,8 +1201,34 @@ export default function App() {
     setNewLibOpen(true);
   };
 
+  if (!isIdbHydrated) {
+    return (
+      <div className="fixed inset-0 h-full w-full flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[var(--text-primary)] p-6">
+        <div className="w-8 h-8 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin" />
+        <p className="text-[13.5px] font-medium text-[var(--text-secondary)]">
+          Loading local database &amp; attachments…
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 h-full w-full overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      {persistenceError && (
+        <div
+          role="alert"
+          className="fixed top-2 left-1/2 -translate-x-1/2 z-[100] w-[calc(100%-24px)] max-w-xl px-4 py-2.5 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/40 text-[var(--danger)] text-[12.5px] shadow-lg flex items-center justify-between gap-3"
+        >
+          <span className="font-medium leading-snug">{persistenceError}</span>
+          <button
+            type="button"
+            onClick={() => setPersistenceError(null)}
+            className="px-2 py-0.5 rounded-md border border-[var(--danger)]/30 text-[11px] font-semibold hover:bg-[var(--danger)]/10 shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Persistent left library rail */}
       <WorkspaceSidebar
         libraries={libraries}
