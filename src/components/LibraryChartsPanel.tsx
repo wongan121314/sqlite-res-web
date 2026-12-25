@@ -8,6 +8,7 @@ import { BarChart3, Plus, Trash2 } from 'lucide-react';
 import {
   LibraryDef,
   RecordRow,
+  isLayoutFieldType,
   summarizeRecordTitle,
   uid,
 } from '../types/database';
@@ -187,7 +188,7 @@ export function LibraryChartsPanel({
             {mode === 'library' && library ? `${library.name} Charts` : 'Charts & Analytics'}
           </h1>
           <p className="text-[13px] text-[var(--text-muted)]">
-            Build bar, line, area, pie, or scatter charts directly from your libraries.
+            Build bar, line, area, pie, scatter, or radar/spider charts directly from your libraries.
           </p>
         </div>
         <button
@@ -255,6 +256,7 @@ export function LibraryChartsPanel({
                   <option value="area">Area</option>
                   <option value="pie">Pie</option>
                   <option value="scatter">Scatter</option>
+                  <option value="radar">Radar / Spider</option>
                 </select>
               </div>
               <div>
@@ -285,7 +287,7 @@ export function LibraryChartsPanel({
                 onChange={(e) => setXFieldKey(e.target.value)}
                 className={INPUT_SM}
               >
-                {activeLib.fields.map((f) => (
+                {activeLib.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => (
                   <option key={f.id} value={f.key}>
                     {f.label}
                   </option>

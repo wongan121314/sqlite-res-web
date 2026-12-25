@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { MediaAsset, formatBytesCompact } from '../types/database';
+import { loadAttachmentBlob } from '../utils/persistence';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob | null {
@@ -101,13 +102,77 @@ export function AttachmentPreviewModal({
   const nameLower = (asset.name || '').toLowerCase();
   const mime = (asset.mime || '').toLowerCase();
   const dataUrl = asset.dataUrl || '';
+  const hasRawRef = Boolean(asset.blob instanceof Blob || asset.id || dataUrl);
 
-  const isImage = mime.startsWith('image/') && !mime.includes('svg') && Boolean(dataUrl);
-  const isAudio = mime.startsWith('audio/') && Boolean(dataUrl);
-  const isVideo = mime.startsWith('video/') && Boolean(dataUrl);
-  const isPdf = (mime === 'application/pdf' || nameLower.endsWith('.pdf')) && Boolean(dataUrl);
-  const isMarkdown = (mime === 'text/markdown' || nameLower.endsWith('.md')) && dataUrl.startsWith('data:');
-  const isCsv = (mime === 'text/csv' || nameLower.endsWith('.csv')) && dataUrl.startsWith('data:');
+  // Resolve Blob URL from in-memory Blob, IndexedDB attachment store, or legacy dataUrl
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [decodedBlobText, setDecodedBlobText] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+
+    const resolveBlob = async () => {
+      let blob: Blob | null = null;
+      if (asset.blob instanceof Blob) {
+        blob = asset.blob;
+      } else if (asset.id) {
+        try {
+          blob = await loadAttachmentBlob(asset.id);
+        } catch {
+          blob = null;
+        }
+      }
+      if (!blob && dataUrl) {
+        blob = dataUrlToBlob(dataUrl, mime || 'application/octet-stream');
+      }
+      if (!active) return;
+      if (!blob) {
+        setBlobUrl(null);
+        setDecodedBlobText(null);
+        return;
+      }
+      createdUrl = URL.createObjectURL(blob);
+      setBlobUrl(createdUrl);
+
+      if (
+        (mime === 'text/markdown' ||
+          nameLower.endsWith('.md') ||
+          mime === 'text/csv' ||
+          nameLower.endsWith('.csv') ||
+          (mime.startsWith('text/') && mime !== 'text/html' && mime !== 'text/xml') ||
+          mime === 'application/json' ||
+          nameLower.endsWith('.txt') ||
+          nameLower.endsWith('.json') ||
+          nameLower.endsWith('.log')) &&
+        !dataUrl.startsWith('data:')
+      ) {
+        try {
+          const text = (await blob.text()).slice(0, 60000);
+          if (active) setDecodedBlobText(text);
+        } catch {
+          if (active) setDecodedBlobText(null);
+        }
+      } else {
+        setDecodedBlobText(null);
+      }
+    };
+
+    void resolveBlob();
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [asset.id, asset.blob, dataUrl, mime, nameLower]);
+
+  const resolvedUrl = blobUrl || dataUrl;
+  const hasSource = Boolean(resolvedUrl || hasRawRef);
+
+  const isImage = mime.startsWith('image/') && !mime.includes('svg') && Boolean(resolvedUrl);
+  const isAudio = mime.startsWith('audio/') && Boolean(resolvedUrl);
+  const isVideo = mime.startsWith('video/') && Boolean(resolvedUrl);
+  const isPdf = (mime === 'application/pdf' || nameLower.endsWith('.pdf')) && Boolean(resolvedUrl);
+  const isMarkdown = (mime === 'text/markdown' || nameLower.endsWith('.md')) && (dataUrl.startsWith('data:') || decodedBlobText !== null);
+  const isCsv = (mime === 'text/csv' || nameLower.endsWith('.csv')) && (dataUrl.startsWith('data:') || decodedBlobText !== null);
   const isText =
     !isMarkdown &&
     !isCsv &&
@@ -116,7 +181,7 @@ export function AttachmentPreviewModal({
       nameLower.endsWith('.txt') ||
       nameLower.endsWith('.json') ||
       nameLower.endsWith('.log')) &&
-    dataUrl.startsWith('data:');
+    (dataUrl.startsWith('data:') || decodedBlobText !== null);
   const isOfficeDoc =
     OFFICE_EXT_RE.test(nameLower) ||
     mime.includes('wordprocessingml') ||
@@ -127,29 +192,12 @@ export function AttachmentPreviewModal({
     mime === 'application/vnd.ms-powerpoint' ||
     mime === 'application/rtf';
 
-  // Convert dataUrl to a Blob URL for PDFs & downloads so mobile Chrome/WebAPK renders reliably
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!dataUrl) {
-      setBlobUrl(null);
-      return;
-    }
-    const blob = dataUrlToBlob(dataUrl, mime || 'application/octet-stream');
-    if (!blob) {
-      setBlobUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    setBlobUrl(url);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  }, [dataUrl, mime]);
-
   const decodedText = useMemo(() => {
     if (!isText && !isMarkdown && !isCsv) return null;
+    if (decodedBlobText !== null) return decodedBlobText;
+    if (!dataUrl.startsWith('data:')) return null;
     return decodeUtf8FromDataUrl(dataUrl);
-  }, [isText, isMarkdown, isCsv, dataUrl]);
+  }, [isText, isMarkdown, isCsv, dataUrl, decodedBlobText]);
 
   const csvRows = useMemo(() => {
     if (!isCsv || !decodedText) return null;
@@ -157,10 +205,9 @@ export function AttachmentPreviewModal({
   }, [isCsv, decodedText]);
 
   const handleDownload = () => {
-    if (!dataUrl) return;
-    const href = blobUrl || dataUrl;
+    if (!resolvedUrl) return;
     const a = document.createElement('a');
-    a.href = href;
+    a.href = resolvedUrl;
     a.download = asset.name || 'attachment';
     document.body.appendChild(a);
     a.click();
@@ -211,7 +258,7 @@ export function AttachmentPreviewModal({
               </>
             )}
           </button>
-          {dataUrl && (
+          {resolvedUrl && (
             <button
               type="button"
               onClick={handleDownload}
@@ -234,9 +281,9 @@ export function AttachmentPreviewModal({
         <div className="flex-1 overflow-auto p-3 sm:p-6 bg-[var(--bg-canvas)] flex flex-col items-center justify-center min-h-[240px]">
           {isImage && (
             <img
-              src={blobUrl || dataUrl}
+              src={resolvedUrl}
               alt={asset.name}
-              className={`rounded-lg border border-[var(--border-subtle)] object-contain ${
+              className={`rounded-lg border border-[var(--border-subtle)] bg-white object-contain ${
                 sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-100px)] max-w-full' : 'max-h-[60vh] max-w-full'
               }`}
             />
@@ -247,7 +294,7 @@ export function AttachmentPreviewModal({
               <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
                 {asset.name}
               </div>
-              <audio controls preload="metadata" src={blobUrl || dataUrl} className="w-full" />
+              <audio controls preload="metadata" src={resolvedUrl} className="w-full" />
               <button
                 type="button"
                 onClick={handleDownload}
@@ -263,7 +310,7 @@ export function AttachmentPreviewModal({
               controls
               playsInline
               preload="metadata"
-              src={blobUrl || dataUrl}
+              src={resolvedUrl}
               className={`rounded-lg bg-black ${
                 sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-100px)] w-full' : 'max-h-[60vh] max-w-full'
               }`}
@@ -274,7 +321,7 @@ export function AttachmentPreviewModal({
             <div className="w-full flex flex-col gap-2 items-center">
               <iframe
                 title={asset.name}
-                src={blobUrl || dataUrl}
+                src={resolvedUrl}
                 className={`w-full rounded-lg border border-[var(--border-default)] bg-white ${
                   sizeMode === 'fullscreen' ? 'h-[calc(100vh-115px)]' : 'h-[60vh]'
                 }`}
@@ -348,13 +395,15 @@ export function AttachmentPreviewModal({
                 </div>
                 <p className="text-[13px] text-[var(--text-muted)]">
                   {asset.name} ({asset.mime || 'unknown type'}) —{' '}
-                  {dataUrl
+                  {resolvedUrl
                     ? isOfficeDoc
                       ? 'download it to open in Word, Excel, PowerPoint, LibreOffice, or your device viewer.'
                       : 'tap Download below to open this file on your device.'
-                    : 'only file metadata is stored because this file exceeded the 4 MB browser limit.'}
+                    : hasSource
+                    ? 'loading attachment from local storage…'
+                    : 'only file metadata is stored because this file exceeded the browser limit.'}
                 </p>
-                {dataUrl && (
+                {resolvedUrl && (
                   <button
                     type="button"
                     onClick={handleDownload}

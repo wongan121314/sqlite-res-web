@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -50,12 +50,14 @@ import {
   getChoicesForField,
   getTitleField,
   isIsoDateLike,
+  isLayoutFieldType,
   isMediaAsset,
   isSafeHttpUrl,
   parseMultiValues,
   summarizeRecordTitle,
   uid,
 } from '../types/database';
+import { loadAttachmentBlob } from '../utils/persistence';
 import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
 import {
   DATE_FILTER_PRESETS,
@@ -174,6 +176,7 @@ function applyFiltersAndSort(
     if (q) {
       const matched = library.fields.some((f) =>
         f.type !== 'password' &&
+        !isLayoutFieldType(f.type) &&
         getStringForSearch(f, row, allLibraries, allRecords).toLowerCase().includes(q)
       );
       if (!matched) return false;
@@ -300,7 +303,7 @@ function buildRecordsTextExport(
     .map((row, idx) => {
       const lines = [`=== ${library.singularName} #${idx + 1}: ${summarizeRecordTitle(library, row)} ===`];
       library.fields.forEach((f) => {
-        if (f.type === 'password') return;
+        if (f.type === 'password' || isLayoutFieldType(f.type)) return;
         const val = resolveFieldDisplayValue(f, row, allLibraries, allRecords);
         if (val === null || val === undefined || val === '') return;
         if (isMediaAsset(val)) {
@@ -324,7 +327,10 @@ function buildRecordsCsvExport(
   includeAttachments: boolean
 ): string {
   const fields = library.fields.filter(
-    (f) => f.type !== 'password' && (includeAttachments || !['file', 'camera', 'audio', 'video', 'signature'].includes(f.type))
+    (f) =>
+      f.type !== 'password' &&
+      !isLayoutFieldType(f.type) &&
+      (includeAttachments || !['file', 'camera', 'audio', 'video', 'signature', 'draw'].includes(f.type))
   );
   const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
   const lines = [fields.map((f) => esc(f.label)).join(',')];
@@ -347,6 +353,56 @@ function buildRecordsCsvExport(
 /* -------------------------------------------------------------------------- */
 /* Compact Cell Renderer (with clickable Attachment & Markdown previews!)     */
 /* -------------------------------------------------------------------------- */
+
+function AssetThumb({
+  asset,
+  alt,
+  className,
+  fallback,
+}: {
+  asset: MediaAsset;
+  alt: string;
+  className: string;
+  fallback?: React.ReactNode;
+}) {
+  const [src, setSrc] = useState<string | null>(asset.dataUrl || null);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+
+    if (asset.dataUrl) {
+      setSrc(asset.dataUrl);
+      return;
+    }
+    if (asset.blob instanceof Blob) {
+      createdUrl = URL.createObjectURL(asset.blob);
+      setSrc(createdUrl);
+      return () => {
+        if (createdUrl) URL.revokeObjectURL(createdUrl);
+      };
+    }
+    if (asset.id) {
+      loadAttachmentBlob(asset.id)
+        .then((blob) => {
+          if (!active || !blob) return;
+          createdUrl = URL.createObjectURL(blob);
+          setSrc(createdUrl);
+        })
+        .catch(() => {
+          if (active) setSrc(null);
+        });
+      return () => {
+        active = false;
+        if (createdUrl) URL.revokeObjectURL(createdUrl);
+      };
+    }
+    setSrc(null);
+  }, [asset.id, asset.blob, asset.dataUrl]);
+
+  if (!src) return <>{fallback ?? null}</>;
+  return <img src={src} alt={alt} className={className} />;
+}
 
 function CompactCell({
   field,
@@ -658,9 +714,15 @@ function CompactCell({
         ? Mic
         : field.type === 'video'
         ? Video
-        : field.type === 'signature'
+        : field.type === 'signature' || field.type === 'draw'
         ? PenLine
         : FileText;
+    const isVisual =
+      field.type === 'camera' ||
+      field.type === 'signature' ||
+      field.type === 'draw' ||
+      (raw.mime || '').startsWith('image/');
+    const canShowThumb = isVisual && Boolean(raw.dataUrl || raw.blob || raw.id);
     return (
       <button
         type="button"
@@ -671,12 +733,12 @@ function CompactCell({
         title="Click to preview or download attachment"
         className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md hover:bg-[var(--accent-soft)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--accent)] truncate max-w-[190px] transition-colors"
       >
-        {(field.type === 'camera' || field.type === 'signature' || (raw.mime || '').startsWith('image/')) &&
-        raw.dataUrl ? (
-          <img
-            src={raw.dataUrl}
-            alt={raw.name}
-            className="w-6 h-6 rounded object-cover border border-[var(--border-default)] shrink-0"
+        {canShowThumb ? (
+          <AssetThumb
+            asset={raw}
+            alt={raw.name || 'Preview'}
+            className="w-6 h-6 rounded object-cover border border-[var(--border-default)] shrink-0 bg-white"
+            fallback={<Icon className="w-3.5 h-3.5 shrink-0" />}
           />
         ) : (
           <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -966,7 +1028,7 @@ function ViewToolbar({
   const [colOpen, setColOpen] = useState(false);
 
   const addFilter = () => {
-    const first = library.fields[0];
+    const first = library.fields.find((f) => !isLayoutFieldType(f.type));
     if (!first) return;
     onFiltersChange([
       ...filters,
@@ -1018,7 +1080,7 @@ function ViewToolbar({
           >
             <option value="">Sort...</option>
             {library.fields
-              .filter((f) => f.type !== 'password')
+              .filter((f) => f.type !== 'password' && !isLayoutFieldType(f.type))
               .map((f) => (
                 <option key={f.id} value={f.key}>
                   {f.label}
@@ -1079,7 +1141,7 @@ function ViewToolbar({
                     </button>
                   </div>
                   <div className="max-h-64 overflow-y-auto space-y-0.5">
-                    {library.fields.map((f) => {
+                    {library.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => {
                       const on = visibleCols.has(f.key);
                       return (
                         <button
@@ -1147,7 +1209,7 @@ function ViewToolbar({
                       }}
                       className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] max-w-full"
                     >
-                      {library.fields.map((f) => (
+                      {library.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => (
                         <option key={f.id} value={f.key}>
                           {f.label}
                         </option>
@@ -1259,14 +1321,15 @@ export function LibraryTableView({
 
   const visibleColsSet = useMemo(() => {
     const s = new Set<string>();
-    library.fields.forEach((f, idx) => {
+    const dataFields = library.fields.filter((f) => !isLayoutFieldType(f.type));
+    dataFields.forEach((f, idx) => {
       if (customHidden[f.key] !== undefined) {
         if (!customHidden[f.key]) s.add(f.key);
       } else if (f.showInTable !== false && (f.showInTable === true || idx < 7)) {
         s.add(f.key);
       }
     });
-    if (s.size === 0 && library.fields[0]) s.add(library.fields[0].key);
+    if (s.size === 0 && dataFields[0]) s.add(dataFields[0].key);
     return s;
   }, [library.fields, customHidden]);
 
@@ -1599,7 +1662,7 @@ export function LibraryKanbanView({
   const cardFields = useMemo(
     () =>
       library.fields
-        .filter((f) => f.key !== titleField?.key && f.key !== groupField?.key && f.showInCard !== false)
+        .filter((f) => !isLayoutFieldType(f.type) && f.key !== titleField?.key && f.key !== groupField?.key && f.showInCard !== false)
         .slice(0, 4),
     [library.fields, titleField, groupField]
   );
@@ -1837,13 +1900,14 @@ export function LibraryGalleryView({
   );
 
   const titleField = getTitleField(library);
-  const imageField = library.fields.find((f) => f.type === 'camera');
+  const imageField = library.fields.find((f) => f.type === 'camera' || f.type === 'draw');
   const subtitleField = library.fields.find(
     (f) => f.key !== titleField?.key && (f.type === 'select' || f.type === 'relation')
   );
   const bodyFields = library.fields
     .filter(
       (f) =>
+        !isLayoutFieldType(f.type) &&
         f.key !== titleField?.key &&
         f.key !== imageField?.key &&
         f.key !== subtitleField?.key &&
@@ -1919,7 +1983,7 @@ export function LibraryGalleryView({
               const isSelected = selectedIds.has(row.__id);
               const isActive = row.__id === activeRecordId;
               const imgAsset = imageField ? row[imageField.key] : undefined;
-              const hasPhoto = isMediaAsset(imgAsset) && Boolean(imgAsset.dataUrl);
+              const hasPhoto = isMediaAsset(imgAsset) && Boolean(imgAsset.dataUrl || imgAsset.blob || imgAsset.id);
               const title = summarizeRecordTitle(library, row);
               const initial = title.trim().charAt(0).toUpperCase() || '•';
 
@@ -1952,7 +2016,7 @@ export function LibraryGalleryView({
                       }}
                       className="h-36 w-full bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-subtle)] block"
                     >
-                      <img src={imgAsset.dataUrl} alt={title} className="w-full h-full object-cover" />
+                      <AssetThumb asset={imgAsset} alt={title} className="w-full h-full object-cover bg-white" />
                     </button>
                   )}
 

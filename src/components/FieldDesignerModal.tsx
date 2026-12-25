@@ -23,9 +23,12 @@ import {
   FieldDef,
   FieldPaletteItem,
   LIBRARY_COLORS,
+  LayoutContainerStyle,
   LibraryDef,
   ViewMode,
   VisibilityOp,
+  isContainerLayoutType,
+  isLayoutFieldType,
   slugifyKey,
   uid,
 } from '../types/database';
@@ -51,6 +54,7 @@ const PALETTE_CATEGORIES: FieldPaletteItem['category'][] = [
   'Contact & Location',
   'Media & Files',
   'Links & Logic',
+  'Layout & UI',
 ];
 
 export function FieldDesignerModal({
@@ -122,6 +126,7 @@ export function FieldDesignerModal({
     while (existingKeys.has(candidate)) {
       candidate = `${baseKey}_${i++}`;
     }
+    const isLayout = isLayoutFieldType(item.type);
     const newField: FieldDef = {
       id: uid('f'),
       key: candidate,
@@ -129,8 +134,8 @@ export function FieldDesignerModal({
       type: item.type,
       section: item.defaultSection,
       width: item.defaultWidth,
-      showInTable: true,
-      showInCard: true,
+      showInTable: !isLayout,
+      showInCard: !isLayout,
       options: item.defaultOptions ? JSON.parse(JSON.stringify(item.defaultOptions)) : {},
     };
     setDraftLib((prev) => ({
@@ -173,7 +178,9 @@ export function FieldDesignerModal({
   const removeField = (id: string) => {
     if (draftLib.fields.length <= 1) return;
     setDraftLib((prev) => {
-      const next = prev.fields.filter((f) => f.id !== id);
+      const next = prev.fields
+        .filter((f) => f.id !== id)
+        .map((f) => (f.parentId === id ? { ...f, parentId: undefined } : f));
       if (selectedFieldId === id) {
         setSelectedFieldId(next[0]?.id || null);
       }
@@ -210,6 +217,38 @@ export function FieldDesignerModal({
 
   const selectFields = draftLib.fields.filter((f) => f.type === 'select');
   const dateFields = draftLib.fields.filter((f) => f.type === 'date' || f.type === 'datetime');
+  const fieldById = useMemo(
+    () => new Map(draftLib.fields.map((f) => [f.id, f])),
+    [draftLib.fields]
+  );
+
+  const getFieldDepth = (f: FieldDef): number => {
+    let depth = 0;
+    let cur = f.parentId;
+    const seen = new Set<string>([f.id]);
+    while (cur && fieldById.has(cur) && !seen.has(cur) && depth < 5) {
+      seen.add(cur);
+      depth += 1;
+      cur = fieldById.get(cur)?.parentId;
+    }
+    return depth;
+  };
+
+  const getValidParentContainers = (field: FieldDef): FieldDef[] => {
+    const isDescendant = (candidateId: string): boolean => {
+      let cur: string | undefined = candidateId;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        if (cur === field.id) return true;
+        seen.add(cur);
+        cur = fieldById.get(cur)?.parentId;
+      }
+      return false;
+    };
+    return draftLib.fields.filter(
+      (f) => f.id !== field.id && isContainerLayoutType(f.type) && !isDescendant(f.id)
+    );
+  };
 
   return (
     <div
@@ -381,6 +420,9 @@ export function FieldDesignerModal({
               <div className="space-y-1.5">
                 {draftLib.fields.map((field, idx) => {
                   const selected = field.id === selectedFieldId;
+                  const depth = getFieldDepth(field);
+                  const isLayout = isLayoutFieldType(field.type);
+                  const parentLabel = field.parentId ? fieldById.get(field.parentId)?.label : undefined;
                   return (
                     <div
                       key={field.id}
@@ -388,9 +430,12 @@ export function FieldDesignerModal({
                         setSelectedFieldId(field.id);
                         setMobilePane('inspector');
                       }}
+                      style={depth > 0 ? { marginLeft: Math.min(depth * 14, 42) } : undefined}
                       className={`px-3 py-2.5 rounded-xl border flex items-center gap-3 cursor-pointer transition-all ${
                         selected
                           ? 'bg-[var(--bg-surface)] border-[var(--accent)] ring-1 ring-[var(--accent)] shadow-xs'
+                          : isLayout
+                          ? 'bg-[var(--bg-subtle)]/70 border-dashed border-[var(--border-strong)] hover:border-[var(--accent)]'
                           : 'bg-[var(--bg-surface)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
                       }`}
                     >
@@ -426,36 +471,43 @@ export function FieldDesignerModal({
                           <span className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
                             {field.label}
                           </span>
-                          {field.isTitle && (
+                          {isLayout && (
+                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                              UI
+                            </span>
+                          )}
+                          {field.isTitle && !isLayout && (
                             <span className="text-[10.5px] font-mono text-[var(--accent)]" title="Title field">
                               TITLE
                             </span>
                           )}
-                          {field.required && (
+                          {field.required && !isLayout && (
                             <span className="text-[11px] font-semibold text-[var(--danger)]">*</span>
                           )}
                         </div>
                         <div className="text-[11.5px] text-[var(--text-muted)] font-mono truncate">
-                          {field.type} · {field.section || 'Details'} · {field.key}
+                          {field.type} · {parentLabel ? `in ${parentLabel}` : (field.section || 'Details')} · {field.key}
                         </div>
                       </div>
 
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setTitleField(field.id);
-                          }}
-                          className={`p-1.5 rounded-md transition-colors ${
-                            field.isTitle
-                              ? 'text-amber-500'
-                              : 'text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                          }`}
-                          title="Use as primary record title"
-                        >
-                          <Star className={`w-3.5 h-3.5 ${field.isTitle ? 'fill-amber-400' : ''}`} />
-                        </button>
+                        {!isLayout && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTitleField(field.id);
+                            }}
+                            className={`p-1.5 rounded-md transition-colors ${
+                              field.isTitle
+                                ? 'text-amber-500'
+                                : 'text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                            title="Use as primary record title"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${field.isTitle ? 'fill-amber-400' : ''}`} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -549,72 +601,361 @@ export function FieldDesignerModal({
                         </select>
                       </div>
                     </div>
-                    <div>
-                      <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
-                        Help text
-                      </label>
-                      <input
-                        type="text"
-                        value={selectedField.helpText || ''}
-                        onChange={(e) => updateField(selectedField.id, { helpText: e.target.value })}
-                        placeholder="Optional guidance shown under the input"
-                        className={INPUT_SM}
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-[12px] text-[var(--text-secondary)] pt-1">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedField.required)}
-                          onChange={(e) => updateField(selectedField.id, { required: e.target.checked })}
-                          className="accent-[var(--accent)]"
-                        />
-                        Required
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedField.readonly)}
-                          onChange={(e) => updateField(selectedField.id, { readonly: e.target.checked })}
-                          className="accent-[var(--accent)]"
-                        />
-                        Read-only
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedField.showInTable !== false}
-                          onChange={(e) =>
-                            updateField(selectedField.id, { showInTable: e.target.checked })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        Show in Table
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedField.showInCard !== false}
-                          onChange={(e) =>
-                            updateField(selectedField.id, { showInCard: e.target.checked })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        Show in Card
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer col-span-2 pt-1 border-t border-[var(--border-subtle)]">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedField.options?.directEdit)}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, { directEdit: e.target.checked })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        <span>Direct edit in table &amp; card views (click to edit inline)</span>
-                      </label>
-                    </div>
+                    {(() => {
+                      const validParents = getValidParentContainers(selectedField);
+                      if (validParents.length === 0) return null;
+                      return (
+                        <div>
+                          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                            Inside layout container
+                          </label>
+                          <select
+                            value={selectedField.parentId || ''}
+                            onChange={(e) =>
+                              updateField(selectedField.id, {
+                                parentId: e.target.value || undefined,
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="">None (top-level section)</option>
+                            {validParents.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label} ({p.type.replace('layout_', '')})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })()}
+                    {!isLayoutFieldType(selectedField.type) && (
+                      <>
+                        <div>
+                          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                            Help text
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.helpText || ''}
+                            onChange={(e) => updateField(selectedField.id, { helpText: e.target.value })}
+                            placeholder="Optional guidance shown under the input"
+                            className={INPUT_SM}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-[12px] text-[var(--text-secondary)] pt-1">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.required)}
+                              onChange={(e) => updateField(selectedField.id, { required: e.target.checked })}
+                              className="accent-[var(--accent)]"
+                            />
+                            Required
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.readonly)}
+                              onChange={(e) => updateField(selectedField.id, { readonly: e.target.checked })}
+                              className="accent-[var(--accent)]"
+                            />
+                            Read-only
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedField.showInTable !== false}
+                              onChange={(e) =>
+                                updateField(selectedField.id, { showInTable: e.target.checked })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            Show in Table
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedField.showInCard !== false}
+                              onChange={(e) =>
+                                updateField(selectedField.id, { showInCard: e.target.checked })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            Show in Card
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer col-span-2 pt-1 border-t border-[var(--border-subtle)]">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.directEdit)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, { directEdit: e.target.checked })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Direct edit in table &amp; card views (click to edit inline)</span>
+                          </label>
+                        </div>
+                      </>
+                    )}
                   </div>
+
+                  {/* UI / LAYOUT CONTAINER OPTIONS */}
+                  {isLayoutFieldType(selectedField.type) && (() => {
+                    const ls = selectedField.options?.layoutStyle || {};
+                    const patchStyle = (patch: Partial<LayoutContainerStyle>) => {
+                      updateFieldOptions(selectedField.id, {
+                        layoutStyle: { ...ls, ...patch },
+                      });
+                    };
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Layout &amp; Container Styling
+                        </div>
+
+                        {selectedField.type === 'layout_row' && (
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Columns per row (on wider screens)
+                            </label>
+                            <select
+                              value={selectedField.options?.layoutColumns ?? 2}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  layoutColumns: Number(e.target.value),
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value={1}>1 column</option>
+                              <option value={2}>2 columns</option>
+                              <option value={3}>3 columns</option>
+                              <option value={4}>4 columns</option>
+                            </select>
+                          </div>
+                        )}
+
+                        {selectedField.type === 'layout_page' && (
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Page / tab title
+                            </label>
+                            <input
+                              type="text"
+                              value={selectedField.options?.pageTitle || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  pageTitle: e.target.value,
+                                })
+                              }
+                              placeholder={selectedField.label}
+                              className={INPUT_SM}
+                            />
+                          </div>
+                        )}
+
+                        {selectedField.type === 'layout_collapse' && (
+                          <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.defaultCollapsed)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  defaultCollapsed: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            Collapsed by default when opening form
+                          </label>
+                        )}
+
+                        {selectedField.type === 'layout_spacer' && (
+                          <div className="space-y-2.5">
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Spacer height (px)
+                              </label>
+                              <input
+                                type="number"
+                                min={4}
+                                max={240}
+                                value={selectedField.options?.spacerHeight ?? 24}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    spacerHeight: Math.max(4, Number(e.target.value) || 24),
+                                  })
+                                }
+                                className={`${INPUT_SM} font-mono`}
+                              />
+                            </div>
+                            <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={selectedField.options?.showDivider !== false}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    showDivider: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              Show horizontal divider line
+                            </label>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Background color
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={ls.bgColor || '#f8fafc'}
+                                onChange={(e) => patchStyle({ bgColor: e.target.value })}
+                                className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={ls.bgColor || ''}
+                                onChange={(e) => patchStyle({ bgColor: e.target.value || undefined })}
+                                placeholder="Auto"
+                                className={`${INPUT_SM} font-mono text-[11px]`}
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Border color
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={ls.borderColor || '#cbd5e1'}
+                                onChange={(e) => patchStyle({ borderColor: e.target.value })}
+                                className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={ls.borderColor || ''}
+                                onChange={(e) => patchStyle({ borderColor: e.target.value || undefined })}
+                                placeholder="Auto"
+                                className={`${INPUT_SM} font-mono text-[11px]`}
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Text / label color
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={ls.textColor || '#1e293b'}
+                                onChange={(e) => patchStyle({ textColor: e.target.value })}
+                                className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={ls.textColor || ''}
+                                onChange={(e) => patchStyle({ textColor: e.target.value || undefined })}
+                                placeholder="Auto"
+                                className={`${INPUT_SM} font-mono text-[11px]`}
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Border width
+                            </label>
+                            <input
+                              type="text"
+                              value={ls.borderWidth || ''}
+                              onChange={(e) => patchStyle({ borderWidth: e.target.value || undefined })}
+                              placeholder="1px"
+                              className={`${INPUT_SM} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Border radius
+                            </label>
+                            <input
+                              type="text"
+                              value={ls.borderRadius || ''}
+                              onChange={(e) => patchStyle({ borderRadius: e.target.value || undefined })}
+                              placeholder="10px"
+                              className={`${INPUT_SM} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Padding
+                            </label>
+                            <input
+                              type="text"
+                              value={ls.padding || ''}
+                              onChange={(e) => patchStyle({ padding: e.target.value || undefined })}
+                              placeholder="12px"
+                              className={`${INPUT_SM} font-mono`}
+                            />
+                          </div>
+                          {selectedField.type !== 'layout_spacer' && (
+                            <>
+                              <div>
+                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                  Inner gap
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ls.gap || ''}
+                                  onChange={(e) => patchStyle({ gap: e.target.value || undefined })}
+                                  placeholder="12px"
+                                  className={`${INPUT_SM} font-mono`}
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                  Align items
+                                </label>
+                                <select
+                                  value={ls.align || 'stretch'}
+                                  onChange={(e) =>
+                                    patchStyle({
+                                      align: e.target.value as LayoutContainerStyle['align'],
+                                    })
+                                  }
+                                  className={INPUT_SM}
+                                >
+                                  <option value="stretch">Stretch</option>
+                                  <option value="start">Start</option>
+                                  <option value="center">Center</option>
+                                  <option value="end">End</option>
+                                </select>
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Custom CSS (safe inline properties)
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.customCss || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { customCss: e.target.value })
+                            }
+                            placeholder="box-shadow: 0 2px 6px rgba(0,0,0,0.06);"
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* RANGE OPTIONS */}
                   {selectedField.type === 'range' && (
@@ -762,8 +1103,59 @@ export function FieldDesignerModal({
                     </div>
                   )}
 
+                  {/* DRAWING CANVAS OPTIONS */}
+                  {selectedField.type === 'draw' && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Drawing Canvas Settings
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Default background
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="color"
+                              value={selectedField.options?.drawBgColor || '#ffffff'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, { drawBgColor: e.target.value })
+                              }
+                              className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                            />
+                            <input
+                              type="text"
+                              value={selectedField.options?.drawBgColor || '#ffffff'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, { drawBgColor: e.target.value })
+                              }
+                              className={`${INPUT_SM} font-mono text-[11px]`}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Canvas height (px)
+                          </label>
+                          <input
+                            type="number"
+                            min={180}
+                            max={600}
+                            value={selectedField.options?.drawHeight ?? 280}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                drawHeight: Math.max(180, Math.min(600, Number(e.target.value) || 280)),
+                              })
+                            }
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* FILE / MEDIA MIME OPTIONS */}
-                  {['file', 'camera', 'audio', 'video', 'signature'].includes(selectedField.type) && (
+                  {['file', 'camera', 'audio', 'video', 'signature', 'draw'].includes(selectedField.type) && (
                     <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                         MIME Types & Upload Rules
@@ -1709,7 +2101,7 @@ export function FieldDesignerModal({
                     >
                       <option value="">Always visible</option>
                       {draftLib.fields
-                        .filter((f) => f.id !== selectedField.id)
+                        .filter((f) => f.id !== selectedField.id && !isLayoutFieldType(f.type))
                         .map((f) => (
                           <option key={f.id} value={f.key}>
                             Show when "{f.label}"…
@@ -1820,6 +2212,7 @@ export function FieldDesignerModal({
                   <option value="kanban">Kanban Board</option>
                   <option value="gallery">Cards / Gallery</option>
                   <option value="calendar">Calendar</option>
+                  <option value="timeline">Timeline / Gantt</option>
                   <option value="charts">Charts</option>
                 </select>
               </div>

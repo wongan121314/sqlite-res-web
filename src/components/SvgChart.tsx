@@ -5,7 +5,7 @@
 
 import React, { useMemo, useState } from 'react';
 
-export type ChartType = 'bar' | 'line' | 'pie' | 'area' | 'scatter';
+export type ChartType = 'bar' | 'line' | 'pie' | 'area' | 'scatter' | 'radar';
 export type ChartAgg = 'count' | 'sum' | 'avg' | 'min' | 'max';
 
 export interface ChartPoint {
@@ -130,7 +130,145 @@ export function SvgChart({
           aria-label={`${chartType} chart`}
           onMouseLeave={() => setHoverInfo(null)}
         >
-          {chartType === 'pie' ? (
+          {chartType === 'radar' ? (
+            (() => {
+              const rawMax = Math.max(...points.map((p) => (Number.isFinite(p.value) ? Math.max(0, p.value) : 0)), 0);
+              const yMax = niceMax(rawMax > 0 ? rawMax : 10);
+              const ticks = 4;
+              const activeSeries = seriesNames.length ? seriesNames : ['Series 1'];
+              const lookup = new Map<string, number>();
+              points.forEach((p) => lookup.set(`${p.label}|||${p.group}`, p.value));
+
+              const cx = width / 2;
+              const cy = (height - 24) / 2 + 12;
+              const r = Math.min(cx - 85, cy - 42, 108);
+              const N = categories.length || 1;
+
+              return (
+                <g>
+                  {Array.from({ length: ticks }).map((_, level) => {
+                    const levFrac = (level + 1) / ticks;
+                    const levR = r * levFrac;
+                    if (N < 3) {
+                      return (
+                        <g key={`grid-${level}`}>
+                          <circle cx={cx} cy={cy} r={levR} fill="none" stroke="#ebe8e0" strokeWidth="1" />
+                          <text x={cx + 4} y={cy - levR + 12} fontSize="9" fill="#5b6270">
+                            {fmtNum(yMax * levFrac)}
+                          </text>
+                        </g>
+                      );
+                    }
+                    const pts = categories
+                      .map((_, i) => {
+                        const angle = (i * 2 * Math.PI) / N - Math.PI / 2;
+                        return `${cx + levR * Math.cos(angle)},${cy + levR * Math.sin(angle)}`;
+                      })
+                      .join(' ');
+                    return (
+                      <g key={`grid-${level}`}>
+                        <polygon points={pts} fill="none" stroke="#ebe8e0" strokeWidth="1" />
+                        <text x={cx + 4} y={cy - levR + 12} fontSize="9" fill="#5b6270">
+                          {fmtNum(yMax * levFrac)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {categories.map((cat, i) => {
+                    const angle = (i * 2 * Math.PI) / N - Math.PI / 2;
+                    const x2 = cx + r * Math.cos(angle);
+                    const y2 = cy + r * Math.sin(angle);
+                    const labelDist = r + 18;
+                    const lx = cx + labelDist * Math.cos(angle);
+                    const ly = cy + labelDist * Math.sin(angle);
+                    const textAnchor =
+                      Math.abs(Math.cos(angle)) < 0.2 ? 'middle' : Math.cos(angle) > 0 ? 'start' : 'end';
+                    return (
+                      <g key={`axis-${i}`}>
+                        <line x1={cx} y1={cy} x2={x2} y2={y2} stroke="#cbc6bc" strokeWidth="1" strokeDasharray="3,3" />
+                        <text x={lx} y={ly + 4} textAnchor={textAnchor} fontSize="10" fontWeight="600" fill="#181c23">
+                          {truncateLabel(cat, 14)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {activeSeries.map((sn, si) => {
+                    const color = colors[si % colors.length];
+                    const coords = categories.map((cat, i) => {
+                      const val = lookup.get(`${cat}|||${sn}`) || 0;
+                      const frac = Math.max(0, Math.min(1, val / yMax));
+                      const angle = (i * 2 * Math.PI) / N - Math.PI / 2;
+                      const x = cx + r * frac * Math.cos(angle);
+                      const y = cy + r * frac * Math.sin(angle);
+                      return { x, y, val, cat };
+                    });
+                    const polyPts = coords.map((c) => `${c.x},${c.y}`).join(' ');
+                    return (
+                      <g key={`radar-series-${sn}`}>
+                        {N >= 3 ? (
+                          <polygon points={polyPts} fill={color} fillOpacity={0.24} stroke={color} strokeWidth="2.2" />
+                        ) : N === 2 ? (
+                          <line
+                            x1={coords[0].x}
+                            y1={coords[0].y}
+                            x2={coords[1].x}
+                            y2={coords[1].y}
+                            stroke={color}
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                          />
+                        ) : (
+                          <line
+                            x1={cx}
+                            y1={cy}
+                            x2={coords[0].x}
+                            y2={coords[0].y}
+                            stroke={color}
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                          />
+                        )}
+                        {coords.map((c, idx) => (
+                          <g key={idx}>
+                            <circle
+                              cx={c.x}
+                              cy={c.y}
+                              r={4.2}
+                              fill={color}
+                              stroke="#ffffff"
+                              strokeWidth="1.5"
+                              className="cursor-pointer"
+                              onMouseMove={(e) => {
+                                const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                                if (!rect) return;
+                                setHoverInfo({
+                                  text: `${c.cat}${activeSeries.length > 1 ? ` · ${sn}` : ''}: ${fmtNum(c.val)}`,
+                                  x: e.clientX - rect.left,
+                                  y: e.clientY - rect.top,
+                                });
+                              }}
+                            />
+                            {showValues && (
+                              <text
+                                x={c.x}
+                                y={c.y - 8}
+                                textAnchor="middle"
+                                fontSize="9"
+                                fontWeight="600"
+                                fill="#181c23"
+                              >
+                                {fmtNum(c.val)}
+                              </text>
+                            )}
+                          </g>
+                        ))}
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()
+          ) : chartType === 'pie' ? (
             (() => {
               const totals = new Map<string, number>();
               points.forEach((p) => {

@@ -33,8 +33,9 @@ export const STORAGE_KEYS = {
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 const IDB_STORE = 'kv_store';
+const IDB_ATTACHMENTS_STORE = 'attachments_store';
 
 export interface PersistedSnapshot<TLib = unknown, TRec = unknown, TChart = unknown, TBackup = unknown, TAct = unknown> {
   schemaVersion: number;
@@ -58,6 +59,9 @@ function openIdb(): Promise<IDBDatabase | null> {
         const db = req.result;
         if (!db.objectStoreNames.contains(IDB_STORE)) {
           db.createObjectStore(IDB_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_ATTACHMENTS_STORE)) {
+          db.createObjectStore(IDB_ATTACHMENTS_STORE);
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -192,4 +196,44 @@ export async function loadSnapshotFromIdb<TLib, TRec, TChart, TBackup, TAct>(): 
   PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct> | null
 > {
   return idbGet<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>('workspace_snapshot');
+}
+
+export async function saveAttachmentBlob(id: string, blob: Blob | File): Promise<boolean> {
+  const db = await openIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_ATTACHMENTS_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_ATTACHMENTS_STORE);
+      store.put(blob, id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    } finally {
+      try {
+        db.close();
+      } catch {}
+    }
+  });
+}
+
+export async function loadAttachmentBlob(id: string): Promise<Blob | null> {
+  const db = await openIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_ATTACHMENTS_STORE, 'readonly');
+      const store = tx.objectStore(IDB_ATTACHMENTS_STORE);
+      const req = store.get(id);
+      req.onsuccess = () => resolve(req.result instanceof Blob ? req.result : null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    } finally {
+      try {
+        db.close();
+      } catch {}
+    }
+  });
 }

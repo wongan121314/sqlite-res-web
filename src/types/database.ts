@@ -47,12 +47,39 @@ export type FieldType =
   | 'audio'
   | 'video'
   | 'signature'
+  | 'draw'
   | 'relation'
   | 'formula'
   | 'password'
   | 'barcode'
   | 'lookup'
-  | 'rollup';
+  | 'rollup'
+  | 'layout_row'
+  | 'layout_column'
+  | 'layout_page'
+  | 'layout_collapse'
+  | 'layout_spacer';
+
+export const LAYOUT_FIELD_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
+  'layout_row',
+  'layout_column',
+  'layout_page',
+  'layout_collapse',
+  'layout_spacer',
+]);
+
+export function isLayoutFieldType(type: FieldType): boolean {
+  return LAYOUT_FIELD_TYPES.has(type);
+}
+
+export function isContainerLayoutType(type: FieldType): boolean {
+  return (
+    type === 'layout_row' ||
+    type === 'layout_column' ||
+    type === 'layout_page' ||
+    type === 'layout_collapse'
+  );
+}
 
 export type LibraryIconName =
   | 'building'
@@ -68,7 +95,19 @@ export type LibraryIconName =
   | 'compass'
   | 'bookmark';
 
-export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'charts';
+export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'charts';
+
+export interface LayoutContainerStyle {
+  bgColor?: string;
+  borderColor?: string;
+  borderWidth?: string;
+  borderRadius?: string;
+  textColor?: string;
+  padding?: string;
+  gap?: string;
+  align?: 'start' | 'center' | 'end' | 'stretch';
+  justify?: 'start' | 'center' | 'end' | 'between';
+}
 
 export interface FieldOptions {
   // Range & Rating
@@ -155,6 +194,18 @@ export interface FieldOptions {
 
   // Conditional field visibility / dependency
   visibilityRule?: FieldVisibilityRule;
+
+  // UI / Layout container options
+  layoutStyle?: LayoutContainerStyle;
+  layoutColumns?: number; // for layout_row (1-4)
+  defaultCollapsed?: boolean; // for layout_collapse
+  spacerHeight?: number; // for layout_spacer (px)
+  showDivider?: boolean; // for layout_spacer
+  pageTitle?: string; // for layout_page
+
+  // Drawing canvas options
+  drawBgColor?: string;
+  drawHeight?: number;
 }
 
 export type VisibilityOp =
@@ -187,6 +238,7 @@ export interface FieldDef {
   showInTable?: boolean;
   showInCard?: boolean;
   helpText?: string;
+  parentId?: string;
   options?: FieldOptions;
 }
 
@@ -204,6 +256,9 @@ export interface LibraryDef {
   defaultView: ViewMode;
   kanbanFieldKey?: string;
   calendarFieldKey?: string;
+  timelineStartFieldKey?: string;
+  timelineEndFieldKey?: string;
+  timelineGroupFieldKey?: string;
   fields: FieldDef[];
   formCss?: string;
   formTheme?: {
@@ -257,7 +312,7 @@ export interface SortRule {
 export interface FieldPaletteItem {
   type: FieldType;
   label: string;
-  category: 'Basic' | 'Choice & Scale' | 'Date & Time' | 'Contact & Location' | 'Media & Files' | 'Links & Logic';
+  category: 'Basic' | 'Choice & Scale' | 'Date & Time' | 'Contact & Location' | 'Media & Files' | 'Links & Logic' | 'Layout & UI';
   defaultSection: string;
   defaultWidth: 'half' | 'full';
   description: string;
@@ -304,6 +359,7 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'audio', label: 'Audio recording', category: 'Media & Files', defaultSection: 'Media & Files', defaultWidth: 'full', description: 'Record voice memos or upload audio files', defaultOptions: { allowedMimeTypes: ['audio/*'], maxFileSizeMb: 50, storageMode: 'managed' } },
   { type: 'video', label: 'Video recording', category: 'Media & Files', defaultSection: 'Media & Files', defaultWidth: 'full', description: 'Record video clips or upload video files', defaultOptions: { allowedMimeTypes: ['video/*'], maxFileSizeMb: 100, storageMode: 'managed' } },
   { type: 'signature', label: 'Signature pad', category: 'Media & Files', defaultSection: 'Media & Files', defaultWidth: 'full', description: 'Touch & mouse drawing canvas saved as PNG', defaultOptions: { allowedMimeTypes: ['image/png'], maxFileSizeMb: 5, storageMode: 'managed' } },
+  { type: 'draw', label: 'Drawing canvas', category: 'Media & Files', defaultSection: 'Media & Files', defaultWidth: 'full', description: 'Full drawing pad with colors, brushes, shapes & undo', defaultOptions: { allowedMimeTypes: ['image/png'], maxFileSizeMb: 10, storageMode: 'managed', drawBgColor: '#ffffff', drawHeight: 280 } },
 
   // Links & Logic
   { type: 'relation', label: 'Link to library', category: 'Links & Logic', defaultSection: 'Links', defaultWidth: 'half', description: 'Relational link to a record in another library', defaultOptions: { onDelete: 'SET NULL' } },
@@ -313,6 +369,13 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'password', label: 'Password / secret', category: 'Basic', defaultSection: 'Security', defaultWidth: 'half', description: 'Masked password input with reveal & copy controls' },
   { type: 'barcode', label: 'Barcode / QR code', category: 'Contact & Location', defaultSection: 'Details', defaultWidth: 'half', description: 'Scan with camera or type barcode / QR values' },
   { type: 'json', label: 'JSON data', category: 'Links & Logic', defaultSection: 'Advanced', defaultWidth: 'full', description: 'Structured validated JSON payload' },
+
+  // Layout & UI containers
+  { type: 'layout_row', label: 'Row layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Side-by-side horizontal row container with styling', defaultOptions: { layoutColumns: 2, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_column', label: 'Column layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'half', description: 'Vertical stacked column group with custom styles', defaultOptions: { layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_page', label: 'Page / tab layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Organize fields into tabbed pages with Next/Prev', defaultOptions: { pageTitle: 'Page', layoutStyle: { gap: '14px', padding: '14px', borderRadius: '12px' } } },
+  { type: 'layout_collapse', label: 'Expand / collapse', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Collapsible accordion section to hide/show fields', defaultOptions: { defaultCollapsed: false, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_spacer', label: 'Spacer / divider', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Add vertical space and optional styled divider line', defaultOptions: { spacerHeight: 24, showDivider: true, layoutStyle: { borderColor: '#e2e8f0' } } },
 ];
 
 export const LIBRARY_COLORS = [
@@ -380,10 +443,11 @@ export function parseMultiValues(raw: CellValue | undefined): string[] {
 }
 
 export function getTitleField(lib: LibraryDef): FieldDef | undefined {
+  const dataFields = lib.fields.filter((f) => !isLayoutFieldType(f.type));
   return (
-    lib.fields.find((f) => f.isTitle) ||
-    lib.fields.find((f) => f.type === 'text') ||
-    lib.fields[0]
+    dataFields.find((f) => f.isTitle) ||
+    dataFields.find((f) => f.type === 'text') ||
+    dataFields[0]
   );
 }
 

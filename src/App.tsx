@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Cloud,
   Columns3,
+  GanttChart,
   KeyRound,
   LayoutGrid,
   Menu,
@@ -24,6 +25,7 @@ import {
   MediaAsset,
   RecordRow,
   ViewMode,
+  isLayoutFieldType,
   isMediaAsset,
   summarizeRecordTitle,
   uid,
@@ -40,6 +42,7 @@ import {
   LibraryTableView,
 } from './components/LibraryViews';
 import { RecordDrawer } from './components/RecordDrawer';
+import { TimelineGanttView } from './components/TimelineGanttView';
 import { FieldDesignerModal } from './components/FieldDesignerModal';
 import { NewLibraryModal } from './components/NewLibraryModal';
 import { LibraryChartsPanel, SavedChartDef } from './components/LibraryChartsPanel';
@@ -99,6 +102,7 @@ const VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> =
   { id: 'kanban', label: 'Board', icon: <Columns3 className="w-3.5 h-3.5" /> },
   { id: 'gallery', label: 'Cards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
   { id: 'calendar', label: 'Calendar', icon: <CalendarIcon className="w-3.5 h-3.5" /> },
+  { id: 'timeline', label: 'Timeline', icon: <GanttChart className="w-3.5 h-3.5" /> },
   { id: 'charts', label: 'Charts', icon: <BarChart3 className="w-3.5 h-3.5" /> },
 ];
 
@@ -1353,6 +1357,19 @@ export default function App() {
                   />
                 )}
 
+                {activeView === 'timeline' && (
+                  <TimelineGanttView
+                    library={activeLibrary}
+                    records={recordsByLibrary[activeLibrary.id] || []}
+                    onSelectRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                    onNewRecord={(preset) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
+                    }
+                  />
+                )}
+
                 {activeView === 'charts' && (
                   <LibraryChartsPanel
                     mode="library"
@@ -1526,6 +1543,7 @@ export default function App() {
               </h2>
               <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
                 {printJob.library.fields.map((f) => {
+                  if (isLayoutFieldType(f.type)) return null;
                   const val = row[f.key];
                   if (val === undefined || val === null || val === '') return null;
                   if (f.type === 'password') {

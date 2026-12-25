@@ -8,6 +8,7 @@ import {
   Bold,
   Calculator,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code,
@@ -43,11 +44,13 @@ import {
   CellValue,
   FieldDef,
   LIBRARY_COLORS,
+  LayoutContainerStyle,
   LibraryDef,
   RecordRow,
   evaluateFieldVisibility,
   findUniqueConflict,
   getChoicesForField,
+  isLayoutFieldType,
   isMediaAsset,
   isSafeHttpUrl,
   summarizeRecordTitle,
@@ -85,6 +88,7 @@ import {
 import { LibraryIcon } from './LibraryIcon';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { BarcodeFieldInput } from './BarcodeField';
+import { DrawCanvasField } from './DrawCanvasField';
 
 interface RecordDrawerProps {
   library: LibraryDef;
@@ -170,6 +174,7 @@ function buildInitialDraft(
 ): Record<string, CellValue> {
   const draft: Record<string, CellValue> = {};
   library.fields.forEach((f) => {
+    if (isLayoutFieldType(f.type)) return;
     if (!isNew && record && record[f.key] !== undefined) {
       draft[f.key] = record[f.key] ?? '';
       return;
@@ -415,6 +420,8 @@ export function RecordDrawer({
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
+  const [collapsedState, setCollapsedState] = useState<Record<string, boolean>>({});
+  const [activePageByGroup, setActivePageByGroup] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setDraft(buildInitialDraft(library, record, isNew, allRecords[library.id] || [], initialPreset));
@@ -437,15 +444,33 @@ export function RecordDrawer({
     setError(null);
   };
 
+  const fieldById = useMemo(
+    () => new Map(library.fields.map((f) => [f.id, f])),
+    [library.fields]
+  );
+
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, FieldDef[]>();
+    library.fields.forEach((f) => {
+      if (f.parentId && fieldById.has(f.parentId)) {
+        if (!map.has(f.parentId)) map.set(f.parentId, []);
+        map.get(f.parentId)!.push(f);
+      }
+    });
+    return map;
+  }, [library.fields, fieldById]);
+
   const sections = useMemo(() => {
     const map = new Map<string, FieldDef[]>();
     library.fields.forEach((f) => {
+      // Only place top-level fields inside section groups; children render inside their parent container
+      if (f.parentId && fieldById.has(f.parentId)) return;
       const sec = f.section?.trim() || 'Details';
       if (!map.has(sec)) map.set(sec, []);
       map.get(sec)!.push(f);
     });
     return Array.from(map.entries());
-  }, [library.fields]);
+  }, [library.fields, fieldById]);
 
   const linkedChildren = useMemo(() => {
     if (isNew || !record) return [];
@@ -470,6 +495,7 @@ export function RecordDrawer({
   const handleSave = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     for (const f of library.fields) {
+      if (isLayoutFieldType(f.type)) continue;
       if (['formula', 'lookup', 'rollup'].includes(f.type) || f.readonly) continue;
       if (!evaluateFieldVisibility(f, draft)) continue;
       const v = draft[f.key];
@@ -641,101 +667,442 @@ export function RecordDrawer({
             </div>
           )}
 
-          {sections.map(([sectionName, fields]) => {
-            const visibleFields = fields.filter((f) => evaluateFieldVisibility(f, draft));
-            if (visibleFields.length === 0) return null;
-            return (
-            <section key={sectionName} className="space-y-3.5">
-              <h3
-                className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] pb-1.5 border-b border-[var(--border-subtle)]"
-                style={{ color: formTheme?.labelColor || undefined }}
-              >
-                {sectionName}
-              </h3>
+          {sections.map(([sectionName, topFields]) => {
+            const buildContainerStyle = (ls?: LayoutContainerStyle, customCss?: string): React.CSSProperties => {
+              const s: React.CSSProperties = {};
+              if (ls?.bgColor) s.backgroundColor = ls.bgColor;
+              if (ls?.borderColor) s.borderColor = ls.borderColor;
+              if (ls?.borderWidth) {
+                s.borderWidth = ls.borderWidth;
+                s.borderStyle = 'solid';
+              }
+              if (ls?.borderRadius) s.borderRadius = ls.borderRadius;
+              if (ls?.textColor) s.color = ls.textColor;
+              if (ls?.padding) s.padding = ls.padding;
+              if (ls?.gap) s.gap = ls.gap;
+              if (ls?.align) {
+                s.alignItems =
+                  ls.align === 'start' ? 'flex-start' : ls.align === 'end' ? 'flex-end' : ls.align;
+              }
+              if (ls?.justify) {
+                s.justifyContent =
+                  ls.justify === 'start'
+                    ? 'flex-start'
+                    : ls.justify === 'end'
+                    ? 'flex-end'
+                    : ls.justify === 'between'
+                    ? 'space-between'
+                    : ls.justify;
+              }
+              const parsed = parseSafeInlineCss(customCss);
+              return parsed ? { ...s, ...parsed } : s;
+            };
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {visibleFields.map((field) => {
-                  const isFull =
-                    field.width === 'full' ||
-                    [
-                      'textarea',
-                      'range',
-                      'multiselect',
-                      'checkbox_group',
-                      'radio',
-                      'list',
-                      'address',
-                      'location',
-                      'contact',
-                      'json',
-                      'file',
-                      'camera',
-                      'audio',
-                      'video',
-                      'signature',
-                      'barcode',
-                    ].includes(field.type);
+            const isFullWidthField = (field: FieldDef) =>
+              field.width === 'full' ||
+              [
+                'textarea',
+                'range',
+                'multiselect',
+                'checkbox_group',
+                'radio',
+                'list',
+                'address',
+                'location',
+                'contact',
+                'json',
+                'file',
+                'camera',
+                'audio',
+                'video',
+                'signature',
+                'draw',
+                'barcode',
+                'layout_row',
+                'layout_page',
+                'layout_collapse',
+                'layout_spacer',
+              ].includes(field.type);
 
-                  const customStyle = parseSafeInlineCss(field.options?.customCss);
-                  const uniqueDup =
-                    field.options?.unique && !['formula', 'lookup', 'rollup'].includes(field.type)
-                      ? findUniqueConflict(field, draft[field.key], existingRows, record?.__id)
-                      : null;
+            const renderFieldList = (
+              list: FieldDef[],
+              groupKey: string,
+              insideContainer = false
+            ): React.ReactNode[] => {
+              const visible = list.filter((f) => evaluateFieldVisibility(f, draft));
+              const nodes: React.ReactNode[] = [];
+              let pageGroup: FieldDef[] = [];
 
-                  return (
+              const flushPageGroup = (keySuffix: string) => {
+                if (pageGroup.length === 0) return;
+                const pages = pageGroup;
+                pageGroup = [];
+                const gKey = `${groupKey}:${keySuffix}`;
+                const activeId = activePageByGroup[gKey] && pages.some((p) => p.id === activePageByGroup[gKey])
+                  ? activePageByGroup[gKey]
+                  : pages[0].id;
+                const activeIdx = Math.max(0, pages.findIndex((p) => p.id === activeId));
+                const activePage = pages[activeIdx];
+                const pageStyle = buildContainerStyle(
+                  activePage.options?.layoutStyle,
+                  activePage.options?.customCss
+                );
+                const pageChildren = childrenByParent.get(activePage.id) || [];
+
+                nodes.push(
+                  <div
+                    key={gKey}
+                    className={`${insideContainer ? 'w-full' : 'sm:col-span-2'} rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden min-w-0`}
+                  >
+                    <div className="flex items-center gap-1 p-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] overflow-x-auto">
+                      {pages.map((p, pi) => {
+                        const isAct = p.id === activePage.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() =>
+                              setActivePageByGroup((prev) => ({ ...prev, [gKey]: p.id }))
+                            }
+                            style={
+                              isAct && p.options?.layoutStyle?.textColor
+                                ? { color: p.options.layoutStyle.textColor }
+                                : undefined
+                            }
+                            className={`h-7 px-3 rounded-lg text-[12px] font-medium whitespace-nowrap transition-colors shrink-0 ${
+                              isAct
+                                ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {p.options?.pageTitle || p.label || `Page ${pi + 1}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <div
-                      key={field.id}
-                      style={customStyle}
-                      className={`${isFull ? 'sm:col-span-2' : 'sm:col-span-1'} min-w-0`}
+                      style={pageStyle}
+                      className="p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0"
                     >
-                      <label className="flex items-center justify-between gap-2 mb-1.5">
-                        <span
-                          className="text-[12.5px] font-medium text-[var(--text-secondary)]"
-                          style={{ color: formTheme?.labelColor || undefined }}
-                        >
-                          {field.label}
-                          {field.required && <span className="text-[var(--danger)] ml-0.5">*</span>}
-                          {field.options?.unique && (
-                            <span className="ml-1.5 font-mono text-[10px] text-[var(--text-faint)]">
-                              unique
-                            </span>
-                          )}
-                        </span>
-                        {['formula', 'lookup', 'rollup'].includes(field.type) && (
-                          <span className="font-mono text-[10.5px] text-[var(--text-faint)]">
-                            {field.type}
-                          </span>
-                        )}
-                      </label>
-
-                      <FieldControl
-                        field={field}
-                        recordId={record?.__id}
-                        value={draft[field.key]}
-                        draft={draft}
-                        allLibraries={allLibraries}
-                        allRecords={allRecords}
-                        onChange={(v) => setVal(field.key, v)}
-                        onOpenCalc={() => setCalcFieldKey(field.key)}
-                        onJumpToRecord={onJumpToRecord}
-                      />
-
-                      {uniqueDup && (
-                        <p className="mt-1 text-[11.5px] font-medium text-[var(--danger)]">
-                          Duplicate value — another record already uses a matching entry for {field.label}.
+                      {pageChildren.length === 0 ? (
+                        <p className="sm:col-span-2 text-[12px] text-[var(--text-faint)] italic">
+                          No fields assigned to this page yet. Open Design Mode and set a field&apos;s container to &quot;{activePage.label}&quot;.
                         </p>
-                      )}
-
-                      {field.helpText && (
-                        <p className="mt-1 text-[11.5px] text-[var(--text-faint)]">
-                          {field.helpText}
-                        </p>
+                      ) : (
+                        renderFieldList(pageChildren, activePage.id, false)
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            </section>
+
+                    {pages.length > 1 && (
+                      <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2 text-[11.5px]">
+                        <button
+                          type="button"
+                          disabled={activeIdx === 0}
+                          onClick={() =>
+                            setActivePageByGroup((prev) => ({
+                              ...prev,
+                              [gKey]: pages[activeIdx - 1].id,
+                            }))
+                          }
+                          className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] disabled:opacity-35 inline-flex items-center gap-1"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                        </button>
+                        <span className="font-mono text-[var(--text-muted)]">
+                          {activeIdx + 1} / {pages.length}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={activeIdx === pages.length - 1}
+                          onClick={() =>
+                            setActivePageByGroup((prev) => ({
+                              ...prev,
+                              [gKey]: pages[activeIdx + 1].id,
+                            }))
+                          }
+                          className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] disabled:opacity-35 inline-flex items-center gap-1"
+                        >
+                          Next <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
+              visible.forEach((field) => {
+                if (field.type === 'layout_page') {
+                  pageGroup.push(field);
+                  return;
+                }
+                flushPageGroup(`pages-${field.id}`);
+                nodes.push(renderSingleField(field, insideContainer));
+              });
+              flushPageGroup('pages-end');
+              return nodes;
+            };
+
+            const renderSingleField = (field: FieldDef, insideContainer = false): React.ReactNode => {
+              const isFull = isFullWidthField(field);
+              const spanCls = insideContainer ? 'w-full min-w-0' : `${isFull ? 'sm:col-span-2' : 'sm:col-span-1'} min-w-0`;
+
+              if (field.type === 'layout_spacer') {
+                const h = Math.max(4, Number(field.options?.spacerHeight ?? 24));
+                const showLine = field.options?.showDivider !== false;
+                const ls = field.options?.layoutStyle;
+                const customStyle = parseSafeInlineCss(field.options?.customCss);
+                return (
+                  <div
+                    key={field.id}
+                    style={{
+                      minHeight: h,
+                      padding: ls?.padding || undefined,
+                      backgroundColor: ls?.bgColor || undefined,
+                      borderRadius: ls?.borderRadius || undefined,
+                      ...(customStyle || {}),
+                    }}
+                    className={`${spanCls} flex items-center gap-2`}
+                  >
+                    {showLine && (
+                      <div
+                        className="flex-1"
+                        style={{
+                          borderTopStyle: 'solid',
+                          borderTopWidth: ls?.borderWidth || '1px',
+                          borderTopColor: ls?.borderColor || 'var(--border-default)',
+                        }}
+                      />
+                    )}
+                    {field.label && field.label !== 'Spacer / divider' && (
+                      <span
+                        className="text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-faint)] shrink-0"
+                        style={{ color: ls?.textColor || undefined }}
+                      >
+                        {field.label}
+                      </span>
+                    )}
+                    {showLine && field.label && field.label !== 'Spacer / divider' && (
+                      <div
+                        className="flex-1"
+                        style={{
+                          borderTopStyle: 'solid',
+                          borderTopWidth: ls?.borderWidth || '1px',
+                          borderTopColor: ls?.borderColor || 'var(--border-default)',
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              }
+
+              if (field.type === 'layout_row') {
+                const cols = Math.max(1, Math.min(4, Number(field.options?.layoutColumns ?? 2)));
+                const gridColsCls =
+                  cols === 1
+                    ? 'grid-cols-1'
+                    : cols === 3
+                    ? 'grid-cols-1 sm:grid-cols-3'
+                    : cols === 4
+                    ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+                    : 'grid-cols-1 sm:grid-cols-2';
+                const ls = field.options?.layoutStyle;
+                const containerStyle = buildContainerStyle(ls, field.options?.customCss);
+                const children = childrenByParent.get(field.id) || [];
+                return (
+                  <div
+                    key={field.id}
+                    style={containerStyle}
+                    className={`${spanCls} rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/50 p-3 space-y-2.5`}
+                  >
+                    {field.label && (
+                      <div
+                        className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]"
+                        style={{ color: ls?.textColor || undefined }}
+                      >
+                        {field.label}
+                      </div>
+                    )}
+                    {children.length === 0 ? (
+                      <p className="text-[12px] text-[var(--text-faint)] italic">
+                        Empty row container — assign fields to &quot;{field.label}&quot; in Design Mode.
+                      </p>
+                    ) : (
+                      <div
+                        className={`grid ${gridColsCls} gap-3 min-w-0`}
+                        style={{ gap: ls?.gap || undefined }}
+                      >
+                        {renderFieldList(children, field.id, true)}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (field.type === 'layout_column') {
+                const ls = field.options?.layoutStyle;
+                const containerStyle = buildContainerStyle(ls, field.options?.customCss);
+                const children = childrenByParent.get(field.id) || [];
+                return (
+                  <div
+                    key={field.id}
+                    style={containerStyle}
+                    className={`${spanCls} rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/50 p-3 flex flex-col gap-3`}
+                  >
+                    {field.label && (
+                      <div
+                        className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]"
+                        style={{ color: ls?.textColor || undefined }}
+                      >
+                        {field.label}
+                      </div>
+                    )}
+                    {children.length === 0 ? (
+                      <p className="text-[12px] text-[var(--text-faint)] italic">
+                        Empty column container — assign fields to &quot;{field.label}&quot; in Design Mode.
+                      </p>
+                    ) : (
+                      renderFieldList(children, field.id, true)
+                    )}
+                  </div>
+                );
+              }
+
+              if (field.type === 'layout_collapse') {
+                const ls = field.options?.layoutStyle;
+                const containerStyle = buildContainerStyle(ls, field.options?.customCss);
+                const isCollapsed =
+                  collapsedState[field.id] !== undefined
+                    ? collapsedState[field.id]
+                    : Boolean(field.options?.defaultCollapsed);
+                const children = childrenByParent.get(field.id) || [];
+                return (
+                  <div
+                    key={field.id}
+                    style={{
+                      backgroundColor: containerStyle.backgroundColor,
+                      borderColor: containerStyle.borderColor,
+                      borderWidth: containerStyle.borderWidth,
+                      borderStyle: containerStyle.borderStyle,
+                      borderRadius: containerStyle.borderRadius,
+                      color: containerStyle.color,
+                    }}
+                    className={`${spanCls} rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/50 overflow-hidden`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedState((prev) => ({
+                          ...prev,
+                          [field.id]: !isCollapsed,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-hover)]/60 transition-colors"
+                    >
+                      <span
+                        className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate"
+                        style={{ color: ls?.textColor || undefined }}
+                      >
+                        {field.label}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform ${
+                          isCollapsed ? '-rotate-90' : 'rotate-0'
+                        }`}
+                      />
+                    </button>
+                    {!isCollapsed && (
+                      <div
+                        style={{
+                          padding: ls?.padding || '12px',
+                          gap: ls?.gap || '14px',
+                          ...(parseSafeInlineCss(field.options?.customCss) || {}),
+                        }}
+                        className="border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 min-w-0"
+                      >
+                        {children.length === 0 ? (
+                          <p className="sm:col-span-2 text-[12px] text-[var(--text-faint)] italic">
+                            Empty collapsible section — assign fields to &quot;{field.label}&quot; in Design Mode.
+                          </p>
+                        ) : (
+                          renderFieldList(children, field.id, false)
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              const customStyle = parseSafeInlineCss(field.options?.customCss);
+              const uniqueDup =
+                field.options?.unique && !['formula', 'lookup', 'rollup'].includes(field.type)
+                  ? findUniqueConflict(field, draft[field.key], existingRows, record?.__id)
+                  : null;
+
+              return (
+                <div key={field.id} style={customStyle} className={spanCls}>
+                  <label className="flex items-center justify-between gap-2 mb-1.5">
+                    <span
+                      className="text-[12.5px] font-medium text-[var(--text-secondary)]"
+                      style={{ color: formTheme?.labelColor || undefined }}
+                    >
+                      {field.label}
+                      {field.required && <span className="text-[var(--danger)] ml-0.5">*</span>}
+                      {field.options?.unique && (
+                        <span className="ml-1.5 font-mono text-[10px] text-[var(--text-faint)]">
+                          unique
+                        </span>
+                      )}
+                    </span>
+                    {['formula', 'lookup', 'rollup'].includes(field.type) && (
+                      <span className="font-mono text-[10.5px] text-[var(--text-faint)]">
+                        {field.type}
+                      </span>
+                    )}
+                  </label>
+
+                  <FieldControl
+                    field={field}
+                    recordId={record?.__id}
+                    value={draft[field.key]}
+                    draft={draft}
+                    allLibraries={allLibraries}
+                    allRecords={allRecords}
+                    onChange={(v) => setVal(field.key, v)}
+                    onOpenCalc={() => setCalcFieldKey(field.key)}
+                    onJumpToRecord={onJumpToRecord}
+                  />
+
+                  {uniqueDup && (
+                    <p className="mt-1 text-[11.5px] font-medium text-[var(--danger)]">
+                      Duplicate value — another record already uses a matching entry for {field.label}.
+                    </p>
+                  )}
+
+                  {field.helpText && (
+                    <p className="mt-1 text-[11.5px] text-[var(--text-faint)]">
+                      {field.helpText}
+                    </p>
+                  )}
+                </div>
+              );
+            };
+
+            const visibleFields = topFields.filter((f) => evaluateFieldVisibility(f, draft));
+            if (visibleFields.length === 0) return null;
+            return (
+              <section key={sectionName} className="space-y-3.5">
+                <h3
+                  className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] pb-1.5 border-b border-[var(--border-subtle)]"
+                  style={{ color: formTheme?.labelColor || undefined }}
+                >
+                  {sectionName}
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {renderFieldList(visibleFields, `sec-${sectionName}`, false)}
+                </div>
+              </section>
             );
           })}
 
@@ -1881,6 +2248,16 @@ function FieldControl({
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
           <SignaturePadField value={mediaVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
+      );
+    case 'draw':
+      return (
+        <DrawCanvasField
+          value={mediaVal}
+          disabled={disabled}
+          defaultBgColor={field.options?.drawBgColor || '#ffffff'}
+          canvasHeight={field.options?.drawHeight ?? 280}
+          onChange={(next) => onChange(next)}
+        />
       );
 
     default:

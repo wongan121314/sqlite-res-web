@@ -10,6 +10,7 @@ import {
   PieChart,
   AreaChart,
   ScatterChart,
+  Compass,
   Plus,
   Trash2,
   Pin,
@@ -296,6 +297,7 @@ const CHART_TYPE_OPTIONS: Array<{ key: ChartType; label: string; Icon: React.Com
   { key: 'pie', label: 'Pie', Icon: PieChart },
   { key: 'area', label: 'Area', Icon: AreaChart },
   { key: 'scatter', label: 'Scatter', Icon: ScatterChart },
+  { key: 'radar', label: 'Radar / Spider', Icon: Compass },
 ];
 
 export function ChartsView({
@@ -453,7 +455,7 @@ export function ChartsView({
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Charts &amp; Dashboard</h1>
           <p className="text-xs text-[#5b6270] mt-0.5">
-            Build interactive bar, line, pie, area, and scatter charts visually — or use read-only Custom SQL and safe transform scripts.
+            Build interactive bar, line, pie, area, scatter, and radar/spider charts visually — or use read-only Custom SQL and safe transform scripts.
           </p>
         </div>
         <div className="flex gap-1.5 text-xs">
@@ -529,7 +531,7 @@ export function ChartsView({
 
             <div>
               <label className="block font-semibold text-[#5b6270] mb-1">Chart Type</label>
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                 {CHART_TYPE_OPTIONS.map(({ key, label, Icon }) => (
                   <button
                     key={key}

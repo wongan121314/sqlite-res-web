@@ -14,13 +14,16 @@ import {
   Download,
   RefreshCw,
 } from 'lucide-react';
+import { saveAttachmentBlob } from '../utils/persistence';
 
 export interface MediaAsset {
   __media__: true;
   kind: 'file' | 'camera' | 'audio' | 'video';
+  id?: string;
   name: string;
   mime: string;
   size: number;
+  blob?: Blob | File;
   dataUrl?: string;
   truncated?: boolean;
 }
@@ -195,7 +198,6 @@ export function FilePickerField({
     const file = e.target.files?.[0];
     if (!file) return;
     const mime = inferMimeFromName(file.name, file.type);
-    // Keep dataUrl for safe media, PDFs, text/CSV/JSON/MD, and Office docs (never inline SVG/HTML).
     const safeForInline =
       SAFE_IMAGE_MIMES.has(mime) ||
       SAFE_AUDIO_MIMES.has(mime) ||
@@ -212,12 +214,20 @@ export function FilePickerField({
     } else if (safeForInline && file.size > MAX_INLINE_DATA_URL_BYTES) {
       truncated = true;
     }
+    const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await saveAttachmentBlob(id, file);
+    } catch {
+      // ignore
+    }
     onChange({
       __media__: true,
       kind: 'file',
+      id,
       name: file.name,
       mime,
       size: file.size,
+      blob: file,
       dataUrl,
       truncated,
     });
