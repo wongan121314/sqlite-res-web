@@ -356,6 +356,7 @@ function CompactCell({
   onJumpToRecord,
   onPreviewAttachment,
   onPreviewMarkdown,
+  onUpdateRecordField,
   isTitle,
 }: {
   field: FieldDef;
@@ -365,11 +366,59 @@ function CompactCell({
   onJumpToRecord?: (libraryId: string, recordId: string) => void;
   onPreviewAttachment?: (asset: MediaAsset, label: string) => void;
   onPreviewMarkdown?: (title: string, content: string, row: RecordRow) => void;
+  onUpdateRecordField?: (rowId: string, fieldKey: string, value: CellValue) => void;
   isTitle?: boolean;
 }) {
   const raw = row[field.key];
   const display = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
   const customStyle = parseSafeInlineCss(field.options?.customCss);
+
+  if (field.type === 'checkbox' && field.options?.directEdit && onUpdateRecordField) {
+    const checked = Number(raw) === 1 || raw === '1' || raw === 'true';
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onUpdateRecordField(row.__id, field.key, checked ? 0 : 1);
+        }}
+        className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[var(--accent-soft)] text-[12.5px] font-medium transition-colors"
+        title="Click to toggle directly"
+      >
+        {checked ? (
+          <span className="inline-flex items-center gap-1 text-[var(--success)]">
+            <Check className="w-3.5 h-3.5" /> Yes
+          </span>
+        ) : (
+          <span className="text-[var(--text-muted)]">No</span>
+        )}
+      </button>
+    );
+  }
+
+  if ((field.type === 'select' || field.type === 'radio') && field.options?.directEdit && onUpdateRecordField && raw !== null && raw !== undefined && raw !== '') {
+    const choices = getChoicesForField(field);
+    const text = String(raw);
+    const dot = getChoiceDotColor(field, text);
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (choices.length === 0) return;
+          const idx = choices.indexOf(text);
+          const next = choices[(idx + 1) % choices.length];
+          onUpdateRecordField(row.__id, field.key, next);
+        }}
+        style={customStyle}
+        className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--accent-soft)] px-2 py-1 rounded transition-colors whitespace-nowrap"
+        title="Click to cycle choice directly"
+      >
+        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dot }} />
+        <span className="truncate">{applyPrefixSuffix(text, field.options)}</span>
+      </button>
+    );
+  }
 
   if (field.type === 'password') {
     if (!raw) return <span className="text-[var(--text-faint)]">—</span>;

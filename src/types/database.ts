@@ -84,6 +84,8 @@ export interface FieldOptions {
   choices?: string[];
   displayMode?: 'dropdown' | 'radio';
   choiceColors?: Record<string, string>;
+  choiceStyles?: Record<string, string>; // e.g. background/color CSS per choice
+  directEdit?: boolean; // allow inline editing directly in table/card/list views
 
   // Number formatting
   displayFormat?: 'plain' | 'currency' | 'percent';

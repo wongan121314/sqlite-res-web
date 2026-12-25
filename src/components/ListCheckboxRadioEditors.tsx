@@ -6,16 +6,19 @@
 import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
 import { parseMultiValues } from '../types/database';
+import { parseSafeInlineCss } from '../utils/security';
 
 export function RadioGroupField({
   value,
   choices,
+  field,
   required,
   disabled,
   onChange,
 }: {
   value: string;
   choices: string[];
+  field?: { options?: { choiceColors?: Record<string, string>; choiceStyles?: Record<string, string> } };
   required?: boolean;
   disabled?: boolean;
   onChange: (next: string) => void;
@@ -31,9 +34,14 @@ export function RadioGroupField({
     <div className="space-y-1.5" role="radiogroup">
       {choices.map((opt) => {
         const active = value === opt;
+        const optColor = field?.options?.choiceColors?.[opt];
+        const optStyle = field?.options?.choiceStyles?.[opt]
+          ? parseSafeInlineCss(field.options.choiceStyles[opt])
+          : undefined;
         return (
           <label
             key={opt}
+            style={optStyle}
             className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-[13px] cursor-pointer transition-colors ${
               active
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium'
@@ -50,6 +58,9 @@ export function RadioGroupField({
               }}
               className="accent-[var(--accent)] w-4 h-4 shrink-0"
             />
+            {optColor && (
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+            )}
             <span className="min-w-0 break-words">{opt}</span>
           </label>
         );
@@ -70,11 +81,13 @@ export function RadioGroupField({
 export function CheckboxGroupField({
   value,
   choices,
+  field,
   disabled,
   onChange,
 }: {
   value: string;
   choices: string[];
+  field?: { options?: { choiceColors?: Record<string, string>; choiceStyles?: Record<string, string> } };
   disabled?: boolean;
   onChange: (next: string) => void;
 }) {
@@ -100,9 +113,14 @@ export function CheckboxGroupField({
     <div className="space-y-1.5" role="group">
       {choices.map((opt) => {
         const checked = selected.has(opt);
+        const optColor = field?.options?.choiceColors?.[opt];
+        const optStyle = field?.options?.choiceStyles?.[opt]
+          ? parseSafeInlineCss(field.options.choiceStyles[opt])
+          : undefined;
         return (
           <label
             key={opt}
+            style={optStyle}
             className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-[13px] cursor-pointer transition-colors ${
               checked
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium'
@@ -116,6 +134,9 @@ export function CheckboxGroupField({
               onChange={() => toggle(opt)}
               className="accent-[var(--accent)] w-4 h-4 rounded shrink-0"
             />
+            {optColor && (
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+            )}
             <span className="min-w-0 break-words">{opt}</span>
           </label>
         );

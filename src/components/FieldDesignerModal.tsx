@@ -602,6 +602,17 @@ export function FieldDesignerModal({
                         />
                         Show in Card
                       </label>
+                      <label className="flex items-center gap-2 cursor-pointer col-span-2 pt-1 border-t border-[var(--border-subtle)]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedField.options?.directEdit)}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, { directEdit: e.target.checked })
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>Direct edit in table &amp; card views (click to edit inline)</span>
+                      </label>
                     </div>
                   </div>
 
