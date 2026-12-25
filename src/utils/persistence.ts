@@ -29,6 +29,7 @@ export const STORAGE_KEYS = {
   driveLastSynced: 'fb_v2_drive_last_sync',
   driveFileId: 'fb_v2_drive_file_id',
   driveUserEmail: 'fb_v2_drive_user_email',
+  driveTombstones: 'fb_v2_drive_tombstones',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';

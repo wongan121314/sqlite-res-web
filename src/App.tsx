@@ -73,6 +73,13 @@ import {
   saveLocalJson,
   saveSnapshotToIdb,
 } from './utils/persistence';
+import {
+  EMPTY_TOMBSTONES,
+  SyncTombstones,
+  makeRecordTombstoneKey,
+  mergeWorkspaces,
+  normalizeTombstones,
+} from './utils/syncMerge';
 
 function getInitialPageFromUrl(): WorkspacePage {
   try {
@@ -189,8 +196,16 @@ export default function App() {
     }
   });
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveTombstones, setDriveTombstones] = useState<SyncTombstones>(() =>
+    normalizeTombstones(loadLocalJson<SyncTombstones>(STORAGE_KEYS.driveTombstones, EMPTY_TOMBSTONES))
+  );
 
   const idbHydratedRef = useRef(false);
+
+  const persistTombstones = useCallback((next: SyncTombstones) => {
+    setDriveTombstones(next);
+    saveLocalJson(STORAGE_KEYS.driveTombstones, next);
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -377,20 +392,104 @@ export default function App() {
     setDriveSyncStatus('syncing');
     setDriveError(null);
     try {
+      // 1. Check what is currently in Drive first (true two-way sync: pull -> merge -> push)
+      const remote = await pullFromGoogleDrive(token, driveFileId);
+      let nextLibs = libraries;
+      let nextRecs = recordsByLibrary;
+      let nextCharts = savedCharts;
+      let nextTombstones = driveTombstones;
+      let summaryMsg = 'Synced to your Google Drive';
+
+      if (
+        remote &&
+        remote.envelope &&
+        Array.isArray(remote.envelope.libraries) &&
+        remote.envelope.recordsByLibrary
+      ) {
+        const merged = mergeWorkspaces(
+          {
+            libraries,
+            recordsByLibrary,
+            savedCharts,
+            tombstones: driveTombstones,
+          },
+          {
+            libraries: remote.envelope.libraries as LibraryDef[],
+            recordsByLibrary: remote.envelope.recordsByLibrary as Record<string, RecordRow[]>,
+            savedCharts: (remote.envelope.savedCharts as SavedChartDef[]) || [],
+            tombstones: remote.envelope.tombstones,
+          }
+        );
+
+        nextLibs = merged.libraries;
+        nextRecs = merged.recordsByLibrary;
+        nextCharts = merged.savedCharts;
+        nextTombstones = merged.tombstones;
+
+        if (merged.stats.localChanged) {
+          // Save a local safety snapshot before applying remote changes
+          const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
+          const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
+          const safety: WorkspaceBackup = {
+            id: uid('bkp'),
+            label: 'Pre-sync merge safety backup',
+            createdAt: new Date().toISOString(),
+            checksum: computeChecksum(payload),
+            libraryCount: libraries.length,
+            recordCount: totalRecs,
+            payload,
+          };
+          setBackups((prev) => [safety, ...prev].slice(0, 15));
+
+          setLibraries(nextLibs);
+          setRecordsByLibrary(nextRecs);
+          setSavedCharts(nextCharts);
+          if (activeLibraryId && !nextLibs.some((l) => l.id === activeLibraryId)) {
+            setActiveLibraryId(null);
+            setActivePage('home');
+          }
+        }
+        persistTombstones(nextTombstones);
+
+        const parts: string[] = [];
+        const pulledTotal = merged.stats.pulledLibraries + merged.stats.pulledRecords + merged.stats.updatedRecords;
+        if (pulledTotal > 0) parts.push(`+${pulledTotal} from Drive`);
+        if (merged.stats.deletedRecords > 0) parts.push(`${merged.stats.deletedRecords} deleted`);
+        if (merged.stats.remoteChanged) parts.push('local changes uploaded');
+        summaryMsg =
+          parts.length > 0
+            ? `Synced (${parts.join(', ')})`
+            : 'Synced — already up to date with Drive';
+
+        // If remote already matches merged state byte-for-byte, skip unnecessary overwrite
+        if (!merged.stats.remoteChanged && remote.fileId) {
+          const stamp = remote.modifiedTime || remote.envelope.updatedAt || new Date().toISOString();
+          setDriveFileId(remote.fileId);
+          setDriveLastSynced(stamp);
+          setDriveSyncStatus('synced');
+          persistDriveMeta(remote.fileId, stamp);
+          showToast(summaryMsg);
+          logActivity('backup', summaryMsg);
+          return;
+        }
+      }
+
+      // 2. Push the merged workspace back to the same Drive file
       const envelope: SyncEnvelope = {
         version: 2,
         updatedAt: new Date().toISOString(),
-        libraries,
-        recordsByLibrary,
-        savedCharts,
+        libraries: nextLibs,
+        recordsByLibrary: nextRecs,
+        savedCharts: nextCharts,
+        tombstones: nextTombstones,
       };
-      const res = await pushToGoogleDrive(token, envelope, driveFileId);
+      const res = await pushToGoogleDrive(token, envelope, remote?.fileId || driveFileId);
       setDriveFileId(res.fileId);
       setDriveLastSynced(res.modifiedTime);
       setDriveSyncStatus('synced');
       persistDriveMeta(res.fileId, res.modifiedTime);
-      showToast('Synced to your Google Drive');
-      logActivity('backup', `Synced ${SYNC_FILE_NAME} to Google Drive`);
+      showToast(summaryMsg);
+      logActivity('backup', `${summaryMsg} (${SYNC_FILE_NAME})`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync failed.';
       if (msg === 'AUTH_EXPIRED') {
@@ -406,7 +505,18 @@ export default function App() {
     } finally {
       setDriveSyncing(false);
     }
-  }, [isOnline, libraries, recordsByLibrary, savedCharts, driveFileId, logActivity, showToast]);
+  }, [
+    isOnline,
+    libraries,
+    recordsByLibrary,
+    savedCharts,
+    driveTombstones,
+    driveFileId,
+    activeLibraryId,
+    persistTombstones,
+    logActivity,
+    showToast,
+  ]);
 
   const handlePullDrive = useCallback(async () => {
     const token = getCachedDriveToken();
@@ -658,6 +768,11 @@ export default function App() {
   };
 
   const handleDeleteRecord = (libraryId: string, recordId: string) => {
+    const now = new Date().toISOString();
+    const nextRecTombstones = {
+      ...driveTombstones.records,
+      [makeRecordTombstoneKey(libraryId, recordId)]: now,
+    };
     setRecordsByLibrary((prev) => {
       const next: Record<string, RecordRow[]> = {
         ...prev,
@@ -669,10 +784,15 @@ export default function App() {
           if (f.type === 'relation' && f.options?.targetLibraryId === libraryId) {
             const rows = next[otherLib.id] || [];
             if (f.options.onDelete === 'CASCADE') {
+              rows.forEach((r) => {
+                if (String(r[f.key] ?? '') === recordId) {
+                  nextRecTombstones[makeRecordTombstoneKey(otherLib.id, r.__id)] = now;
+                }
+              });
               next[otherLib.id] = rows.filter((r) => String(r[f.key] ?? '') !== recordId);
             } else if (f.options.onDelete === 'SET NULL' || !f.options.onDelete) {
               next[otherLib.id] = rows.map((r) =>
-                String(r[f.key] ?? '') === recordId ? { ...r, [f.key]: '' } : r
+                String(r[f.key] ?? '') === recordId ? { ...r, [f.key]: '', __updatedAt: now } : r
               );
             }
           }
@@ -680,13 +800,19 @@ export default function App() {
       });
       return next;
     });
+    persistTombstones({ ...driveTombstones, records: nextRecTombstones });
     setDrawerState(null);
     showToast('Record deleted');
   };
 
   const handleBulkDelete = (libraryId: string, recordIds: string[]) => {
     if (recordIds.length === 0) return;
+    const now = new Date().toISOString();
     const idSet = new Set(recordIds);
+    const nextRecTombstones = { ...driveTombstones.records };
+    recordIds.forEach((rid) => {
+      nextRecTombstones[makeRecordTombstoneKey(libraryId, rid)] = now;
+    });
     setRecordsByLibrary((prev) => {
       const next: Record<string, RecordRow[]> = {
         ...prev,
@@ -697,10 +823,15 @@ export default function App() {
           if (f.type === 'relation' && f.options?.targetLibraryId === libraryId) {
             const rows = next[otherLib.id] || [];
             if (f.options.onDelete === 'CASCADE') {
+              rows.forEach((r) => {
+                if (idSet.has(String(r[f.key] ?? ''))) {
+                  nextRecTombstones[makeRecordTombstoneKey(otherLib.id, r.__id)] = now;
+                }
+              });
               next[otherLib.id] = rows.filter((r) => !idSet.has(String(r[f.key] ?? '')));
             } else if (f.options.onDelete === 'SET NULL' || !f.options.onDelete) {
               next[otherLib.id] = rows.map((r) =>
-                idSet.has(String(r[f.key] ?? '')) ? { ...r, [f.key]: '' } : r
+                idSet.has(String(r[f.key] ?? '')) ? { ...r, [f.key]: '', __updatedAt: now } : r
               );
             }
           }
@@ -708,6 +839,7 @@ export default function App() {
       });
       return next;
     });
+    persistTombstones({ ...driveTombstones, records: nextRecTombstones });
     if (drawerState && drawerState.libraryId === libraryId && drawerState.recordId && idSet.has(drawerState.recordId)) {
       setDrawerState(null);
     }
@@ -788,19 +920,31 @@ export default function App() {
   };
 
   const handleSaveLibraryDesign = (updated: LibraryDef) => {
-    setLibraries((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
-    logActivity('library', `Updated design of "${updated.name}"`);
+    const stamped = { ...updated, updatedAt: new Date().toISOString() };
+    setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
+    logActivity('library', `Updated design of "${stamped.name}"`);
   };
 
   const handleToggleLockLibrary = (libraryId: string) => {
+    const now = new Date().toISOString();
     setLibraries((prev) =>
-      prev.map((l) => (l.id === libraryId ? { ...l, locked: !l.locked } : l))
+      prev.map((l) => (l.id === libraryId ? { ...l, locked: !l.locked, updatedAt: now } : l))
     );
   };
 
   const handleDeleteLibrary = (libraryId: string) => {
     const lib = libraries.find((l) => l.id === libraryId);
     if (!lib || lib.locked) return;
+    const now = new Date().toISOString();
+    const nextChartTombstones = { ...driveTombstones.charts };
+    savedCharts.forEach((c) => {
+      if (c.libraryId === libraryId) nextChartTombstones[c.id] = now;
+    });
+    persistTombstones({
+      ...driveTombstones,
+      libraries: { ...driveTombstones.libraries, [libraryId]: now },
+      charts: nextChartTombstones,
+    });
     setLibraries((prev) => prev.filter((l) => l.id !== libraryId));
     setRecordsByLibrary((prev) => {
       const next = { ...prev };
@@ -877,7 +1021,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-[100dvh] w-full max-w-[100vw] overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="fixed inset-0 h-full w-full overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {/* Persistent left library rail */}
       <WorkspaceSidebar
         libraries={libraries}
@@ -1217,7 +1361,13 @@ export default function App() {
                     allRecords={recordsByLibrary}
                     savedCharts={savedCharts}
                     onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
-                    onDeleteChart={(id) => setSavedCharts((prev) => prev.filter((x) => x.id !== id))}
+                    onDeleteChart={(id) => {
+                      persistTombstones({
+                        ...driveTombstones,
+                        charts: { ...driveTombstones.charts, [id]: new Date().toISOString() },
+                      });
+                      setSavedCharts((prev) => prev.filter((x) => x.id !== id));
+                    }}
                   />
                 )}
               </div>
@@ -1243,7 +1393,13 @@ export default function App() {
             allRecords={recordsByLibrary}
             savedCharts={savedCharts}
             onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
-            onDeleteChart={(id) => setSavedCharts((prev) => prev.filter((x) => x.id !== id))}
+            onDeleteChart={(id) => {
+              persistTombstones({
+                ...driveTombstones,
+                charts: { ...driveTombstones.charts, [id]: new Date().toISOString() },
+              });
+              setSavedCharts((prev) => prev.filter((x) => x.id !== id));
+            }}
           />
         )}
 

@@ -89,8 +89,8 @@ export function AboutPage() {
   };
 
   return (
-    <main className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] min-h-0">
-      <article className="max-w-4xl mx-auto px-4 sm:px-8 py-8 space-y-8">
+    <main className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
+      <article className="max-w-4xl mx-auto px-4 sm:px-8 py-6 pb-24 space-y-8">
         {/* Hero */}
         <header className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center gap-5">
           <div className="w-14 h-14 rounded-2xl bg-[var(--accent)] text-white flex items-center justify-center shrink-0">

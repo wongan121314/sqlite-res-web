@@ -21,7 +21,8 @@ export default defineConfig(() => {
           theme_color: '#1d5ce0',
           background_color: '#f7f8fa',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
+          prefer_related_applications: false,
           start_url: '/',
           scope: '/',
           categories: ['productivity', 'utilities', 'business'],
@@ -53,9 +54,9 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           ignoreURLParametersMatching: [/^source$/, /^utm_/, /^page$/],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**', '**/node_modules/**'],
+          globIgnores: ['**/assets/aistudio/**', '**/node_modules/**', '**/*.map'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -101,6 +102,25 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: 'es2019',
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
+              return 'charts-vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'icons-vendor';
+            }
+            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+              return 'react-vendor';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },

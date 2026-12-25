@@ -157,20 +157,339 @@ export function getRangeForPreset(
   }
 }
 
+export type RepeatFrequency = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+export interface DateRepeatRule {
+  freq: RepeatFrequency;
+  interval: number;
+  daysOfWeek?: number[]; // 0=Sun .. 6=Sat (for weekly repeats, Google Tasks style)
+  endType?: 'never' | 'on' | 'after';
+  endDate?: string; // YYYY-MM-DD when endType === 'on'
+  count?: number; // max occurrences when endType === 'after'
+}
+
+export interface DateScheduleValue {
+  __schedule__: 1;
+  date: string; // primary YYYY-MM-DD
+  time?: string; // optional HH:mm or HH:mm:ss
+  extraDates?: string[]; // additional specific YYYY-MM-DD dates
+  repeat?: DateRepeatRule;
+}
+
+export const DAY_LABELS_SINGLE = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+export const DAY_LABELS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function toLocalDateKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function isDateScheduleString(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.trimStart().startsWith('{"__schedule__":1');
+}
+
+export function parseDateSchedule(raw: unknown): DateScheduleValue | null {
+  if (!isDateScheduleString(raw)) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<DateScheduleValue>;
+    if (parsed && parsed.__schedule__ === 1) {
+      const cleanDate = typeof parsed.date === 'string' ? parsed.date.slice(0, 10) : '';
+      const cleanTime = typeof parsed.time === 'string' && parsed.time.trim() ? parsed.time.trim() : undefined;
+      const extraDates = Array.isArray(parsed.extraDates)
+        ? Array.from(
+            new Set(
+              parsed.extraDates
+                .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.slice(0, 10)))
+                .map((d) => d.slice(0, 10))
+            )
+          ).sort()
+        : [];
+      let repeat: DateRepeatRule | undefined;
+      if (parsed.repeat && typeof parsed.repeat === 'object') {
+        const freq = parsed.repeat.freq;
+        if (freq === 'none' || freq === 'daily' || freq === 'weekly' || freq === 'monthly' || freq === 'yearly') {
+          const interval = Math.max(1, Math.min(365, Math.floor(Number(parsed.repeat.interval) || 1)));
+          const daysOfWeek = Array.isArray(parsed.repeat.daysOfWeek)
+            ? Array.from(
+                new Set(
+                  parsed.repeat.daysOfWeek
+                    .map((n) => Number(n))
+                    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+                )
+              ).sort((a, b) => a - b)
+            : undefined;
+          const endType =
+            parsed.repeat.endType === 'on' || parsed.repeat.endType === 'after'
+              ? parsed.repeat.endType
+              : 'never';
+          repeat = {
+            freq,
+            interval,
+            ...(daysOfWeek && daysOfWeek.length > 0 ? { daysOfWeek } : {}),
+            endType,
+            ...(endType === 'on' && typeof parsed.repeat.endDate === 'string' && parsed.repeat.endDate
+              ? { endDate: parsed.repeat.endDate.slice(0, 10) }
+              : {}),
+            ...(endType === 'after' && Number(parsed.repeat.count) > 0
+              ? { count: Math.max(1, Math.min(999, Math.floor(Number(parsed.repeat.count)))) }
+              : {}),
+          };
+        }
+      }
+      return {
+        __schedule__: 1,
+        date: cleanDate,
+        ...(cleanTime ? { time: cleanTime } : {}),
+        ...(extraDates.length > 0 ? { extraDates } : {}),
+        ...(repeat && repeat.freq !== 'none' ? { repeat } : {}),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function serializeDateSchedule(sched: DateScheduleValue): string {
+  const cleanExtra = Array.from(
+    new Set((sched.extraDates || []).map((d) => d.slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== sched.date))
+  ).sort();
+  const hasRepeat = Boolean(sched.repeat && sched.repeat.freq !== 'none');
+  const payload: DateScheduleValue = {
+    __schedule__: 1,
+    date: sched.date ? sched.date.slice(0, 10) : '',
+    ...(sched.time ? { time: sched.time.trim() } : {}),
+    ...(cleanExtra.length > 0 ? { extraDates: cleanExtra } : {}),
+    ...(hasRepeat && sched.repeat ? { repeat: sched.repeat } : {}),
+  };
+  return JSON.stringify(payload);
+}
+
+/**
+ * Returns the earliest relevant YYYY-MM-DD date (used for sorting).
+ */
+export function getSchedulePrimaryDate(raw: unknown): string {
+  const sched = parseDateSchedule(raw);
+  if (sched) {
+    if (sched.date) return `${sched.date}${sched.time ? `T${sched.time}` : ''}`;
+    if (sched.extraDates && sched.extraDates.length > 0) {
+      return `${sched.extraDates[0]}${sched.time ? `T${sched.time}` : ''}`;
+    }
+    return '';
+  }
+  return raw === null || raw === undefined ? '' : String(raw);
+}
+
+function addDaysLocal(d: Date, n: number): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+
+function daysBetweenLocal(a: Date, b: Date): number {
+  const ua = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const ub = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((ub - ua) / 86400000);
+}
+
+/**
+ * Expands a DateScheduleValue into sorted unique YYYY-MM-DD keys falling in [rangeStart, rangeEnd).
+ */
+export function getScheduleOccurrencesInRange(
+  sched: DateScheduleValue,
+  rangeStart: Date,
+  rangeEnd: Date
+): string[] {
+  const startMs = startOfDay(rangeStart).getTime();
+  const endMs = startOfDay(rangeEnd).getTime();
+  const results = new Set<string>();
+
+  const pushIfInRange = (d: Date) => {
+    const t = startOfDay(d).getTime();
+    if (t >= startMs && t < endMs) results.add(toLocalDateKey(d));
+  };
+
+  // Extra specific dates always included
+  if (sched.extraDates) {
+    sched.extraDates.forEach((ds) => {
+      const dt = parseFlexibleDate(ds);
+      if (dt) pushIfInRange(dt);
+    });
+  }
+
+  const base = sched.date ? parseFlexibleDate(sched.date) : null;
+  if (!base) {
+    return Array.from(results).sort();
+  }
+  const baseDay = startOfDay(base);
+
+  if (!sched.repeat || sched.repeat.freq === 'none') {
+    pushIfInRange(baseDay);
+    return Array.from(results).sort();
+  }
+
+  const { freq, interval, daysOfWeek, endType, endDate, count } = sched.repeat;
+  const step = Math.max(1, Math.floor(interval || 1));
+  const hardEnd =
+    endType === 'on' && endDate
+      ? (() => {
+          const parsedEnd = parseFlexibleDate(endDate);
+          return parsedEnd ? addDaysLocal(startOfDay(parsedEnd), 1).getTime() : endMs;
+        })()
+      : endMs;
+  const effectiveEndMs = Math.min(endMs, hardEnd);
+  const maxCount = endType === 'after' && count && count > 0 ? Math.floor(count) : Infinity;
+
+  if (freq === 'daily') {
+    let emitted = 0;
+    let cur = baseDay;
+    // Fast-forward close to rangeStart when unbounded by count
+    if (maxCount === Infinity && cur.getTime() < startMs) {
+      const diff = daysBetweenLocal(cur, startOfDay(rangeStart));
+      const jumps = Math.floor(diff / step);
+      if (jumps > 0) cur = addDaysLocal(cur, jumps * step);
+    }
+    let guard = 0;
+    while (cur.getTime() < effectiveEndMs && emitted < maxCount && guard < 2000) {
+      guard += 1;
+      emitted += 1;
+      pushIfInRange(cur);
+      cur = addDaysLocal(cur, step);
+    }
+  } else if (freq === 'weekly') {
+    const selectedDays =
+      daysOfWeek && daysOfWeek.length > 0 ? [...daysOfWeek].sort((a, b) => a - b) : [baseDay.getDay()];
+    const baseSunday = addDaysLocal(baseDay, -baseDay.getDay());
+    let weekOffset = 0;
+    if (maxCount === Infinity && baseDay.getTime() < startMs) {
+      const weeksDiff = Math.floor(daysBetweenLocal(baseSunday, startOfDay(rangeStart)) / 7);
+      if (weeksDiff > 0) weekOffset = Math.max(0, Math.floor(weeksDiff / step) * step - step);
+    }
+    let emitted = 0;
+    let guard = 0;
+    while (guard < 600 && emitted < maxCount) {
+      guard += 1;
+      const weekStart = addDaysLocal(baseSunday, weekOffset * 7);
+      if (weekStart.getTime() >= effectiveEndMs) break;
+      for (const dow of selectedDays) {
+        const occ = addDaysLocal(weekStart, dow);
+        if (occ.getTime() < baseDay.getTime()) continue;
+        if (occ.getTime() >= effectiveEndMs) {
+          return Array.from(results).sort();
+        }
+        emitted += 1;
+        pushIfInRange(occ);
+        if (emitted >= maxCount) return Array.from(results).sort();
+      }
+      weekOffset += step;
+    }
+  } else if (freq === 'monthly') {
+    const targetDayOfMonth = baseDay.getDate();
+    let idx = 0;
+    let emitted = 0;
+    let guard = 0;
+    while (guard < 600 && emitted < maxCount) {
+      guard += 1;
+      const monthsAdd = idx * step;
+      const y = baseDay.getFullYear() + Math.floor((baseDay.getMonth() + monthsAdd) / 12);
+      const m = (baseDay.getMonth() + monthsAdd) % 12;
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      const occ = new Date(y, m, Math.min(targetDayOfMonth, lastDay));
+      if (occ.getTime() >= effectiveEndMs) break;
+      emitted += 1;
+      pushIfInRange(occ);
+      idx += 1;
+    }
+  } else if (freq === 'yearly') {
+    let idx = 0;
+    let emitted = 0;
+    let guard = 0;
+    while (guard < 200 && emitted < maxCount) {
+      guard += 1;
+      const y = baseDay.getFullYear() + idx * step;
+      const m = baseDay.getMonth();
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      const occ = new Date(y, m, Math.min(baseDay.getDate(), lastDay));
+      if (occ.getTime() >= effectiveEndMs) break;
+      emitted += 1;
+      pushIfInRange(occ);
+      idx += 1;
+    }
+  }
+
+  return Array.from(results).sort();
+}
+
+export function formatRepeatBadge(repeat?: DateRepeatRule): string {
+  if (!repeat || repeat.freq === 'none') return '';
+  const n = Math.max(1, repeat.interval || 1);
+  if (repeat.freq === 'daily') return n === 1 ? 'Daily' : `Every ${n}d`;
+  if (repeat.freq === 'weekly') {
+    const days = repeat.daysOfWeek && repeat.daysOfWeek.length > 0
+      ? repeat.daysOfWeek.map((d) => DAY_LABELS_SHORT[d]).join(', ')
+      : '';
+    if (n === 1) return days ? `Weekly (${days})` : 'Weekly';
+    return days ? `Every ${n}w (${days})` : `Every ${n}w`;
+  }
+  if (repeat.freq === 'monthly') return n === 1 ? 'Monthly' : `Every ${n}mo`;
+  return n === 1 ? 'Yearly' : `Every ${n}y`;
+}
+
+export function formatDateScheduleSummary(sched: DateScheduleValue, field?: FieldDef): string {
+  const parts: string[] = [];
+  if (sched.date) {
+    const dt = parseFlexibleDate(sched.time ? `${sched.date}T${sched.time}` : sched.date);
+    if (dt) {
+      if (field) {
+        parts.push(formatDateTimeDisplay(sched.time ? `${sched.date}T${sched.time}` : sched.date, field));
+      } else {
+        const base = dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        parts.push(sched.time ? `${base} ${sched.time.slice(0, 5)}` : base);
+      }
+    } else {
+      parts.push(sched.date);
+    }
+  } else if (sched.time) {
+    parts.push(sched.time.slice(0, 5));
+  }
+  const rep = formatRepeatBadge(sched.repeat);
+  if (rep) parts.push(rep);
+  const extraCount = sched.extraDates?.filter((d) => d !== sched.date).length || 0;
+  if (extraCount > 0) {
+    parts.push(`+${extraCount} date${extraCount > 1 ? 's' : ''}`);
+  }
+  if (sched.repeat?.endType === 'on' && sched.repeat.endDate) {
+    parts.push(`until ${sched.repeat.endDate}`);
+  } else if (sched.repeat?.endType === 'after' && sched.repeat.count) {
+    parts.push(`(${sched.repeat.count}×)`);
+  }
+  return parts.join(' · ') || 'Custom schedule';
+}
+
 export function matchesDateFilter(rawValue: unknown, op: FilterCondition['op'], filterValue: string): boolean {
-  const dt = parseFlexibleDate(rawValue);
-  if (!dt) return false;
-  const day = startOfDay(dt).getTime();
+  const sched = parseDateSchedule(rawValue);
 
   if (op === 'on_or_after') {
     const target = parseFlexibleDate(filterValue);
     if (!target) return true;
-    return day >= startOfDay(target).getTime();
+    const tStart = startOfDay(target);
+    if (sched) {
+      const horizon = new Date(Math.max(tStart.getFullYear(), new Date().getFullYear()) + 5, 11, 31);
+      return getScheduleOccurrencesInRange(sched, tStart, horizon).length > 0;
+    }
+    const dt = parseFlexibleDate(rawValue);
+    if (!dt) return false;
+    return startOfDay(dt).getTime() >= tStart.getTime();
   }
   if (op === 'on_or_before') {
     const target = parseFlexibleDate(filterValue);
     if (!target) return true;
-    return day <= startOfDay(target).getTime();
+    const tEnd = addDaysLocal(startOfDay(target), 1);
+    if (sched) {
+      const earliest = sched.date ? parseFlexibleDate(sched.date) : null;
+      const start = earliest && earliest.getTime() < tEnd.getTime() ? startOfDay(earliest) : new Date(1970, 0, 1);
+      return getScheduleOccurrencesInRange(sched, start, tEnd).length > 0;
+    }
+    const dt = parseFlexibleDate(rawValue);
+    if (!dt) return false;
+    return startOfDay(dt).getTime() < tEnd.getTime();
   }
   if (
     op === 'today' ||
@@ -185,9 +504,27 @@ export function matchesDateFilter(rawValue: unknown, op: FilterCondition['op'], 
     op === 'last_30_days'
   ) {
     const { start, end } = getRangeForPreset(op);
+    if (sched) {
+      return getScheduleOccurrencesInRange(sched, start, end).length > 0;
+    }
+    const dt = parseFlexibleDate(rawValue);
+    if (!dt) return false;
+    const day = startOfDay(dt).getTime();
     return day >= start.getTime() && day < end.getTime();
   }
   return true;
+}
+
+export function matchesScheduleExactDate(rawValue: unknown, targetDate: Date): boolean {
+  const start = startOfDay(targetDate);
+  const end = addDaysLocal(start, 1);
+  const sched = parseDateSchedule(rawValue);
+  if (sched) {
+    return getScheduleOccurrencesInRange(sched, start, end).length > 0;
+  }
+  const dt = parseFlexibleDate(rawValue);
+  if (!dt) return false;
+  return startOfDay(dt).getTime() === start.getTime();
 }
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -221,6 +558,10 @@ function applyCustomPattern(pattern: string, dt: Date): string {
 
 export function formatDateTimeDisplay(raw: string, field: FieldDef): string {
   if (!raw) return '';
+  const sched = parseDateSchedule(raw);
+  if (sched) {
+    return formatDateScheduleSummary(sched, field);
+  }
   const opts = field.options;
 
   if (field.type === 'time') {

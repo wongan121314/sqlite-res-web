@@ -26,6 +26,7 @@ import {
   Phone,
   Plus,
   RefreshCw,
+  Repeat,
   Search,
   Share2,
   SlidersHorizontal,
@@ -59,12 +60,16 @@ import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
 import {
   DATE_FILTER_PRESETS,
   NO_VALUE_OPS,
+  formatDateScheduleSummary,
   formatDateTimeDisplay,
   getRangeForPreset,
+  getScheduleOccurrencesInRange,
+  getSchedulePrimaryDate,
   isDateLikeField,
   matchesDateFilter,
+  matchesScheduleExactDate,
+  parseDateSchedule,
   parseFlexibleDate,
-  startOfDay,
 } from '../utils/dateUtils';
 import { parseSafeInlineCss } from '../utils/security';
 import { LibraryIcon } from './LibraryIcon';
@@ -147,6 +152,10 @@ function getStringForSearch(
   const val = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
   if (val === null || val === undefined) return '';
   if (isMediaAsset(val)) return val.name || '';
+  if (typeof val === 'string' && (field.type === 'date' || field.type === 'datetime')) {
+    const sched = parseDateSchedule(val);
+    if (sched) return formatDateScheduleSummary(sched, field);
+  }
   if (typeof val === 'object') return JSON.stringify(val);
   return String(val);
 }
@@ -206,10 +215,9 @@ function applyFiltersAndSort(
         if (!textVal.toLowerCase().includes(needle)) return false;
       } else if (flt.op === 'eq') {
         if (isDateLikeField(field)) {
-          const a = parseFlexibleDate(raw);
-          const b = parseFlexibleDate(flt.value);
-          if (a && b) {
-            if (startOfDay(a).getTime() !== startOfDay(b).getTime()) return false;
+          const target = parseFlexibleDate(flt.value);
+          if (target) {
+            if (!matchesScheduleExactDate(raw, target)) return false;
           } else if (textVal.toLowerCase() !== needle) return false;
         } else if (textVal.toLowerCase() !== needle) return false;
       } else if (flt.op === 'neq') {
@@ -243,7 +251,12 @@ function applyFiltersAndSort(
         if (emptyA) return 1;
         if (emptyB) return -1;
         let cmp = 0;
-        if (
+        if (isDateLikeField(field)) {
+          cmp = getSchedulePrimaryDate(va).localeCompare(getSchedulePrimaryDate(vb), undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          });
+        } else if (
           ['integer', 'real', 'range', 'rating', 'duration', 'checkbox', 'formula', 'rollup'].includes(
             field.type
           ) &&
@@ -629,6 +642,19 @@ function CompactCell({
   }
 
   if (field.type === 'date' || field.type === 'datetime' || field.type === 'time' || field.type === 'month' || field.type === 'week') {
+    const sched = (field.type === 'date' || field.type === 'datetime') ? parseDateSchedule(raw) : null;
+    if (sched) {
+      const summary = formatDateScheduleSummary(sched, field);
+      return (
+        <span
+          title={summary}
+          className="inline-flex items-center gap-1 font-mono text-[12px] tabular-nums text-[var(--accent)] whitespace-nowrap max-w-[260px]"
+        >
+          <Repeat className="w-3 h-3 shrink-0" />
+          <span className="truncate">{summary}</span>
+        </span>
+      );
+    }
     return (
       <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
         {formatDateTimeDisplay(String(raw), field)}
@@ -2028,32 +2054,6 @@ export function CalendarView({
     setCursor(new Date(start.getFullYear(), start.getMonth(), 1));
   };
 
-  const eventsByDate = useMemo(() => {
-    const map: Record<string, Array<{ library: LibraryDef; row: RecordRow; fieldKey: string; label: string }>> = {};
-    const libsToScan = mode === 'library' && library ? [library] : allLibraries;
-
-    libsToScan.forEach((lib) => {
-      const f =
-        mode === 'library' && lib.id === library?.id
-          ? activeDateField
-          : lib.fields.find((x) => x.key === lib.calendarFieldKey) ||
-            lib.fields.find((x) => x.type === 'date' || x.type === 'datetime');
-      if (!f) return;
-      (allRecords[lib.id] || []).forEach((row) => {
-        const val = row[f.key];
-        if (typeof val === 'string' && isIsoDateLike(val)) {
-          if (dateFilter !== 'all' && !matchesDateFilter(val, dateFilter, '')) return;
-          const dk = val.slice(0, 10);
-          if (!map[dk]) map[dk] = [];
-          map[dk].push({ library: lib, row, fieldKey: f.key, label: summarizeRecordTitle(lib, row) });
-        }
-      });
-    });
-
-    return map;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, library, allLibraries, allRecords, activeDateField, dateFilter, refreshTick]);
-
   const year = cursor.getFullYear();
   const month = cursor.getMonth();
   const firstDay = new Date(year, month, 1).getDay();
@@ -2077,6 +2077,97 @@ export function CalendarView({
     }
     return { key: toDateKey(cellDate), day: cellDate.getDate(), outside };
   });
+
+  const gridRangeStart = useMemo(() => new Date(year, month, 1 - firstDay), [year, month, firstDay]);
+  const gridRangeEnd = useMemo(
+    () => new Date(year, month, 1 - firstDay + totalCells),
+    [year, month, firstDay, totalCells]
+  );
+
+  const eventsByDate = useMemo(() => {
+    const map: Record<
+      string,
+      Array<{
+        library: LibraryDef;
+        row: RecordRow;
+        fieldKey: string;
+        label: string;
+        isRecurring?: boolean;
+        timePrefix?: string;
+      }>
+    > = {};
+    const libsToScan = mode === 'library' && library ? [library] : allLibraries;
+
+    let filterStart: Date | null = null;
+    let filterEnd: Date | null = null;
+    if (dateFilter !== 'all') {
+      const r = getRangeForPreset(dateFilter, today);
+      filterStart = r.start;
+      filterEnd = r.end;
+    }
+
+    const pushEvent = (
+      dk: string,
+      ev: {
+        library: LibraryDef;
+        row: RecordRow;
+        fieldKey: string;
+        label: string;
+        isRecurring?: boolean;
+        timePrefix?: string;
+      }
+    ) => {
+      if (filterStart && filterEnd) {
+        const dt = parseFlexibleDate(dk);
+        if (!dt || dt.getTime() < filterStart.getTime() || dt.getTime() >= filterEnd.getTime()) return;
+      }
+      if (!map[dk]) map[dk] = [];
+      map[dk].push(ev);
+    };
+
+    libsToScan.forEach((lib) => {
+      const f =
+        mode === 'library' && lib.id === library?.id
+          ? activeDateField
+          : lib.fields.find((x) => x.key === lib.calendarFieldKey) ||
+            lib.fields.find((x) => x.type === 'date' || x.type === 'datetime');
+      if (!f) return;
+      (allRecords[lib.id] || []).forEach((row) => {
+        const val = row[f.key];
+        if (typeof val !== 'string') return;
+        const sched = parseDateSchedule(val);
+        if (sched) {
+          const isRecurring = Boolean(sched.repeat && sched.repeat.freq !== 'none');
+          const timePrefix = sched.time ? sched.time.slice(0, 5) : undefined;
+          const occs = getScheduleOccurrencesInRange(sched, gridRangeStart, gridRangeEnd);
+          occs.forEach((dk) => {
+            pushEvent(dk, {
+              library: lib,
+              row,
+              fieldKey: f.key,
+              label: summarizeRecordTitle(lib, row),
+              isRecurring,
+              timePrefix,
+            });
+          });
+        } else if (isIsoDateLike(val)) {
+          if (dateFilter !== 'all' && !matchesDateFilter(val, dateFilter, '')) return;
+          const dk = val.slice(0, 10);
+          const timeMatch = f.type === 'datetime' ? val.match(/[T\s](\d{2}:\d{2})/) : null;
+          pushEvent(dk, {
+            library: lib,
+            row,
+            fieldKey: f.key,
+            label: summarizeRecordTitle(lib, row),
+            timePrefix: timeMatch ? timeMatch[1] : undefined,
+          });
+        }
+      });
+    });
+
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, library, allLibraries, allRecords, activeDateField, dateFilter, refreshTick, gridRangeStart, gridRangeEnd]);
 
   if (mode === 'library' && !activeDateField) {
     return (
@@ -2191,8 +2282,8 @@ export function CalendarView({
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto min-h-0 flex flex-col">
-        <div className="min-w-[560px] flex-1 flex flex-col">
+      <div className="flex-1 overflow-auto min-h-0 flex flex-col pb-10">
+        <div className="min-w-[490px] sm:min-w-[560px] flex-1 flex flex-col">
         <div className="grid grid-cols-7 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] shrink-0">
           {WEEKDAYS.map((wd) => (
             <div key={wd} className="px-2 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]">
@@ -2201,7 +2292,7 @@ export function CalendarView({
           ))}
         </div>
 
-        <div className="flex-1 grid grid-cols-7 auto-rows-fr min-h-[460px] bg-[var(--bg-surface)]">
+        <div className="flex-1 grid grid-cols-7 auto-rows-fr min-h-[380px] sm:min-h-[460px] bg-[var(--bg-surface)]">
           {cells.map((cell) => {
             const items = eventsByDate[cell.key] || [];
             const isToday = cell.key === todayKey;
@@ -2234,15 +2325,23 @@ export function CalendarView({
                 <div className="space-y-1 overflow-y-auto flex-1">
                   {items.slice(0, 4).map((ev) => (
                     <button
-                      key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
+                      key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}-${cell.key}`}
                       type="button"
                       onClick={() => onOpenRecord(ev.library.id, ev.row)}
-                      className="w-full text-left px-1.5 py-1 rounded text-[11.5px] leading-tight truncate flex items-center gap-1.5 bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      className="w-full text-left px-1.5 py-1 rounded text-[11.5px] leading-tight truncate flex items-center gap-1 bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                     >
                       {mode === 'global' ? (
                         <LibraryIcon name={ev.library.icon} className="w-3 h-3 shrink-0" style={{ color: ev.library.color }} />
                       ) : (
                         <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: ev.library.color }} />
+                      )}
+                      {ev.isRecurring && (
+                        <Repeat className="w-2.5 h-2.5 shrink-0 text-[var(--accent)]" aria-label="Recurring" />
+                      )}
+                      {ev.timePrefix && (
+                        <span className="font-mono text-[10px] text-[var(--text-muted)] shrink-0">
+                          {ev.timePrefix}
+                        </span>
                       )}
                       <span className="truncate font-medium">{ev.label}</span>
                     </button>

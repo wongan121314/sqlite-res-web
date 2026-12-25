@@ -169,12 +169,12 @@ export function AttachmentPreviewModal({
 
   const containerCls =
     sizeMode === 'fullscreen'
-      ? 'w-screen h-[100dvh] rounded-none max-w-none max-h-none'
-      : 'w-full max-w-2xl max-h-[86dvh] rounded-2xl';
+      ? 'w-full h-full rounded-none max-w-none max-h-none'
+      : 'w-full max-w-2xl max-h-[90%] rounded-2xl';
 
   return (
     <div
-      className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/70 sm:backdrop-blur-[2px] flex items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -237,7 +237,7 @@ export function AttachmentPreviewModal({
               src={blobUrl || dataUrl}
               alt={asset.name}
               className={`rounded-lg border border-[var(--border-subtle)] object-contain ${
-                sizeMode === 'fullscreen' ? 'max-h-[calc(100dvh-100px)] max-w-full' : 'max-h-[60dvh] max-w-full'
+                sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-100px)] max-w-full' : 'max-h-[60vh] max-w-full'
               }`}
             />
           )}
@@ -265,7 +265,7 @@ export function AttachmentPreviewModal({
               preload="metadata"
               src={blobUrl || dataUrl}
               className={`rounded-lg bg-black ${
-                sizeMode === 'fullscreen' ? 'max-h-[calc(100dvh-100px)] w-full' : 'max-h-[60dvh] max-w-full'
+                sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-100px)] w-full' : 'max-h-[60vh] max-w-full'
               }`}
             />
           )}
@@ -276,7 +276,7 @@ export function AttachmentPreviewModal({
                 title={asset.name}
                 src={blobUrl || dataUrl}
                 className={`w-full rounded-lg border border-[var(--border-default)] bg-white ${
-                  sizeMode === 'fullscreen' ? 'h-[calc(100dvh-115px)]' : 'h-[60dvh]'
+                  sizeMode === 'fullscreen' ? 'h-[calc(100vh-115px)]' : 'h-[60vh]'
                 }`}
               />
               <p className="text-[11.5px] text-[var(--text-muted)] text-center">
@@ -286,13 +286,13 @@ export function AttachmentPreviewModal({
           )}
 
           {isMarkdown && decodedText !== null && (
-            <div className="w-full max-w-3xl max-h-[68dvh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 sm:p-5">
+            <div className="w-full max-w-3xl max-h-[68vh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 sm:p-5">
               <MarkdownRenderer content={decodedText} />
             </div>
           )}
 
           {isCsv && csvRows && csvRows.length > 0 && (
-            <div className="w-full max-h-[68dvh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)]">
+            <div className="w-full max-h-[68vh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)]">
               <table className="w-full text-[12px] border-collapse">
                 <thead className="bg-[var(--bg-subtle)] sticky top-0">
                   <tr>
@@ -325,7 +325,7 @@ export function AttachmentPreviewModal({
           )}
 
           {isText && decodedText !== null && (
-            <pre className="w-full max-h-[68dvh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 font-mono text-[12px] text-[var(--text-primary)] whitespace-pre-wrap break-words">
+            <pre className="w-full max-h-[68vh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 font-mono text-[12px] text-[var(--text-primary)] whitespace-pre-wrap break-words">
               {decodedText}
             </pre>
           )}

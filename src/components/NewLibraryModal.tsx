@@ -97,7 +97,7 @@ export function NewLibraryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/45 sm:backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div

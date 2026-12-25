@@ -432,7 +432,7 @@ export function WorkspaceSettings({
   ];
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] min-h-0">
+    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] min-h-0 pb-24">
       <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 space-y-6">
         <div>
           <h1 className="text-[22px] font-bold tracking-tight text-[var(--text-primary)]">
@@ -663,7 +663,7 @@ export function WorkspaceSettings({
                     {confirmPush ? (
                       <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[12.5px]">
                         <span className="text-[var(--text-primary)] font-medium">
-                          Update <code className="font-mono text-[11px]">{driveFileName}</code> with your current local data?
+                          Merge local data with <code className="font-mono text-[11px]">{driveFileName}</code> (pull newer changes &amp; upload merged result)?
                         </span>
                         <button
                           type="button"
@@ -740,7 +740,7 @@ export function WorkspaceSettings({
                   </div>
 
                   <p className="text-[12px] text-[var(--text-faint)]">
-                    Automatic background uploads are disabled — changes are only uploaded when you click <strong>Sync now</strong> here or the <strong>Sync</strong> button in a library. Your access token stays in memory for this session only.
+                    <strong>Sync now</strong> performs a manual two-way merge: it checks Google Drive, pulls newer changes and deletions from other devices, then uploads the merged file back. Automatic background uploads stay disabled.
                   </p>
                 </div>
               )}

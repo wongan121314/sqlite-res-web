@@ -32,6 +32,11 @@ export interface SyncEnvelope {
   libraries: unknown[];
   recordsByLibrary: Record<string, unknown[]>;
   savedCharts?: unknown[];
+  tombstones?: {
+    libraries: Record<string, string>;
+    records: Record<string, string>;
+    charts: Record<string, string>;
+  };
 }
 
 interface LazyFirebaseCtx {
@@ -99,6 +104,12 @@ export async function signInForDriveSync(): Promise<{
     const msg = err instanceof Error ? err.message : String(err);
     if (/popup-blocked/i.test(msg)) {
       throw new Error('Sign-in popup was blocked by your browser. Please allow popups for this site and try again.');
+    }
+    if (/unauthorized-domain/i.test(msg)) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `This domain (${host}) is not authorized for Google sign-in yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
+      );
     }
     if (/network-request-failed/i.test(msg)) {
       throw new Error('Network error while connecting to Google. Check your internet connection and try again.');

@@ -4,16 +4,36 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Register service worker safely without wiping user storage or causing reload loops offline.
-try {
-  registerSW({
-    immediate: true,
-    onRegisterError() {
-      // Non-fatal: app continues working normally from memory/localStorage/IndexedDB.
-    },
+// Defer service worker registration until after initial paint so cold-starts on
+// low-RAM / Android Go installed PWAs never stall or crash during launch.
+if (typeof window !== 'undefined') {
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = String(event?.reason?.message || event?.reason || '');
+    if (/service worker|workbox|script|chunk|network/i.test(reason)) {
+      event.preventDefault();
+    }
   });
-} catch {
-  // Ignore SW registration errors on restricted WebViews.
+
+  const scheduleSW = () => {
+    window.setTimeout(() => {
+      try {
+        registerSW({
+          immediate: false,
+          onRegisterError() {
+            // Non-fatal: app continues working normally from localStorage/IndexedDB.
+          },
+        });
+      } catch {
+        // Ignore SW registration errors on restricted WebViews.
+      }
+    }, 1200);
+  };
+
+  if (document.readyState === 'complete') {
+    scheduleSW();
+  } else {
+    window.addEventListener('load', scheduleSW, { once: true });
+  }
 }
 
 interface ErrorBoundaryState {
@@ -46,7 +66,8 @@ class AppErrorBoundary extends React.Component<
       return (
         <div
           style={{
-            minHeight: '100dvh',
+            minHeight: '100%',
+            height: '100%',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',

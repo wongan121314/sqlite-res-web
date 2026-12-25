@@ -212,14 +212,14 @@ export function FieldDesignerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/50 sm:backdrop-blur-[1px] flex items-center justify-center p-1.5 sm:p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-label={`Design ${draftLib.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[1180px] h-[94dvh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-[1180px] h-full max-h-[98%] sm:h-[94%] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Top bar */}
         <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[var(--border-default)] flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 bg-[var(--bg-surface)]">
@@ -285,7 +285,7 @@ export function FieldDesignerModal({
 
         {/* Body */}
         {tab === 'fields' ? (
-          <div className="flex-1 flex flex-col lg:grid lg:grid-cols-[260px_1fr_340px] min-h-0 overflow-hidden">
+          <div className="flex-1 flex flex-col lg:grid lg:grid-cols-[260px_1fr_340px] lg:grid-rows-[minmax(0,1fr)] min-h-0 overflow-hidden">
             {/* Mobile pane switcher */}
             <div className="lg:hidden flex items-center gap-1 p-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0">
               {(
@@ -314,7 +314,7 @@ export function FieldDesignerModal({
             <div
               className={`${
                 mobilePane === 'palette' ? 'flex' : 'hidden'
-              } lg:flex flex-1 lg:flex-initial border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex-col min-h-0`}
+              } lg:flex flex-1 lg:flex-initial lg:h-full border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex-col min-h-0 overflow-hidden`}
             >
               <div className="p-3 border-b border-[var(--border-subtle)] shrink-0">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] mb-2">
@@ -328,7 +328,7 @@ export function FieldDesignerModal({
                   className={INPUT_SM}
                 />
               </div>
-              <div className="flex-1 overflow-y-auto p-3 space-y-4">
+              <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y p-3 pb-10 space-y-4">
                 {PALETTE_CATEGORIES.map((cat) => {
                   const items = filteredPalette.filter((p) => p.category === cat);
                   if (items.length === 0) return null;
@@ -367,7 +367,7 @@ export function FieldDesignerModal({
             <div
               className={`${
                 mobilePane === 'list' ? 'block' : 'hidden'
-              } lg:block flex-1 lg:flex-initial bg-[var(--bg-canvas)]/50 overflow-y-auto p-3 sm:p-4 min-h-0`}
+              } lg:block flex-1 lg:flex-initial lg:h-full bg-[var(--bg-canvas)]/50 overflow-y-auto touch-pan-y p-3 sm:p-4 pb-10 min-h-0`}
             >
               <div className="flex items-center justify-between mb-3 px-1">
                 <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
@@ -489,7 +489,7 @@ export function FieldDesignerModal({
             <div
               className={`${
                 mobilePane === 'inspector' ? 'block' : 'hidden'
-              } lg:block flex-1 lg:flex-initial border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-y-auto p-4 space-y-5 min-h-0`}
+              } lg:block flex-1 lg:flex-initial lg:h-full border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-y-auto touch-pan-y p-4 pb-10 space-y-5 min-h-0`}
             >
               {!selectedField ? (
                 <p className="text-[13px] text-[var(--text-muted)]">Select a field to configure.</p>
@@ -1611,7 +1611,8 @@ export function FieldDesignerModal({
           </div>
         ) : (
           /* LIBRARY SETTINGS TAB */
-          <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full space-y-6">
+          <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y p-4 sm:p-6 pb-10">
+            <div className="max-w-2xl mx-auto w-full space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
@@ -2027,6 +2028,7 @@ export function FieldDesignerModal({
                   </button>
                 </div>
               )}
+            </div>
             </div>
           </div>
         )}
