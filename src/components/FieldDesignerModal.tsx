@@ -28,7 +28,7 @@ import {
   slugifyKey,
   uid,
 } from '../types/database';
-import { hashLibraryPassword } from '../utils/security';
+import { hashLibraryPassword, parseSafeInlineCss } from '../utils/security';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
 
 interface FieldDesignerModalProps {
@@ -61,6 +61,7 @@ export function FieldDesignerModal({
   onDeleteLibrary,
 }: FieldDesignerModalProps) {
   const [tab, setTab] = useState<'fields' | 'settings'>('fields');
+  const [mobilePane, setMobilePane] = useState<'palette' | 'list' | 'inspector'>('list');
   const [draftLib, setDraftLib] = useState<LibraryDef>(() =>
     JSON.parse(JSON.stringify(library))
   );
@@ -136,6 +137,7 @@ export function FieldDesignerModal({
       fields: [...prev.fields, newField],
     }));
     setSelectedFieldId(newField.id);
+    setMobilePane('inspector');
   };
 
   const moveField = (idx: number, delta: -1 | 1) => {
@@ -217,41 +219,60 @@ export function FieldDesignerModal({
         role="dialog"
         aria-label={`Design ${draftLib.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[1180px] h-[92vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-[1180px] h-[94dvh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Top bar */}
-        <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-default)] flex items-center gap-3 shrink-0 bg-[var(--bg-surface)]">
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[var(--border-default)] flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 bg-[var(--bg-surface)]">
           <div
             className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
             style={{ backgroundColor: draftLib.color }}
           >
             <LibraryIcon name={draftLib.icon} className="w-4 h-4" />
           </div>
-          <div className="min-w-0">
-            <h2 className="text-[15px] font-bold text-[var(--text-primary)] truncate">
+          <div className="min-w-0 flex-1 sm:flex-initial">
+            <h2 className="text-[14px] sm:text-[15px] font-bold text-[var(--text-primary)] truncate">
               Design: {draftLib.name}
             </h2>
-            <p className="text-[11.5px] text-[var(--text-muted)]">
+            <p className="text-[11px] sm:text-[11.5px] text-[var(--text-muted)]">
               {draftLib.fields.length} fields · {recordCount} records
             </p>
           </div>
 
-          <div className="ml-4 flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5">
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-2 order-2 sm:order-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-default)] text-[12px] sm:text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="h-8 px-3 sm:px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] sm:text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save</span>
+              <span className="hidden sm:inline">Design</span>
+            </button>
+          </div>
+
+          <div className="w-full sm:w-auto sm:ml-4 flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 order-3 sm:order-2">
             <button
               type="button"
               onClick={() => setTab('fields')}
-              className={`h-7 px-3 rounded-md text-[12.5px] font-medium transition-colors ${
+              className={`flex-1 sm:flex-initial h-7 px-3 rounded-md text-[12px] sm:text-[12.5px] font-medium transition-colors ${
                 tab === 'fields'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              Fields & Form
+              Fields &amp; Form
             </button>
             <button
               type="button"
               onClick={() => setTab('settings')}
-              className={`h-7 px-3 rounded-md text-[12.5px] font-medium transition-colors ${
+              className={`flex-1 sm:flex-initial h-7 px-3 rounded-md text-[12px] sm:text-[12.5px] font-medium transition-colors ${
                 tab === 'settings'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -260,31 +281,41 @@ export function FieldDesignerModal({
               Library Settings
             </button>
           </div>
-
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8 px-3 rounded-lg border border-[var(--border-default)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className="h-8 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Save Design
-            </button>
-          </div>
         </div>
 
         {/* Body */}
         {tab === 'fields' ? (
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-[260px_1fr_340px] min-h-0 overflow-hidden">
+          <div className="flex-1 flex flex-col lg:grid lg:grid-cols-[260px_1fr_340px] min-h-0 overflow-hidden">
+            {/* Mobile pane switcher */}
+            <div className="lg:hidden flex items-center gap-1 p-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0">
+              {(
+                [
+                  { id: 'palette', label: 'Add Field' },
+                  { id: 'list', label: `Fields (${draftLib.fields.length})` },
+                  { id: 'inspector', label: 'Options' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setMobilePane(p.id)}
+                  className={`flex-1 h-7 rounded-md text-[12px] font-medium transition-colors ${
+                    mobilePane === p.id
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
             {/* LEFT: Field Palette */}
-            <div className="border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-col min-h-0">
+            <div
+              className={`${
+                mobilePane === 'palette' ? 'flex' : 'hidden'
+              } lg:flex flex-1 lg:flex-initial border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex-col min-h-0`}
+            >
               <div className="p-3 border-b border-[var(--border-subtle)] shrink-0">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] mb-2">
                   Add Field
@@ -333,13 +364,17 @@ export function FieldDesignerModal({
             </div>
 
             {/* CENTER: Ordered Field List */}
-            <div className="bg-[var(--bg-canvas)]/50 overflow-y-auto p-4 min-h-0">
+            <div
+              className={`${
+                mobilePane === 'list' ? 'block' : 'hidden'
+              } lg:block flex-1 lg:flex-initial bg-[var(--bg-canvas)]/50 overflow-y-auto p-3 sm:p-4 min-h-0`}
+            >
               <div className="flex items-center justify-between mb-3 px-1">
                 <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
                   Fields order ({draftLib.fields.length})
                 </span>
                 <span className="text-[11.5px] text-[var(--text-faint)]">
-                  Click a field to edit its options
+                  Tap a field to edit
                 </span>
               </div>
               <div className="space-y-1.5">
@@ -348,7 +383,10 @@ export function FieldDesignerModal({
                   return (
                     <div
                       key={field.id}
-                      onClick={() => setSelectedFieldId(field.id)}
+                      onClick={() => {
+                        setSelectedFieldId(field.id);
+                        setMobilePane('inspector');
+                      }}
                       className={`px-3 py-2.5 rounded-xl border flex items-center gap-3 cursor-pointer transition-all ${
                         selected
                           ? 'bg-[var(--bg-surface)] border-[var(--accent)] ring-1 ring-[var(--accent)] shadow-xs'
@@ -448,7 +486,11 @@ export function FieldDesignerModal({
             </div>
 
             {/* RIGHT: Property Inspector */}
-            <div className="border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-y-auto p-4 space-y-5 min-h-0">
+            <div
+              className={`${
+                mobilePane === 'inspector' ? 'block' : 'hidden'
+              } lg:block flex-1 lg:flex-initial border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-y-auto p-4 space-y-5 min-h-0`}
+            >
               {!selectedField ? (
                 <p className="text-[13px] text-[var(--text-muted)]">Select a field to configure.</p>
               ) : (
@@ -923,6 +965,140 @@ export function FieldDesignerModal({
                         />
                         Allow empty (unknown) third state
                       </label>
+                    </div>
+                  )}
+
+                  {/* DATE & TIME OPTIONS */}
+                  {['date', 'time', 'datetime', 'month', 'week'].includes(selectedField.type) && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Date &amp; Time Options
+                      </div>
+                      {selectedField.type !== 'time' && (
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Display format
+                          </label>
+                          <select
+                            value={selectedField.options?.dateFormat || 'iso'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                dateFormat: e.target.value as 'iso' | 'dmy' | 'mdy' | 'long' | 'custom',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="iso">ISO (2026-12-25)</option>
+                            <option value="dmy">DD/MM/YYYY (25/12/2026)</option>
+                            <option value="mdy">MM/DD/YYYY (12/25/2026)</option>
+                            <option value="long">Long (Dec 25, 2026)</option>
+                            <option value="custom">Custom pattern…</option>
+                          </select>
+                        </div>
+                      )}
+                      {(selectedField.type === 'time' || selectedField.type === 'datetime') && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Time format
+                            </label>
+                            <select
+                              value={selectedField.options?.timeFormat || '24h'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  timeFormat: e.target.value as '24h' | '12h' | 'custom',
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="24h">24-hour (14:30)</option>
+                              <option value="12h">12-hour (2:30 PM)</option>
+                              <option value="custom">Custom…</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Minute step
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              max="60"
+                              value={selectedField.options?.minuteStep ?? 1}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  minuteStep: Math.max(1, Number(e.target.value) || 1),
+                                })
+                              }
+                              className={`${INPUT_SM} font-mono`}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {(selectedField.options?.dateFormat === 'custom' ||
+                        selectedField.options?.timeFormat === 'custom') && (
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Custom format tokens (YYYY, MMM, MM, DD, HH, hh, mm, ss, A)
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.customDateFormat || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                customDateFormat: e.target.value,
+                              })
+                            }
+                            placeholder={
+                              selectedField.type === 'time' ? 'hh:mm A' : 'DD MMM YYYY HH:mm'
+                            }
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                      )}
+                      <div className="space-y-1.5 text-[12px] text-[var(--text-secondary)]">
+                        {(selectedField.type === 'time' || selectedField.type === 'datetime') && (
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.showSeconds)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  showSeconds: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            Show seconds
+                          </label>
+                        )}
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.allowCustomInput)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                allowCustomInput: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Allow typing custom date/time text
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.defaultToNow)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                defaultToNow: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Default new records to current date/time
+                        </label>
+                      </div>
                     </div>
                   )}
 
@@ -1579,6 +1755,155 @@ export function FieldDesignerModal({
                       {draftLib.color === hex && <Check className="w-3.5 h-3.5 text-white mx-auto" />}
                     </button>
                   ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Form Appearance & Custom CSS */}
+            <div className="p-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] space-y-3">
+              <div>
+                <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                  Form Appearance &amp; Custom CSS
+                </div>
+                <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                  Customize how this library&apos;s entry form looks when adding or editing records. Unsafe CSS properties are filtered automatically.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Background</label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={draftLib.formTheme?.bgColor || '#ffffff'}
+                      onChange={(e) =>
+                        setDraftLib((prev) => ({
+                          ...prev,
+                          formTheme: { ...(prev.formTheme || {}), bgColor: e.target.value },
+                        }))
+                      }
+                      className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={draftLib.formTheme?.bgColor || ''}
+                      onChange={(e) =>
+                        setDraftLib((prev) => ({
+                          ...prev,
+                          formTheme: { ...(prev.formTheme || {}), bgColor: e.target.value || undefined },
+                        }))
+                      }
+                      placeholder="Auto"
+                      className={`${INPUT_SM} font-mono text-[11px]`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Label color</label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={draftLib.formTheme?.labelColor || '#475569'}
+                      onChange={(e) =>
+                        setDraftLib((prev) => ({
+                          ...prev,
+                          formTheme: { ...(prev.formTheme || {}), labelColor: e.target.value },
+                        }))
+                      }
+                      className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={draftLib.formTheme?.labelColor || ''}
+                      onChange={(e) =>
+                        setDraftLib((prev) => ({
+                          ...prev,
+                          formTheme: { ...(prev.formTheme || {}), labelColor: e.target.value || undefined },
+                        }))
+                      }
+                      placeholder="Auto"
+                      className={`${INPUT_SM} font-mono text-[11px]`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Accent color</label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={draftLib.formTheme?.accentColor || draftLib.color || '#1d5ce0'}
+                      onChange={(e) =>
+                        setDraftLib((prev) => ({
+                          ...prev,
+                          formTheme: { ...(prev.formTheme || {}), accentColor: e.target.value },
+                        }))
+                      }
+                      className="w-7 h-7 p-0 border border-[var(--border-default)] rounded cursor-pointer shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={draftLib.formTheme?.accentColor || ''}
+                      onChange={(e) =>
+                        setDraftLib((prev) => ({
+                          ...prev,
+                          formTheme: { ...(prev.formTheme || {}), accentColor: e.target.value || undefined },
+                        }))
+                      }
+                      placeholder="Auto"
+                      className={`${INPUT_SM} font-mono text-[11px]`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Radius</label>
+                  <input
+                    type="text"
+                    value={draftLib.formTheme?.borderRadius || ''}
+                    onChange={(e) =>
+                      setDraftLib((prev) => ({
+                        ...prev,
+                        formTheme: { ...(prev.formTheme || {}), borderRadius: e.target.value || undefined },
+                      }))
+                    }
+                    placeholder="10px"
+                    className={`${INPUT_SM} font-mono text-[11px]`}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                  Custom form CSS (safe inline declarations)
+                </label>
+                <textarea
+                  rows={3}
+                  value={draftLib.formCss || ''}
+                  onChange={(e) => setDraftLib((prev) => ({ ...prev, formCss: e.target.value }))}
+                  placeholder="font-family: Georgia, serif; letter-spacing: 0.01em; padding: 16px;"
+                  className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div
+                className="p-3 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-surface)] space-y-1.5"
+                style={{
+                  backgroundColor: draftLib.formTheme?.bgColor || undefined,
+                  borderRadius: draftLib.formTheme?.borderRadius || undefined,
+                  ...(parseSafeInlineCss(draftLib.formCss) || {}),
+                }}
+              >
+                <div
+                  className="text-[11px] font-semibold uppercase tracking-[0.05em]"
+                  style={{ color: draftLib.formTheme?.labelColor || undefined }}
+                >
+                  Live Form Preview
+                </div>
+                <div className="text-[12.5px] text-[var(--text-primary)]">
+                  Sample field label &amp; value styling for <strong>{draftLib.name}</strong>.
+                </div>
+                <div
+                  className="inline-block px-2.5 py-1 rounded text-[11px] font-semibold text-white"
+                  style={{ backgroundColor: draftLib.formTheme?.accentColor || draftLib.color }}
+                >
+                  Save button preview
                 </div>
               </div>
             </div>

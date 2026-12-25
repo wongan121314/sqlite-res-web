@@ -319,13 +319,15 @@ export function WorkspaceSidebar({
     <>
       <aside className="hidden lg:block w-[256px] shrink-0 h-full">{sidebarBody}</aside>
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 lg:hidden flex touch-none">
           <div
-            className="fixed inset-0 bg-black/40"
+            className="fixed inset-0 bg-black/45"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative w-[272px] max-w-[85vw] h-full shadow-xl">{sidebarBody}</aside>
+          <aside className="relative w-[min(272px,82vw)] max-w-full h-full shadow-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-[#ffffff] dark:bg-[#131926] touch-auto">
+            {sidebarBody}
+          </aside>
         </div>
       )}
     </>

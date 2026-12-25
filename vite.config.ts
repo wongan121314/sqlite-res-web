@@ -21,7 +21,7 @@ export default defineConfig(() => {
           theme_color: '#1d5ce0',
           background_color: '#f7f8fa',
           display: 'standalone',
-          orientation: 'any',
+          orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
           categories: ['productivity', 'utilities', 'business'],
@@ -47,7 +47,15 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
+          ignoreURLParametersMatching: [/^source$/, /^utm_/, /^page$/],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**', '**/node_modules/**'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

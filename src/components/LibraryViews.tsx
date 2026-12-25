@@ -25,6 +25,7 @@ import {
   PenLine,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   SlidersHorizontal,
@@ -55,6 +56,16 @@ import {
   uid,
 } from '../types/database';
 import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
+import {
+  DATE_FILTER_PRESETS,
+  NO_VALUE_OPS,
+  formatDateTimeDisplay,
+  getRangeForPreset,
+  isDateLikeField,
+  matchesDateFilter,
+  parseFlexibleDate,
+  startOfDay,
+} from '../utils/dateUtils';
 import { parseSafeInlineCss } from '../utils/security';
 import { LibraryIcon } from './LibraryIcon';
 import { AttachmentPreviewModal } from './AttachmentPreviewModal';
@@ -172,12 +183,35 @@ function applyFiltersAndSort(
         if (empty) return false;
         continue;
       }
+      if (
+        flt.op === 'today' ||
+        flt.op === 'yesterday' ||
+        flt.op === 'this_week' ||
+        flt.op === 'last_week' ||
+        flt.op === 'this_month' ||
+        flt.op === 'last_month' ||
+        flt.op === 'this_year' ||
+        flt.op === 'last_year' ||
+        flt.op === 'last_7_days' ||
+        flt.op === 'last_30_days' ||
+        flt.op === 'on_or_after' ||
+        flt.op === 'on_or_before'
+      ) {
+        if (!matchesDateFilter(raw, flt.op, flt.value)) return false;
+        continue;
+      }
       if (!flt.value.trim()) continue;
       const needle = flt.value.trim().toLowerCase();
       if (flt.op === 'contains') {
         if (!textVal.toLowerCase().includes(needle)) return false;
       } else if (flt.op === 'eq') {
-        if (textVal.toLowerCase() !== needle) return false;
+        if (isDateLikeField(field)) {
+          const a = parseFlexibleDate(raw);
+          const b = parseFlexibleDate(flt.value);
+          if (a && b) {
+            if (startOfDay(a).getTime() !== startOfDay(b).getTime()) return false;
+          } else if (textVal.toLowerCase() !== needle) return false;
+        } else if (textVal.toLowerCase() !== needle) return false;
       } else if (flt.op === 'neq') {
         if (textVal.toLowerCase() === needle) return false;
       } else if (flt.op === 'gt') {
@@ -594,10 +628,10 @@ function CompactCell({
     return <span className="font-mono text-[12px] text-[var(--text-muted)]">BLOB ({raw.bytes} B)</span>;
   }
 
-  if (field.type === 'date' || field.type === 'datetime' || field.type === 'time') {
+  if (field.type === 'date' || field.type === 'datetime' || field.type === 'time' || field.type === 'month' || field.type === 'week') {
     return (
       <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
-        {String(raw)}
+        {formatDateTimeDisplay(String(raw), field)}
       </span>
     );
   }
@@ -867,9 +901,9 @@ function ViewToolbar({
   };
 
   return (
-    <div className="px-4 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-2.5 shrink-0">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[180px] max-w-[300px]">
+    <div className="px-3 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-2.5 shrink-0 min-w-0 max-w-full">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <div className="relative w-full sm:flex-1 sm:min-w-[180px] sm:max-w-[300px] min-w-0">
           <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-faint)] pointer-events-none" />
           <input
             type="search"
@@ -1019,58 +1053,92 @@ function ViewToolbar({
             </div>
           ) : (
             <>
-              {filters.map((flt) => (
-                <div key={flt.id} className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={flt.fieldKey}
-                    onChange={(e) =>
-                      onFiltersChange(filters.map((x) => (x.id === flt.id ? { ...x, fieldKey: e.target.value } : x)))
-                    }
-                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
-                  >
-                    {library.fields.map((f) => (
-                      <option key={f.id} value={f.key}>
-                        {f.label}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={flt.op}
-                    onChange={(e) =>
-                      onFiltersChange(
-                        filters.map((x) => (x.id === flt.id ? { ...x, op: e.target.value as FilterCondition['op'] } : x))
-                      )
-                    }
-                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
-                  >
-                    <option value="contains">contains</option>
-                    <option value="eq">equals</option>
-                    <option value="neq">not equal</option>
-                    <option value="gt">greater than</option>
-                    <option value="lt">less than</option>
-                    <option value="is_empty">is empty</option>
-                    <option value="is_not_empty">is not empty</option>
-                  </select>
-                  {flt.op !== 'is_empty' && flt.op !== 'is_not_empty' && (
-                    <input
-                      type="text"
-                      value={flt.value}
+              {filters.map((flt) => {
+                const fltField = library.fields.find((f) => f.key === flt.fieldKey);
+                const dateLike = isDateLikeField(fltField);
+                const hideVal = NO_VALUE_OPS.has(flt.op);
+                return (
+                  <div key={flt.id} className="flex flex-wrap items-center gap-2 min-w-0">
+                    <select
+                      value={flt.fieldKey}
+                      onChange={(e) => {
+                        const nextField = library.fields.find((f) => f.key === e.target.value);
+                        const defaultOp: FilterCondition['op'] = isDateLikeField(nextField) ? 'today' : 'contains';
+                        onFiltersChange(
+                          filters.map((x) =>
+                            x.id === flt.id ? { ...x, fieldKey: e.target.value, op: defaultOp, value: '' } : x
+                          )
+                        );
+                      }}
+                      className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] max-w-full"
+                    >
+                      {library.fields.map((f) => (
+                        <option key={f.id} value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={flt.op}
                       onChange={(e) =>
-                        onFiltersChange(filters.map((x) => (x.id === flt.id ? { ...x, value: e.target.value } : x)))
+                        onFiltersChange(
+                          filters.map((x) =>
+                            x.id === flt.id ? { ...x, op: e.target.value as FilterCondition['op'] } : x
+                          )
+                        )
                       }
-                      placeholder="Value..."
-                      className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] min-w-[140px]"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onFiltersChange(filters.filter((x) => x.id !== flt.id))}
-                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)]"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                      className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] max-w-full"
+                    >
+                      {dateLike ? (
+                        <>
+                          <optgroup label="Date presets">
+                            {DATE_FILTER_PRESETS.map((p) => (
+                              <option key={p.op} value={p.op}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Compare">
+                            <option value="eq">exact date</option>
+                            <option value="neq">not equal</option>
+                            <option value="is_empty">is empty</option>
+                            <option value="is_not_empty">is not empty</option>
+                          </optgroup>
+                        </>
+                      ) : (
+                        <>
+                          <option value="contains">contains</option>
+                          <option value="eq">equals</option>
+                          <option value="neq">not equal</option>
+                          <option value="gt">greater than</option>
+                          <option value="lt">less than</option>
+                          <option value="is_empty">is empty</option>
+                          <option value="is_not_empty">is not empty</option>
+                        </>
+                      )}
+                    </select>
+                    {!hideVal && (
+                      <input
+                        type={dateLike && (flt.op === 'eq' || flt.op === 'on_or_after' || flt.op === 'on_or_before') ? 'date' : 'text'}
+                        value={flt.value}
+                        onChange={(e) =>
+                          onFiltersChange(filters.map((x) => (x.id === flt.id ? { ...x, value: e.target.value } : x)))
+                        }
+                        placeholder={dateLike ? 'YYYY-MM-DD' : 'Value...'}
+                        className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] flex-1 min-w-[120px] max-w-[200px]"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onFiltersChange(filters.filter((x) => x.id !== flt.id))}
+                      className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] shrink-0"
+                      aria-label="Remove filter"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
               <div className="flex items-center gap-3 text-[12px]">
                 <button type="button" onClick={addFilter} className="text-[var(--accent)] font-medium hover:underline">
                   + Add condition
@@ -1930,6 +1998,10 @@ export function CalendarView({
 }) {
   const today = useMemo(() => new Date(), []);
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
+  const [dateFilter, setDateFilter] = useState<
+    'all' | 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'this_year' | 'last_year'
+  >('all');
+  const [refreshTick, setRefreshTick] = useState(0);
 
   const dateFields = useMemo(
     () => (library ? library.fields.filter((f) => f.type === 'date' || f.type === 'datetime') : []),
@@ -1943,6 +2015,18 @@ export function CalendarView({
     dateFields.find((f) => f.key === selectedFieldKey) ||
     dateFields.find((f) => f.key === library?.calendarFieldKey) ||
     dateFields[0];
+
+  const applyCalendarPreset = (
+    preset: 'all' | 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'this_year' | 'last_year'
+  ) => {
+    setDateFilter(preset);
+    if (preset === 'all') {
+      setCursor(new Date(today.getFullYear(), today.getMonth(), 1));
+      return;
+    }
+    const { start } = getRangeForPreset(preset, today);
+    setCursor(new Date(start.getFullYear(), start.getMonth(), 1));
+  };
 
   const eventsByDate = useMemo(() => {
     const map: Record<string, Array<{ library: LibraryDef; row: RecordRow; fieldKey: string; label: string }>> = {};
@@ -1958,6 +2042,7 @@ export function CalendarView({
       (allRecords[lib.id] || []).forEach((row) => {
         const val = row[f.key];
         if (typeof val === 'string' && isIsoDateLike(val)) {
+          if (dateFilter !== 'all' && !matchesDateFilter(val, dateFilter, '')) return;
           const dk = val.slice(0, 10);
           if (!map[dk]) map[dk] = [];
           map[dk].push({ library: lib, row, fieldKey: f.key, label: summarizeRecordTitle(lib, row) });
@@ -1966,7 +2051,8 @@ export function CalendarView({
     });
 
     return map;
-  }, [mode, library, allLibraries, allRecords, activeDateField]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, library, allLibraries, allRecords, activeDateField, dateFilter, refreshTick]);
 
   const year = cursor.getFullYear();
   const month = cursor.getMonth();
@@ -2006,69 +2092,116 @@ export function CalendarView({
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)]">
-      <div className="px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center gap-3 shrink-0">
-        {mode === 'global' && (
-          <div className="flex items-center gap-2 mr-2">
-            <h1 className="text-[17px] font-bold tracking-tight text-[var(--text-primary)]">Calendar</h1>
-            <span className="text-[12.5px] text-[var(--text-muted)]">· All libraries</span>
+    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)] min-w-0">
+      <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-2 shrink-0 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {mode === 'global' && (
+            <div className="flex items-center gap-1.5 mr-1">
+              <h1 className="text-[16px] sm:text-[17px] font-bold tracking-tight text-[var(--text-primary)]">Calendar</h1>
+              <span className="hidden sm:inline text-[12.5px] text-[var(--text-muted)]">· All libraries</span>
+            </div>
+          )}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setCursor(new Date(year, month - 1, 1))}
+              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+              aria-label="Previous month"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => applyCalendarPreset('all')}
+              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] sm:text-[12.5px] font-medium text-[var(--text-primary)]"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => setCursor(new Date(year, month + 1, 1))}
+              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+              aria-label="Next month"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
-        )}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setCursor(new Date(year, month - 1, 1))}
-            className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
-            aria-label="Previous month"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setCursor(new Date(today.getFullYear(), today.getMonth(), 1))}
-            className="h-8 px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)]"
-          >
-            Today
-          </button>
-          <button
-            type="button"
-            onClick={() => setCursor(new Date(year, month + 1, 1))}
-            className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
-            aria-label="Next month"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+
+          <h2 className="text-[14px] sm:text-[15px] font-semibold text-[var(--text-primary)]">
+            {MONTHS[month]} {year}
+          </h2>
+
+          <div className="ml-auto flex items-center gap-1.5">
+            {mode === 'library' && dateFields.length > 1 && activeDateField && (
+              <select
+                value={activeDateField.key}
+                onChange={(e) => setSelectedFieldKey(e.target.value)}
+                className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] max-w-[140px]"
+              >
+                {dateFields.map((f) => (
+                  <option key={f.id} value={f.key}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1"
+              title="Refresh calendar"
+              aria-label="Refresh calendar"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
         </div>
 
-        <h2 className="text-[15px] font-semibold text-[var(--text-primary)] ml-1">
-          {MONTHS[month]} {year}
-        </h2>
-
-        {mode === 'library' && dateFields.length > 1 && activeDateField && (
-          <select
-            value={activeDateField.key}
-            onChange={(e) => setSelectedFieldKey(e.target.value)}
-            className="ml-auto h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
-          >
-            {dateFields.map((f) => (
-              <option key={f.id} value={f.key}>
-                Date field: {f.label}
-              </option>
+        {/* Date preset quick filter bar */}
+        <div className="max-w-full overflow-x-auto pb-0.5">
+          <div className="inline-flex items-center gap-1 whitespace-nowrap">
+            {(
+              [
+                ['all', 'All dates'],
+                ['today', 'Today'],
+                ['yesterday', 'Yesterday'],
+                ['this_week', 'This week'],
+                ['last_week', 'Prev week'],
+                ['this_month', 'This month'],
+                ['last_month', 'Prev month'],
+                ['this_year', 'This year'],
+                ['last_year', 'Prev year'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => applyCalendarPreset(id)}
+                className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium transition-colors border ${
+                  dateFilter === id
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-transparent bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {label}
+              </button>
             ))}
-          </select>
-        )}
+          </div>
+        </div>
       </div>
 
       <div className="flex-1 overflow-auto min-h-0 flex flex-col">
+        <div className="min-w-[560px] flex-1 flex flex-col">
         <div className="grid grid-cols-7 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] shrink-0">
           {WEEKDAYS.map((wd) => (
-            <div key={wd} className="px-2.5 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]">
+            <div key={wd} className="px-2 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]">
               {wd}
             </div>
           ))}
         </div>
 
-        <div className="flex-1 grid grid-cols-7 auto-rows-fr min-h-[520px] bg-[var(--bg-surface)]">
+        <div className="flex-1 grid grid-cols-7 auto-rows-fr min-h-[460px] bg-[var(--bg-surface)]">
           {cells.map((cell) => {
             const items = eventsByDate[cell.key] || [];
             const isToday = cell.key === todayKey;
@@ -2121,6 +2254,7 @@ export function CalendarView({
               </div>
             );
           })}
+        </div>
         </div>
       </div>
     </div>

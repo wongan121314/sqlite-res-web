@@ -3,15 +3,89 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Download,
+  FileSpreadsheet,
   FileText,
   Maximize2,
   Minimize2,
   X,
 } from 'lucide-react';
 import { MediaAsset, formatBytesCompact } from '../types/database';
+import { MarkdownRenderer } from './MarkdownRenderer';
+
+function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : fallbackMime || 'application/octet-stream';
+    const isBase64 = /;base64/i.test(header);
+    if (!isBase64) {
+      return new Blob([decodeURIComponent(body)], { type: mime });
+    }
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+function decodeUtf8FromDataUrl(dataUrl: string): string | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    if (!/;base64/i.test(header)) {
+      return decodeURIComponent(body).slice(0, 60000);
+    }
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes).slice(0, 60000);
+  } catch {
+    return null;
+  }
+}
+
+function parseCsvPreview(raw: string): string[][] {
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0).slice(0, 60);
+  return lines.map((line) => {
+    const cols: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        cols.push(cur);
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur);
+    return cols;
+  });
+}
+
+const OFFICE_EXT_RE = /\.(doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf)$/i;
 
 export function AttachmentPreviewModal({
   asset,
@@ -24,28 +98,69 @@ export function AttachmentPreviewModal({
 }) {
   const [sizeMode, setSizeMode] = useState<'compact' | 'fullscreen'>('compact');
 
+  const nameLower = (asset.name || '').toLowerCase();
   const mime = (asset.mime || '').toLowerCase();
   const dataUrl = asset.dataUrl || '';
-  const isImage = mime.startsWith('image/') && Boolean(dataUrl);
+
+  const isImage = mime.startsWith('image/') && !mime.includes('svg') && Boolean(dataUrl);
   const isAudio = mime.startsWith('audio/') && Boolean(dataUrl);
   const isVideo = mime.startsWith('video/') && Boolean(dataUrl);
-  const isPdf = mime === 'application/pdf' && Boolean(dataUrl);
-  const isText = (mime.startsWith('text/') || mime === 'application/json') && dataUrl.startsWith('data:');
+  const isPdf = (mime === 'application/pdf' || nameLower.endsWith('.pdf')) && Boolean(dataUrl);
+  const isMarkdown = (mime === 'text/markdown' || nameLower.endsWith('.md')) && dataUrl.startsWith('data:');
+  const isCsv = (mime === 'text/csv' || nameLower.endsWith('.csv')) && dataUrl.startsWith('data:');
+  const isText =
+    !isMarkdown &&
+    !isCsv &&
+    ((mime.startsWith('text/') && mime !== 'text/html' && mime !== 'text/xml') ||
+      mime === 'application/json' ||
+      nameLower.endsWith('.txt') ||
+      nameLower.endsWith('.json') ||
+      nameLower.endsWith('.log')) &&
+    dataUrl.startsWith('data:');
+  const isOfficeDoc =
+    OFFICE_EXT_RE.test(nameLower) ||
+    mime.includes('wordprocessingml') ||
+    mime.includes('spreadsheetml') ||
+    mime.includes('presentationml') ||
+    mime === 'application/msword' ||
+    mime === 'application/vnd.ms-excel' ||
+    mime === 'application/vnd.ms-powerpoint' ||
+    mime === 'application/rtf';
 
-  let decodedText: string | null = null;
-  if (isText) {
-    try {
-      const b64 = dataUrl.split(',')[1];
-      if (b64) decodedText = atob(b64).slice(0, 12000);
-    } catch {
-      decodedText = null;
+  // Convert dataUrl to a Blob URL for PDFs & downloads so mobile Chrome/WebAPK renders reliably
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!dataUrl) {
+      setBlobUrl(null);
+      return;
     }
-  }
+    const blob = dataUrlToBlob(dataUrl, mime || 'application/octet-stream');
+    if (!blob) {
+      setBlobUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    setBlobUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [dataUrl, mime]);
+
+  const decodedText = useMemo(() => {
+    if (!isText && !isMarkdown && !isCsv) return null;
+    return decodeUtf8FromDataUrl(dataUrl);
+  }, [isText, isMarkdown, isCsv, dataUrl]);
+
+  const csvRows = useMemo(() => {
+    if (!isCsv || !decodedText) return null;
+    return parseCsvPreview(decodedText);
+  }, [isCsv, decodedText]);
 
   const handleDownload = () => {
     if (!dataUrl) return;
+    const href = blobUrl || dataUrl;
     const a = document.createElement('a');
-    a.href = dataUrl;
+    a.href = href;
     a.download = asset.name || 'attachment';
     document.body.appendChild(a);
     a.click();
@@ -54,12 +169,12 @@ export function AttachmentPreviewModal({
 
   const containerCls =
     sizeMode === 'fullscreen'
-      ? 'w-screen h-screen rounded-none max-w-none max-h-none'
-      : 'w-full max-w-2xl max-h-[82vh] rounded-2xl';
+      ? 'w-screen h-[100dvh] rounded-none max-w-none max-h-none'
+      : 'w-full max-w-2xl max-h-[86dvh] rounded-2xl';
 
   return (
     <div
-      className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -68,12 +183,12 @@ export function AttachmentPreviewModal({
         onClick={(e) => e.stopPropagation()}
         className={`${containerCls} bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden transition-all`}
       >
-        <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center gap-3 shrink-0">
+        <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[var(--border-default)] flex items-center gap-2 shrink-0 min-w-0">
           <div className="min-w-0 flex-1">
-            <h3 className="text-[14.5px] font-bold text-[var(--text-primary)] truncate">
+            <h3 className="text-[13.5px] sm:text-[14.5px] font-bold text-[var(--text-primary)] truncate">
               {asset.name || 'Attachment'}
             </h3>
-            <p className="text-[11.5px] font-mono text-[var(--text-muted)]">
+            <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
               {fieldLabel ? `${fieldLabel} · ` : ''}
               {asset.mime || 'application/octet-stream'} · {formatBytesCompact(asset.size || 0)}
             </p>
@@ -81,7 +196,7 @@ export function AttachmentPreviewModal({
           <button
             type="button"
             onClick={() => setSizeMode((m) => (m === 'compact' ? 'fullscreen' : 'compact'))}
-            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5"
+            className="h-8 px-2 sm:px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 shrink-0"
             title={sizeMode === 'fullscreen' ? 'Minimize view' : 'Full-screen view'}
           >
             {sizeMode === 'fullscreen' ? (
@@ -100,7 +215,7 @@ export function AttachmentPreviewModal({
             <button
               type="button"
               onClick={handleDownload}
-              className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5"
+              className="h-8 px-2.5 sm:px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Download</span>
@@ -109,76 +224,147 @@ export function AttachmentPreviewModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+            className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0"
             aria-label="Close preview"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-auto p-4 sm:p-6 bg-[var(--bg-canvas)] flex items-center justify-center min-h-[260px]">
+        <div className="flex-1 overflow-auto p-3 sm:p-6 bg-[var(--bg-canvas)] flex flex-col items-center justify-center min-h-[240px]">
           {isImage && (
             <img
-              src={dataUrl}
+              src={blobUrl || dataUrl}
               alt={asset.name}
               className={`rounded-lg border border-[var(--border-subtle)] object-contain ${
-                sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-110px)] max-w-full' : 'max-h-[58vh] max-w-full'
+                sizeMode === 'fullscreen' ? 'max-h-[calc(100dvh-100px)] max-w-full' : 'max-h-[60dvh] max-w-full'
               }`}
             />
           )}
+
           {isAudio && (
             <div className="w-full max-w-md rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 space-y-3">
               <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
                 {asset.name}
               </div>
-              <audio controls preload="metadata" src={dataUrl} className="w-full" />
+              <audio controls preload="metadata" src={blobUrl || dataUrl} className="w-full" />
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="h-8 px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" /> Download audio
+              </button>
             </div>
           )}
+
           {isVideo && (
             <video
               controls
+              playsInline
               preload="metadata"
-              src={dataUrl}
+              src={blobUrl || dataUrl}
               className={`rounded-lg bg-black ${
-                sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-110px)] w-full' : 'max-h-[58vh] max-w-full'
+                sizeMode === 'fullscreen' ? 'max-h-[calc(100dvh-100px)] w-full' : 'max-h-[60dvh] max-w-full'
               }`}
             />
           )}
+
           {isPdf && (
-            <iframe
-              title={asset.name}
-              src={dataUrl}
-              className={`w-full rounded-lg border border-[var(--border-default)] bg-white ${
-                sizeMode === 'fullscreen' ? 'h-[calc(100vh-100px)]' : 'h-[58vh]'
-              }`}
-            />
+            <div className="w-full flex flex-col gap-2 items-center">
+              <iframe
+                title={asset.name}
+                src={blobUrl || dataUrl}
+                className={`w-full rounded-lg border border-[var(--border-default)] bg-white ${
+                  sizeMode === 'fullscreen' ? 'h-[calc(100dvh-115px)]' : 'h-[60dvh]'
+                }`}
+              />
+              <p className="text-[11.5px] text-[var(--text-muted)] text-center">
+                If your mobile browser doesn&apos;t display the PDF inline, tap <strong>Download</strong> above to open it directly.
+              </p>
+            </div>
           )}
-          {decodedText !== null && (
-            <pre className="w-full max-h-[60vh] overflow-auto rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 font-mono text-[12px] text-[var(--text-primary)] whitespace-pre-wrap">
+
+          {isMarkdown && decodedText !== null && (
+            <div className="w-full max-w-3xl max-h-[68dvh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 sm:p-5">
+              <MarkdownRenderer content={decodedText} />
+            </div>
+          )}
+
+          {isCsv && csvRows && csvRows.length > 0 && (
+            <div className="w-full max-h-[68dvh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)]">
+              <table className="w-full text-[12px] border-collapse">
+                <thead className="bg-[var(--bg-subtle)] sticky top-0">
+                  <tr>
+                    {csvRows[0].map((h, i) => (
+                      <th
+                        key={i}
+                        className="px-3 py-2 text-left font-semibold text-[var(--text-secondary)] border-b border-[var(--border-default)] whitespace-nowrap"
+                      >
+                        {h || `Col ${i + 1}`}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {csvRows.slice(1).map((r, ri) => (
+                    <tr key={ri}>
+                      {csvRows[0].map((_, ci) => (
+                        <td
+                          key={ci}
+                          className="px-3 py-1.5 text-[var(--text-primary)] whitespace-nowrap max-w-[220px] truncate"
+                        >
+                          {r[ci] ?? ''}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {isText && decodedText !== null && (
+            <pre className="w-full max-h-[68dvh] overflow-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 font-mono text-[12px] text-[var(--text-primary)] whitespace-pre-wrap break-words">
               {decodedText}
             </pre>
           )}
-          {!isImage && !isAudio && !isVideo && !isPdf && decodedText === null && (
-            <div className="text-center space-y-3 max-w-sm">
-              <FileText className="w-12 h-12 mx-auto text-[var(--text-faint)]" />
-              <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                Preview not available for this file type
+
+          {!isImage &&
+            !isAudio &&
+            !isVideo &&
+            !isPdf &&
+            decodedText === null && (
+              <div className="text-center space-y-3 max-w-sm px-2">
+                {isOfficeDoc ? (
+                  <FileSpreadsheet className="w-12 h-12 mx-auto text-[var(--accent)]" />
+                ) : (
+                  <FileText className="w-12 h-12 mx-auto text-[var(--text-faint)]" />
+                )}
+                <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                  {isOfficeDoc
+                    ? 'Office document ready to download'
+                    : 'Preview not available for this file type'}
+                </div>
+                <p className="text-[13px] text-[var(--text-muted)]">
+                  {asset.name} ({asset.mime || 'unknown type'}) —{' '}
+                  {dataUrl
+                    ? isOfficeDoc
+                      ? 'download it to open in Word, Excel, PowerPoint, LibreOffice, or your device viewer.'
+                      : 'tap Download below to open this file on your device.'
+                    : 'only file metadata is stored because this file exceeded the 4 MB browser limit.'}
+                </p>
+                {dataUrl && (
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" /> Download file
+                  </button>
+                )}
               </div>
-              <p className="text-[13px] text-[var(--text-muted)]">
-                {asset.name} ({asset.mime || 'unknown type'}) cannot be previewed directly in the
-                browser.
-              </p>
-              {dataUrl && (
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-2"
-                >
-                  <Download className="w-4 h-4" /> Download file
-                </button>
-              )}
-            </div>
-          )}
+            )}
         </div>
       </div>
     </div>

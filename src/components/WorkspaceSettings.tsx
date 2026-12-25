@@ -67,14 +67,15 @@ interface WorkspaceSettingsProps {
   onResetWorkspace: () => void;
   driveUserEmail: string | null;
   driveConnected: boolean;
-  driveAutoSync: boolean;
   driveSyncing: boolean;
+  driveSyncStatus: 'idle' | 'syncing' | 'synced' | 'expired' | 'error';
   driveLastSynced: string | null;
   driveError: string | null;
+  driveFileName: string;
   isOnline: boolean;
+  initialTab?: SettingsTab;
   onConnectDrive: () => Promise<void>;
   onDisconnectDrive: () => Promise<void>;
-  onToggleDriveAutoSync: () => void;
   onPushDrive: () => Promise<void>;
   onPullDrive: () => Promise<void>;
 }
@@ -192,18 +193,19 @@ export function WorkspaceSettings({
   onResetWorkspace,
   driveUserEmail,
   driveConnected,
-  driveAutoSync,
   driveSyncing,
+  driveSyncStatus,
   driveLastSynced,
   driveError,
+  driveFileName,
   isOnline,
+  initialTab,
   onConnectDrive,
   onDisconnectDrive,
-  onToggleDriveAutoSync,
   onPushDrive,
   onPullDrive,
 }: WorkspaceSettingsProps) {
-  const [tab, setTab] = useState<SettingsTab>('libraries');
+  const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
   const [confirmDeleteLibId, setConfirmDeleteLibId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmPush, setConfirmPush] = useState(false);
@@ -441,8 +443,8 @@ export function WorkspaceSettings({
           </p>
         </div>
 
-        {/* Tab strip */}
-        <div className="flex flex-wrap gap-1 border-b border-[var(--border-default)]">
+        {/* Tab strip (horizontally scrollable on narrow mobile screens) */}
+        <div className="flex flex-nowrap overflow-x-auto gap-1 border-b border-[var(--border-default)] -mx-4 px-4 sm:mx-0 sm:px-0">
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -451,7 +453,7 @@ export function WorkspaceSettings({
                 setTab(t.id);
                 setNotice(null);
               }}
-              className={`h-10 px-3.5 text-[13px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors ${
+              className={`h-10 px-3 sm:px-3.5 text-[12.5px] sm:text-[13px] font-medium inline-flex items-center gap-1.5 sm:gap-2 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 tab === t.id
                   ? 'border-[var(--accent)] text-[var(--accent)]'
                   : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -505,31 +507,31 @@ export function WorkspaceSettings({
           </div>
         )}
 
-        {/* DEVICE SYNC TAB */}
+        {/* DEVICE SYNC TAB (MANUAL, USER-OWNED GOOGLE DRIVE) */}
         {tab === 'sync' && (
           <div className="space-y-5">
-            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 sm:p-6 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1">
+            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-4 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2">
                     {driveConnected ? (
-                      <Cloud className="w-5 h-5 text-[var(--accent)]" />
+                      <Cloud className="w-5 h-5 text-[var(--accent)] shrink-0" />
                     ) : (
-                      <CloudOff className="w-5 h-5 text-[var(--text-muted)]" />
+                      <CloudOff className="w-5 h-5 text-[var(--text-muted)] shrink-0" />
                     )}
-                    <h3 className="text-[16px] font-bold text-[var(--text-primary)]">
-                      Optional Google Drive Device Sync
+                    <h3 className="text-[15.5px] sm:text-[16px] font-bold text-[var(--text-primary)]">
+                      Manual Google Drive Sync
                     </h3>
                   </div>
-                  <p className="text-[13px] text-[var(--text-muted)] max-w-xl leading-relaxed">
-                    Sync your libraries, records, and saved charts across devices using your private
-                    Google Drive app-data folder (<code className="font-mono text-[12px]">appDataFolder</code>).
-                    Syncing only starts after you grant permission and pauses automatically when offline.
+                  <p className="text-[12.5px] sm:text-[13px] text-[var(--text-muted)] max-w-xl leading-relaxed">
+                    Sign in with <strong>your own Google account</strong> to save and load your workspace as a single JSON file (
+                    <code className="font-mono text-[11.5px] break-all">{driveFileName}</code>) inside your Drive using the least-privilege{' '}
+                    <code className="font-mono text-[11.5px]">drive.file</code> scope. Syncing is <strong>manual only</strong> — you can tap <strong>Sync</strong> on any library or here whenever you want.
                   </p>
                 </div>
 
                 <div
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium border ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium border shrink-0 ${
                     isOnline
                       ? 'border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success)]'
                       : 'border-[var(--warning)]/30 bg-[var(--warning-soft)] text-[var(--warning)]'
@@ -541,59 +543,105 @@ export function WorkspaceSettings({
               </div>
 
               {driveError && (
-                <div className="px-3.5 py-2.5 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[13px] text-[var(--danger)] flex items-start gap-2.5">
+                <div className="px-3.5 py-2.5 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[12.5px] text-[var(--danger)] flex flex-wrap items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span className="flex-1">{driveError}</span>
+                  <span className="flex-1 min-w-[180px]">{driveError}</span>
+                  {driveSyncStatus === 'expired' && (
+                    <button
+                      type="button"
+                      disabled={driveSyncing || !isOnline}
+                      onClick={async () => {
+                        await onConnectDrive();
+                      }}
+                      className="h-7 px-3 rounded-lg bg-[var(--danger)] text-white text-[12px] font-semibold shrink-0"
+                    >
+                      Reconnect
+                    </button>
+                  )}
                 </div>
               )}
 
               {!driveConnected ? (
-                <div className="pt-1 flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={driveSyncing || !isOnline}
-                    onClick={async () => {
-                      await onConnectDrive();
-                    }}
-                    className="inline-flex items-center gap-3 px-4 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 disabled:opacity-50 font-medium text-[13.5px] shadow-xs transition-colors"
-                  >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                      />
-                    </svg>
-                    <span>{driveSyncing ? 'Connecting…' : 'Sign in with Google'}</span>
-                  </button>
-                  {!isOnline && (
-                    <span className="text-[12.5px] text-[var(--text-muted)]">
-                      Connect to the internet to enable Google Drive sync.
-                    </span>
-                  )}
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 sm:p-4 text-[12.5px] text-[var(--text-secondary)] space-y-2">
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      Before you connect — what gets uploaded?
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1">
+                      <li>
+                        One file named <code className="font-mono text-[11.5px]">{driveFileName}</code> containing your libraries, field designs, records, and saved charts.
+                      </li>
+                      <li>
+                        Stored strictly in <strong>your own Google Drive</strong> — never on a developer-owned Drive, shared account, or third-party server.
+                      </li>
+                      <li>
+                        Nothing is uploaded until you click <strong>Connect Google Drive</strong> below. If the file already exists in your Drive, it will load automatically (after saving a local safety backup).
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={driveSyncing || !isOnline}
+                      onClick={async () => {
+                        await onConnectDrive();
+                      }}
+                      className="inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 disabled:opacity-50 font-semibold text-[13.5px] shadow-xs transition-colors"
+                    >
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                        />
+                      </svg>
+                      <span>{driveSyncing ? 'Connecting…' : 'Connect Google Drive'}</span>
+                    </button>
+                    {!isOnline && (
+                      <span className="text-[12.5px] text-[var(--text-muted)]">
+                        Connect to the internet to link your Google Drive.
+                      </span>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-4">
                   <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                        Connected as {driveUserEmail || 'Google account'}
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
+                        Connected account: {driveUserEmail || 'Google account'}
                       </div>
-                      <div className="text-[12px] text-[var(--text-muted)] font-mono">
-                        {driveLastSynced
-                          ? `Last synced: ${new Date(driveLastSynced).toLocaleString()}`
-                          : 'Not synced yet'}
+                      <div className="text-[12px] text-[var(--text-muted)] font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                        <span>
+                          Status:{' '}
+                          {driveSyncing
+                            ? 'Syncing…'
+                            : driveSyncStatus === 'synced'
+                              ? 'Up to date'
+                              : driveSyncStatus === 'expired'
+                                ? 'Authorization expired'
+                                : driveSyncStatus === 'error'
+                                  ? 'Sync failed'
+                                  : 'Connected (manual sync)'}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {driveLastSynced
+                            ? `Last synced: ${new Date(driveLastSynced).toLocaleString()}`
+                            : 'Not synced yet'}
+                        </span>
                       </div>
                     </div>
                     <button
@@ -604,36 +652,18 @@ export function WorkspaceSettings({
                         setConfirmPull(false);
                         await onDisconnectDrive();
                       }}
-                      className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                      className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] shrink-0"
                     >
                       Disconnect
                     </button>
                   </div>
 
-                  {/* Auto-sync toggle */}
-                  <label className="flex items-center justify-between gap-4 p-4 rounded-xl border border-[var(--border-default)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors">
-                    <div>
-                      <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                        Automatically sync when online
-                      </div>
-                      <div className="text-[12.5px] text-[var(--text-muted)]">
-                        Saves changes to Google Drive a few seconds after edits while connected to the internet.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={driveAutoSync}
-                      onChange={onToggleDriveAutoSync}
-                      className="w-4 h-4 accent-[var(--accent)] shrink-0"
-                    />
-                  </label>
-
-                  {/* Manual push / pull with explicit confirmations */}
+                  {/* Manual Sync actions */}
                   <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     {confirmPush ? (
                       <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[12.5px]">
                         <span className="text-[var(--text-primary)] font-medium">
-                          Overwrite cloud sync file with this device&apos;s data?
+                          Update <code className="font-mono text-[11px]">{driveFileName}</code> with your current local data?
                         </span>
                         <button
                           type="button"
@@ -651,7 +681,7 @@ export function WorkspaceSettings({
                           }}
                           className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white font-semibold"
                         >
-                          Confirm Push
+                          Confirm Sync
                         </button>
                       </div>
                     ) : (
@@ -665,14 +695,14 @@ export function WorkspaceSettings({
                         className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[13px] font-semibold inline-flex items-center gap-1.5"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />
-                        Push to Drive
+                        Sync now
                       </button>
                     )}
 
                     {confirmPull ? (
                       <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] text-[12.5px]">
                         <span className="text-[var(--text-primary)] font-medium">
-                          Replace local workspace with cloud copy? (A safety backup is created first.)
+                          Replace local workspace with your Drive copy? (A safety backup is saved first.)
                         </span>
                         <button
                           type="button"
@@ -690,7 +720,7 @@ export function WorkspaceSettings({
                           }}
                           className="h-7 px-2.5 rounded-md bg-amber-600 text-white font-semibold"
                         >
-                          Confirm Pull
+                          Confirm Load
                         </button>
                       </div>
                     ) : (
@@ -704,13 +734,13 @@ export function WorkspaceSettings({
                         className="h-9 px-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] disabled:opacity-50 text-[var(--text-primary)] text-[13px] font-medium inline-flex items-center gap-1.5"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        Pull from Drive
+                        Load from Drive
                       </button>
                     )}
                   </div>
 
                   <p className="text-[12px] text-[var(--text-faint)]">
-                    For security, your Google access token stays in memory for this session only and is never written to browser storage.
+                    Automatic background uploads are disabled — changes are only uploaded when you click <strong>Sync now</strong> here or the <strong>Sync</strong> button in a library. Your access token stays in memory for this session only.
                   </p>
                 </div>
               )}

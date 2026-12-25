@@ -36,8 +36,8 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// Cap persisted data URLs so localStorage remains reliable across reloads.
-const MAX_INLINE_DATA_URL_BYTES = 1.5 * 1024 * 1024;
+// Cap persisted data URLs at 4 MB (IndexedDB backs up snapshots cleanly beyond localStorage quota).
+const MAX_INLINE_DATA_URL_BYTES = 4 * 1024 * 1024;
 
 // Never render SVG or HTML inline for XSS safety.
 const SAFE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -49,8 +49,62 @@ const SAFE_AUDIO_MIMES = new Set([
   'audio/webm',
   'audio/mp4',
   'audio/flac',
+  'audio/aac',
+  'audio/x-m4a',
 ]);
-const SAFE_VIDEO_MIMES = new Set(['video/webm', 'video/mp4', 'video/ogg', 'video/quicktime']);
+const SAFE_VIDEO_MIMES = new Set(['video/webm', 'video/mp4', 'video/ogg', 'video/quicktime', 'video/x-matroska']);
+const DOC_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.odt',
+  '.ods',
+  '.odp',
+  '.rtf',
+  '.txt',
+  '.md',
+  '.csv',
+  '.json',
+];
+
+function inferMimeFromName(name: string, rawMime: string): string {
+  const clean = normalizeMime(rawMime);
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const lower = (name || '').toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.md')) return 'text/markdown';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (lower.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (lower.endsWith('.ppt')) return 'application/vnd.ms-powerpoint';
+  if (lower.endsWith('.rtf')) return 'application/rtf';
+  if (lower.endsWith('.odt')) return 'application/vnd.oasis.opendocument.text';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  return clean || 'application/octet-stream';
+}
+
+function isPreviewableOrDownloadableDoc(name: string, mime: string): boolean {
+  if (mime === 'application/pdf' || mime === 'application/json' || mime.startsWith('text/')) {
+    return mime !== 'text/html' && mime !== 'text/xml';
+  }
+  const lower = (name || '').toLowerCase();
+  return DOC_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -89,9 +143,10 @@ export function MediaPreviewInline({ asset }: { asset: MediaAsset }) {
     return (
       <video
         controls
+        playsInline
         preload="metadata"
         src={asset.dataUrl}
-        className="max-w-[260px] max-h-[180px] rounded border border-[#e1ded7]"
+        className="max-w-full sm:max-w-[260px] max-h-[180px] rounded border border-[#e1ded7]"
       />
     );
   }
@@ -139,9 +194,13 @@ export function FilePickerField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    const mime = normalizeMime(file.type);
+    const mime = inferMimeFromName(file.name, file.type);
+    // Keep dataUrl for safe media, PDFs, text/CSV/JSON/MD, and Office docs (never inline SVG/HTML).
     const safeForInline =
-      SAFE_IMAGE_MIMES.has(mime) || SAFE_AUDIO_MIMES.has(mime) || SAFE_VIDEO_MIMES.has(mime);
+      SAFE_IMAGE_MIMES.has(mime) ||
+      SAFE_AUDIO_MIMES.has(mime) ||
+      SAFE_VIDEO_MIMES.has(mime) ||
+      isPreviewableOrDownloadableDoc(file.name, mime);
     let dataUrl: string | undefined;
     let truncated = false;
     if (safeForInline && file.size <= MAX_INLINE_DATA_URL_BYTES) {
@@ -704,7 +763,7 @@ function SelectedAssetCard({
       </div>
       {asset.truncated && (
         <p className="text-[11px] text-[#945d06]">
-          Saved metadata only (exceeds 1.5 MB browser preview limit). Use the local Python server for large file storage.
+          Saved metadata only (exceeds 4 MB browser preview limit). Use the local Python server for large file storage.
         </p>
       )}
     </div>

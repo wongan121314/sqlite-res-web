@@ -152,10 +152,10 @@ export function OfflineIndicator() {
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-[60] flex items-center gap-2 rounded-lg bg-amber-600 text-white px-3.5 py-2 text-[12px] font-medium shadow-lg"
+      className="w-full shrink-0 flex items-center justify-center gap-2 bg-amber-600 text-white px-3 py-1.5 text-[11.5px] font-medium leading-tight text-center print:hidden"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Offline mode — changes are saved locally and sync when back online.</span>
+      <span className="truncate">Offline — changes are saved safely on this device.</span>
     </div>
   );
 }

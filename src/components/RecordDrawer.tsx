@@ -5,18 +5,28 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bold,
   Calculator,
   Check,
   ChevronLeft,
   ChevronRight,
+  Code,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
+  Heading2,
+  IndentDecrease,
+  IndentIncrease,
+  Italic,
+  Link,
   Link2,
+  List,
+  ListTodo,
   Mail,
   Mic,
   MicOff,
+  Minus,
   Palette,
   Phone,
   Plus,
@@ -41,6 +51,7 @@ import {
 } from '../types/database';
 import { evaluateSafeFormula } from '../utils/safeFormula';
 import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
+import { getNowValueForFieldType } from '../utils/dateUtils';
 import {
   AddressField,
   CalculatorModal,
@@ -172,6 +183,10 @@ function buildInitialDraft(
     }
     if (isNew && f.options?.autoGenerate && f.options.autoGenerate !== 'none') {
       draft[f.key] = generateRandomValue(f.options.autoGenerate, f.options.autoGenLength ?? 8);
+      return;
+    }
+    if (isNew && f.options?.defaultToNow && ['date', 'time', 'datetime', 'month', 'week'].includes(f.type)) {
+      draft[f.key] = getNowValueForFieldType(f.type);
       return;
     }
     if (f.options?.defaultValue !== undefined) {
@@ -458,6 +473,8 @@ export function RecordDrawer({
     : summarizeRecordTitle(library, { ...(record || { __id: '', __createdAt: '', __updatedAt: '' }), ...draft });
 
   const calcField = calcFieldKey ? library.fields.find((f) => f.key === calcFieldKey) : null;
+  const formCustomStyle = parseSafeInlineCss(library.formCss);
+  const formTheme = library.formTheme;
 
   return (
     <>
@@ -469,9 +486,9 @@ export function RecordDrawer({
       <aside
         role="dialog"
         aria-label={titleText}
-        className="fixed inset-y-0 right-0 z-50 w-full max-w-[640px] bg-[var(--bg-surface)] border-l border-[var(--border-default)] shadow-2xl flex flex-col"
+        className="fixed inset-y-0 right-0 z-50 w-full max-w-[640px] h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-[var(--bg-surface)] border-l border-[var(--border-default)] shadow-2xl flex flex-col"
       >
-        <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-default)] flex items-center gap-2 shrink-0 bg-[var(--bg-surface)]">
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[var(--border-default)] flex items-center gap-1.5 sm:gap-2 shrink-0 bg-[var(--bg-surface)] min-w-0">
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
             style={{ backgroundColor: library.color }}
@@ -574,7 +591,15 @@ export function RecordDrawer({
           </div>
         )}
 
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+        <form
+          onSubmit={handleSave}
+          style={{
+            backgroundColor: formTheme?.bgColor || undefined,
+            borderRadius: formTheme?.borderRadius || undefined,
+            ...(formCustomStyle || {}),
+          }}
+          className="flex-1 overflow-y-auto overflow-x-hidden px-3.5 sm:px-5 py-4 sm:py-5 space-y-6"
+        >
           {error && (
             <div className="px-3.5 py-2.5 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/25 text-[13px] text-[var(--danger)]">
               {error}
@@ -583,7 +608,10 @@ export function RecordDrawer({
 
           {sections.map(([sectionName, fields]) => (
             <section key={sectionName} className="space-y-3.5">
-              <h3 className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] pb-1.5 border-b border-[var(--border-subtle)]">
+              <h3
+                className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] pb-1.5 border-b border-[var(--border-subtle)]"
+                style={{ color: formTheme?.labelColor || undefined }}
+              >
                 {sectionName}
               </h3>
 
@@ -613,10 +641,13 @@ export function RecordDrawer({
                     <div
                       key={field.id}
                       style={customStyle}
-                      className={isFull ? 'sm:col-span-2' : 'sm:col-span-1'}
+                      className={`${isFull ? 'sm:col-span-2' : 'sm:col-span-1'} min-w-0`}
                     >
                       <label className="flex items-center justify-between gap-2 mb-1.5">
-                        <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                        <span
+                          className="text-[12.5px] font-medium text-[var(--text-secondary)]"
+                          style={{ color: formTheme?.labelColor || undefined }}
+                        >
                           {field.label}
                           {field.required && <span className="text-[var(--danger)] ml-0.5">*</span>}
                           {field.options?.unique && (
@@ -757,6 +788,10 @@ export function RecordDrawer({
               type="button"
               onClick={() => handleSave()}
               disabled={!dirty && !isNew}
+              style={{
+                backgroundColor: formTheme?.accentColor || undefined,
+                borderRadius: formTheme?.borderRadius || undefined,
+              }}
               className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
@@ -809,6 +844,8 @@ function FieldControl({
   const [mdPreview, setMdPreview] = useState(false);
   const [showPw, setShowPw] = useState(false);
   const [copiedPw, setCopiedPw] = useState(false);
+  const [customDateMode, setCustomDateMode] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const strVal =
     value === null || value === undefined || typeof value === 'object' ? '' : String(value);
@@ -857,6 +894,85 @@ function FieldControl({
   switch (field.type) {
     case 'textarea': {
       const mdOn = field.options?.markdown !== false;
+      const applySelectionEdit = (
+        transform: (text: string, start: number, end: number) => { next: string; selStart: number; selEnd: number }
+      ) => {
+        const el = textareaRef.current;
+        const start = el ? el.selectionStart : strVal.length;
+        const end = el ? el.selectionEnd : strVal.length;
+        const { next, selStart, selEnd } = transform(strVal, start, end);
+        onChange(next);
+        window.requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            textareaRef.current.focus();
+            textareaRef.current.setSelectionRange(selStart, selEnd);
+          }
+        });
+      };
+
+      const insertSnippet = (snippet: string) =>
+        applySelectionEdit((text, start, end) => ({
+          next: text.slice(0, start) + snippet + text.slice(end),
+          selStart: start + snippet.length,
+          selEnd: start + snippet.length,
+        }));
+
+      const wrapSelection = (before: string, after: string, fallbackText: string) =>
+        applySelectionEdit((text, start, end) => {
+          const picked = text.slice(start, end) || fallbackText;
+          const inserted = before + picked + after;
+          return {
+            next: text.slice(0, start) + inserted + text.slice(end),
+            selStart: start + before.length,
+            selEnd: start + before.length + picked.length,
+          };
+        });
+
+      const prefixLines = (linePrefix: string) =>
+        applySelectionEdit((text, start, end) => {
+          const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+          const lineEndIdx = text.indexOf('\n', end);
+          const blockEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+          const block = text.slice(lineStart, blockEnd);
+          const updated = block
+            .split('\n')
+            .map((line) => linePrefix + line)
+            .join('\n');
+          return {
+            next: text.slice(0, lineStart) + updated + text.slice(blockEnd),
+            selStart: lineStart + linePrefix.length,
+            selEnd: lineStart + updated.length,
+          };
+        });
+
+      const outdentLines = () =>
+        applySelectionEdit((text, start, end) => {
+          const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+          const lineEndIdx = text.indexOf('\n', end);
+          const blockEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+          const block = text.slice(lineStart, blockEnd);
+          let removedFirst = 0;
+          const updated = block
+            .split('\n')
+            .map((line, idx) => {
+              const m = line.match(/^(\t| {1,2})/);
+              if (m) {
+                if (idx === 0) removedFirst = m[1].length;
+                return line.slice(m[1].length);
+              }
+              return line;
+            })
+            .join('\n');
+          return {
+            next: text.slice(0, lineStart) + updated + text.slice(blockEnd),
+            selStart: Math.max(lineStart, start - removedFirst),
+            selEnd: Math.max(lineStart, lineStart + updated.length),
+          };
+        });
+
+      const btnCls =
+        'h-7 w-7 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center shrink-0 transition-colors';
+
       return (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -906,19 +1022,137 @@ function FieldControl({
               <MarkdownRenderer content={strVal} />
             </div>
           ) : (
-            <textarea
-              rows={4}
-              value={strVal}
-              disabled={disabled}
-              onChange={(e) => onChange(e.target.value)}
-              placeholder={
-                field.options?.placeholder ||
-                (mdOn
-                  ? 'Write notes (Markdown supported: **bold**, # heading, - [ ] task, [link](https://...))'
-                  : `Enter ${field.label.toLowerCase()}...`)
-              }
-              className={`${INPUT_BASE} resize-y min-h-[96px]`}
-            />
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition-colors overflow-hidden">
+              <textarea
+                ref={textareaRef}
+                rows={4}
+                value={strVal}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    if (e.shiftKey) outdentLines();
+                    else if (e.currentTarget.selectionStart !== e.currentTarget.selectionEnd) {
+                      prefixLines('  ');
+                    } else {
+                      insertSnippet('  ');
+                    }
+                  }
+                }}
+                placeholder={
+                  field.options?.placeholder ||
+                  (mdOn
+                    ? 'Write notes (Markdown supported: **bold**, # heading, - [ ] task, [link](https://...))'
+                    : `Enter ${field.label.toLowerCase()}...`)
+                }
+                className="w-full px-3 py-2 text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] bg-transparent outline-none resize-y min-h-[96px] disabled:opacity-60"
+              />
+              {!disabled && (
+                <div className="px-1.5 py-1 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 flex items-center gap-0.5 overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={() => prefixLines('  ')}
+                    title="Indent line"
+                    aria-label="Indent"
+                    className={btnCls}
+                  >
+                    <IndentIncrease className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={outdentLines}
+                    title="Outdent line"
+                    aria-label="Outdent"
+                    className={btnCls}
+                  >
+                    <IndentDecrease className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => insertSnippet('  ')}
+                    title="Insert tab spaces"
+                    aria-label="Insert tab"
+                    className="h-7 px-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[10.5px] font-mono font-semibold text-[var(--text-secondary)] shrink-0"
+                  >
+                    TAB
+                  </button>
+                  <div className="w-px h-4 bg-[var(--border-subtle)] mx-1 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => wrapSelection('**', '**', 'bold')}
+                    title="Bold"
+                    aria-label="Bold"
+                    className={btnCls}
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => wrapSelection('*', '*', 'italic')}
+                    title="Italic"
+                    aria-label="Italic"
+                    className={btnCls}
+                  >
+                    <Italic className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => prefixLines('## ')}
+                    title="Heading"
+                    aria-label="Heading"
+                    className={btnCls}
+                  >
+                    <Heading2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => prefixLines('- ')}
+                    title="Bullet list"
+                    aria-label="Bullet list"
+                    className={btnCls}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => prefixLines('- [ ] ')}
+                    title="Checklist item"
+                    aria-label="Checklist"
+                    className={btnCls}
+                  >
+                    <ListTodo className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => wrapSelection('`', '`', 'code')}
+                    title="Inline code"
+                    aria-label="Inline code"
+                    className={btnCls}
+                  >
+                    <Code className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => wrapSelection('[', '](https://)', 'link text')}
+                    title="Insert link"
+                    aria-label="Insert link"
+                    className={btnCls}
+                  >
+                    <Link className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => insertSnippet('\n---\n')}
+                    title="Insert divider"
+                    aria-label="Insert divider"
+                    className={btnCls}
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       );
@@ -1184,15 +1418,59 @@ function FieldControl({
     }
 
     case 'date':
-      return <input type="date" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'time':
-      return <input type="time" step="1" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'datetime':
-      return <input type="datetime-local" value={strVal.replace(' ', 'T').slice(0, 16)} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
     case 'month':
-      return <input type="month" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
-    case 'week':
-      return <input type="week" value={strVal} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${INPUT_BASE} font-mono`} />;
+    case 'week': {
+      const allowCustom = Boolean(field.options?.allowCustomInput);
+      const showSec = Boolean(field.options?.showSeconds);
+      const minStep = field.options?.minuteStep && field.options.minuteStep > 0 ? field.options.minuteStep : undefined;
+      const stepAttr = showSec ? '1' : minStep ? String(minStep * 60) : undefined;
+      const htmlType =
+        customDateMode
+          ? 'text'
+          : field.type === 'datetime'
+            ? 'datetime-local'
+            : field.type;
+      const displayVal =
+        !customDateMode && field.type === 'datetime'
+          ? strVal.replace(' ', 'T').slice(0, showSec ? 19 : 16)
+          : strVal;
+      return (
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <input
+              type={htmlType}
+              step={htmlType === 'time' || htmlType === 'datetime-local' ? stepAttr : undefined}
+              value={displayVal}
+              disabled={disabled}
+              placeholder={customDateMode ? (field.options?.customDateFormat || 'Custom date/time') : undefined}
+              onChange={(e) => onChange(e.target.value)}
+              className={`${INPUT_BASE} font-mono`}
+            />
+            {allowCustom && !disabled && (
+              <button
+                type="button"
+                onClick={() => setCustomDateMode((m) => !m)}
+                title={customDateMode ? 'Switch to native picker' : 'Type custom date/time'}
+                className="h-[38px] px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-secondary)] shrink-0"
+              >
+                {customDateMode ? 'Picker' : 'Custom'}
+              </button>
+            )}
+          </div>
+          {!disabled && (
+            <button
+              type="button"
+              onClick={() => onChange(getNowValueForFieldType(field.type))}
+              className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+            >
+              Set to now
+            </button>
+          )}
+        </div>
+      );
+    }
 
     case 'color': {
       const safeHex = /^#[0-9a-fA-F]{6}$/.test(strVal) ? strVal : '#1d5ce0';

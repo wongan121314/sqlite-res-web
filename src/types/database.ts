@@ -136,6 +136,15 @@ export interface FieldOptions {
   rollupRelationKey?: string;
   rollupTargetFieldKey?: string;
   rollupAgg?: 'count' | 'sum' | 'avg' | 'min' | 'max';
+
+  // Date & Time customization
+  dateFormat?: 'iso' | 'dmy' | 'mdy' | 'long' | 'custom';
+  customDateFormat?: string;
+  timeFormat?: '24h' | '12h' | 'custom';
+  showSeconds?: boolean;
+  minuteStep?: number;
+  allowCustomInput?: boolean;
+  defaultToNow?: boolean;
 }
 
 export interface FieldDef {
@@ -169,6 +178,13 @@ export interface LibraryDef {
   kanbanFieldKey?: string;
   calendarFieldKey?: string;
   fields: FieldDef[];
+  formCss?: string;
+  formTheme?: {
+    bgColor?: string;
+    accentColor?: string;
+    labelColor?: string;
+    borderRadius?: string;
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -183,7 +199,26 @@ export interface RecordRow {
 export interface FilterCondition {
   id: string;
   fieldKey: string;
-  op: 'contains' | 'eq' | 'neq' | 'gt' | 'lt' | 'is_empty' | 'is_not_empty';
+  op:
+    | 'contains'
+    | 'eq'
+    | 'neq'
+    | 'gt'
+    | 'lt'
+    | 'is_empty'
+    | 'is_not_empty'
+    | 'today'
+    | 'yesterday'
+    | 'this_week'
+    | 'last_week'
+    | 'this_month'
+    | 'last_month'
+    | 'this_year'
+    | 'last_year'
+    | 'last_7_days'
+    | 'last_30_days'
+    | 'on_or_after'
+    | 'on_or_before';
   value: string;
 }
 

@@ -8,11 +8,13 @@ import {
   BarChart3,
   Calendar as CalendarIcon,
   CheckCircle2,
+  Cloud,
   Columns3,
   KeyRound,
   LayoutGrid,
   Menu,
   Plus,
+  RefreshCw,
   Table2,
   Wrench,
 } from 'lucide-react';
@@ -52,25 +54,25 @@ import { LibraryLockScreen } from './components/LibraryLockScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  SYNC_FILE_NAME,
   SyncEnvelope,
   disconnectDriveSync,
   getCachedDriveToken,
-  initDriveAuth,
   pullFromGoogleDrive,
   pushToGoogleDrive,
+  setCachedDriveFileId,
   signInForDriveSync,
 } from './services/googleDriveSync';
-
-const STORAGE_KEYS = {
-  libraries: 'fb_v2_libraries',
-  records: 'fb_v2_records',
-  charts: 'fb_v2_charts',
-  backups: 'fb_v2_backups',
-  activity: 'fb_v2_activity',
-  theme: 'fb_v2_theme',
-  driveAutoSync: 'fb_v2_drive_autosync',
-  driveLastSynced: 'fb_v2_drive_last_sync',
-};
+import {
+  STORAGE_KEYS,
+  ensureSchemaVersion,
+  hasExistingLocalData,
+  loadLocalJson,
+  loadSnapshotFromIdb,
+  requestPersistentStorage,
+  saveLocalJson,
+  saveSnapshotToIdb,
+} from './utils/persistence';
 
 function getInitialPageFromUrl(): WorkspacePage {
   try {
@@ -85,24 +87,6 @@ function getInitialPageFromUrl(): WorkspacePage {
   return 'home';
 }
 
-function loadJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveJson<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
 const VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'table', label: 'Table', icon: <Table2 className="w-3.5 h-3.5" /> },
   { id: 'kanban', label: 'Board', icon: <Columns3 className="w-3.5 h-3.5" /> },
@@ -113,28 +97,36 @@ const VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> =
 
 export default function App() {
   const [libraries, setLibraries] = useState<LibraryDef[]>(() =>
-    loadJson<LibraryDef[]>(STORAGE_KEYS.libraries, INITIAL_LIBRARIES)
+    loadLocalJson<LibraryDef[]>(STORAGE_KEYS.libraries, INITIAL_LIBRARIES)
   );
   const [recordsByLibrary, setRecordsByLibrary] = useState<Record<string, RecordRow[]>>(() =>
-    loadJson<Record<string, RecordRow[]>>(STORAGE_KEYS.records, INITIAL_RECORDS)
+    loadLocalJson<Record<string, RecordRow[]>>(STORAGE_KEYS.records, INITIAL_RECORDS)
   );
   const [savedCharts, setSavedCharts] = useState<SavedChartDef[]>(() =>
-    loadJson<SavedChartDef[]>(STORAGE_KEYS.charts, [])
+    loadLocalJson<SavedChartDef[]>(STORAGE_KEYS.charts, [])
   );
   const [backups, setBackups] = useState<WorkspaceBackup[]>(() =>
-    loadJson<WorkspaceBackup[]>(STORAGE_KEYS.backups, [])
+    loadLocalJson<WorkspaceBackup[]>(STORAGE_KEYS.backups, [])
   );
   const [activity, setActivity] = useState<ActivityEntry[]>(() =>
-    loadJson<ActivityEntry[]>(STORAGE_KEYS.activity, [])
+    loadLocalJson<ActivityEntry[]>(STORAGE_KEYS.activity, [])
   );
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.theme);
-    if (saved) return saved === 'dark';
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.theme);
+      if (saved) return saved === 'dark';
+    } catch {
+      // ignore
+    }
     return false;
   });
 
   // Navigation & UI state
   const [activePage, setActivePage] = useState<WorkspacePage>(getInitialPageFromUrl);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'appearance'
+  >('libraries');
+  const [settingsKey, setSettingsKey] = useState(0);
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ViewMode>('table');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -166,18 +158,20 @@ export default function App() {
     includeAttachments: boolean;
   } | null>(null);
 
-  // Online status & optional Google Drive Device Sync (token kept strictly in memory)
+  // Online status & optional manual Google Drive Sync (token kept strictly in memory)
   const isOnline = useOnlineStatus();
-  const [driveUserEmail, setDriveUserEmail] = useState<string | null>(null);
-  const [driveConnected, setDriveConnected] = useState(false);
-  const [driveAutoSync, setDriveAutoSync] = useState<boolean>(() => {
+  const [driveUserEmail, setDriveUserEmail] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEYS.driveAutoSync) === 'true';
+      return localStorage.getItem(STORAGE_KEYS.driveUserEmail);
     } catch {
-      return false;
+      return null;
     }
   });
+  const [driveConnected, setDriveConnected] = useState(false);
   const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveSyncStatus, setDriveSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'expired' | 'error'
+  >('idle');
   const [driveLastSynced, setDriveLastSynced] = useState<string | null>(() => {
     try {
       return localStorage.getItem(STORAGE_KEYS.driveLastSynced);
@@ -185,12 +179,18 @@ export default function App() {
       return null;
     }
   });
+  const [driveFileId, setDriveFileId] = useState<string | null>(() => {
+    try {
+      const id = localStorage.getItem(STORAGE_KEYS.driveFileId);
+      if (id) setCachedDriveFileId(id);
+      return id;
+    } catch {
+      return null;
+    }
+  });
   const [driveError, setDriveError] = useState<string | null>(null);
 
-  const skipNextAutoPushRef = useRef(false);
-  const pendingSyncRef = useRef(false);
-  const dataChangedRef = useRef(false);
-  const initialMountRef = useRef(true);
+  const idbHydratedRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -206,40 +206,74 @@ export default function App() {
     };
   }, []);
 
-  // Persist to localStorage
-  useEffect(() => saveJson(STORAGE_KEYS.libraries, libraries), [libraries]);
-  useEffect(() => saveJson(STORAGE_KEYS.records, recordsByLibrary), [recordsByLibrary]);
-  useEffect(() => saveJson(STORAGE_KEYS.charts, savedCharts), [savedCharts]);
-  useEffect(() => saveJson(STORAGE_KEYS.backups, backups), [backups]);
-  useEffect(() => saveJson(STORAGE_KEYS.activity, activity), [activity]);
+  // Versioned persistence bootstrap: request persistent storage & recover from IndexedDB if localStorage was cleared by an app update
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.driveAutoSync, driveAutoSync ? 'true' : 'false');
-    } catch {
-      // ignore
+    ensureSchemaVersion();
+    void requestPersistentStorage();
+
+    if (!hasExistingLocalData()) {
+      void loadSnapshotFromIdb<
+        LibraryDef[],
+        Record<string, RecordRow[]>,
+        SavedChartDef[],
+        WorkspaceBackup[],
+        ActivityEntry[]
+      >().then((snap) => {
+        if (snap && Array.isArray(snap.libraries) && snap.libraries.length > 0 && snap.recordsByLibrary) {
+          setLibraries(snap.libraries);
+          setRecordsByLibrary(snap.recordsByLibrary);
+          setSavedCharts(snap.savedCharts || []);
+          setBackups(snap.backups || []);
+          setActivity(snap.activity || []);
+        }
+        idbHydratedRef.current = true;
+      });
+    } else {
+      idbHydratedRef.current = true;
     }
-  }, [driveAutoSync]);
+  }, []);
+
+  // Persist to localStorage (fast synchronous writes)
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.libraries, libraries);
+  }, [libraries]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.records, recordsByLibrary);
+  }, [recordsByLibrary]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.charts, savedCharts);
+  }, [savedCharts]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.backups, backups);
+  }, [backups]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.activity, activity);
+  }, [activity]);
+
+  // Debounced full snapshot mirror to IndexedDB (survives releases & larger attachments beyond localStorage quota)
+  useEffect(() => {
+    if (!idbHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveSnapshotToIdb({
+        libraries,
+        recordsByLibrary,
+        savedCharts,
+        backups,
+        activity,
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [libraries, recordsByLibrary, savedCharts, backups, activity]);
 
   // Apply Tailwind v4 dark class
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
-    localStorage.setItem(STORAGE_KEYS.theme, darkMode ? 'dark' : 'light');
+    try {
+      localStorage.setItem(STORAGE_KEYS.theme, darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
   }, [darkMode]);
-
-  // Initialize Firebase Drive Auth listener on mount
-  useEffect(() => {
-    const unsub = initDriveAuth(
-      (user) => {
-        setDriveConnected(true);
-        setDriveUserEmail(user.email || null);
-      },
-      () => {
-        setDriveConnected(false);
-        setDriveUserEmail(null);
-      }
-    );
-    return unsub;
-  }, []);
 
   const activeLibrary = useMemo(
     () => libraries.find((l) => l.id === activeLibraryId) || null,
@@ -299,86 +333,110 @@ export default function App() {
     link.href = `${window.location.origin}${window.location.pathname}${query}`;
   }, [activePage, activeLibrary]);
 
-  /* ---- Google Drive Sync ---- */
+  /* ---- Manual Google Drive Sync (user's own account, drive.file scope) ---- */
 
-  const handlePushDrive = useCallback(
-    async (silent = false) => {
-      const token = getCachedDriveToken();
-      if (!token) {
-        if (!silent) {
-          setDriveConnected(false);
-          setDriveError('Google Drive session expired. Please sign in again to sync.');
-        }
-        return;
+  const persistDriveMeta = (fileId: string | null, syncedAt: string | null, email?: string | null) => {
+    try {
+      if (fileId) localStorage.setItem(STORAGE_KEYS.driveFileId, fileId);
+      else localStorage.removeItem(STORAGE_KEYS.driveFileId);
+      if (syncedAt) localStorage.setItem(STORAGE_KEYS.driveLastSynced, syncedAt);
+      if (email !== undefined) {
+        if (email) localStorage.setItem(STORAGE_KEYS.driveUserEmail, email);
+        else localStorage.removeItem(STORAGE_KEYS.driveUserEmail);
       }
-      if (!isOnline) {
-        pendingSyncRef.current = true;
-        if (!silent) setDriveError('You are offline. Changes will sync when back online.');
-        return;
+    } catch {
+      // ignore
+    }
+  };
+
+  const openSyncSettings = useCallback(() => {
+    setSettingsInitialTab('sync');
+    setSettingsKey((k) => k + 1);
+    setActivePage('settings');
+    setActiveLibraryId(null);
+    setDrawerState(null);
+    setMobileMenuOpen(false);
+  }, []);
+
+  const handlePushDrive = useCallback(async () => {
+    const token = getCachedDriveToken();
+    if (!token) {
+      setDriveConnected(false);
+      setDriveSyncStatus('expired');
+      setDriveError('Google Drive authorization expired. Please reconnect your Google account to sync.');
+      showToast('Reconnect Google Drive to sync');
+      return;
+    }
+    if (!isOnline) {
+      setDriveSyncStatus('error');
+      setDriveError('You are offline. Reconnect to the internet and tap Sync again.');
+      showToast('Offline — cannot sync right now');
+      return;
+    }
+    setDriveSyncing(true);
+    setDriveSyncStatus('syncing');
+    setDriveError(null);
+    try {
+      const envelope: SyncEnvelope = {
+        version: 2,
+        updatedAt: new Date().toISOString(),
+        libraries,
+        recordsByLibrary,
+        savedCharts,
+      };
+      const res = await pushToGoogleDrive(token, envelope, driveFileId);
+      setDriveFileId(res.fileId);
+      setDriveLastSynced(res.modifiedTime);
+      setDriveSyncStatus('synced');
+      persistDriveMeta(res.fileId, res.modifiedTime);
+      showToast('Synced to your Google Drive');
+      logActivity('backup', `Synced ${SYNC_FILE_NAME} to Google Drive`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sync failed.';
+      if (msg === 'AUTH_EXPIRED') {
+        setDriveConnected(false);
+        setDriveSyncStatus('expired');
+        setDriveError('Google Drive session expired. Click Reconnect to authorize again.');
+        showToast('Google Drive session expired — reconnect to sync');
+      } else {
+        setDriveSyncStatus('error');
+        setDriveError(msg);
+        showToast(msg);
       }
-      setDriveSyncing(true);
-      setDriveError(null);
-      try {
-        const envelope: SyncEnvelope = {
-          version: 1,
-          updatedAt: new Date().toISOString(),
-          libraries,
-          recordsByLibrary,
-          savedCharts,
-        };
-        const res = await pushToGoogleDrive(token, envelope);
-        setDriveLastSynced(res.modifiedTime);
-        pendingSyncRef.current = false;
-        try {
-          localStorage.setItem(STORAGE_KEYS.driveLastSynced, res.modifiedTime);
-        } catch {
-          // ignore
-        }
-        if (!silent) {
-          showToast('Synced workspace to Google Drive');
-          logActivity('backup', 'Pushed workspace to Google Drive');
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Sync upload failed.';
-        if (msg === 'AUTH_EXPIRED') {
-          setDriveConnected(false);
-          setDriveError('Google Drive session expired. Please sign in again to resume syncing.');
-        } else {
-          setDriveError(msg);
-          if (!silent) showToast(msg);
-        }
-      } finally {
-        setDriveSyncing(false);
-      }
-    },
-    [isOnline, libraries, recordsByLibrary, savedCharts, logActivity, showToast]
-  );
+    } finally {
+      setDriveSyncing(false);
+    }
+  }, [isOnline, libraries, recordsByLibrary, savedCharts, driveFileId, logActivity, showToast]);
 
   const handlePullDrive = useCallback(async () => {
     const token = getCachedDriveToken();
     if (!token) {
       setDriveConnected(false);
-      setDriveError('Google Drive session expired. Please sign in again to pull data.');
+      setDriveSyncStatus('expired');
+      setDriveError('Google Drive authorization expired. Please reconnect your Google account to load your data.');
       return;
     }
     if (!isOnline) {
-      setDriveError('You are offline. Connect to the internet to pull from Google Drive.');
+      setDriveSyncStatus('error');
+      setDriveError('You are offline. Connect to the internet to load from Google Drive.');
       return;
     }
     setDriveSyncing(true);
+    setDriveSyncStatus('syncing');
     setDriveError(null);
     try {
-      const env = await pullFromGoogleDrive(token);
-      if (!env || !Array.isArray(env.libraries) || !env.recordsByLibrary) {
-        showToast('No sync file found in Google Drive yet.');
+      const pulled = await pullFromGoogleDrive(token, driveFileId);
+      if (!pulled || !pulled.envelope || !Array.isArray(pulled.envelope.libraries) || !pulled.envelope.recordsByLibrary) {
+        setDriveSyncStatus('idle');
+        showToast(`No ${SYNC_FILE_NAME} file found in your Google Drive yet.`);
         return;
       }
-      // Save safety backup before replacing local workspace
+      // Always save a local safety backup before replacing local workspace
       const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
       const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
       const safety: WorkspaceBackup = {
         id: uid('bkp'),
-        label: 'Pre-Drive-pull safety backup',
+        label: 'Pre-Drive-load safety backup',
         createdAt: new Date().toISOString(),
         checksum: computeChecksum(payload),
         libraryCount: libraries.length,
@@ -387,83 +445,110 @@ export default function App() {
       };
       setBackups((prev) => [safety, ...prev].slice(0, 15));
 
-      skipNextAutoPushRef.current = true;
-      setLibraries(env.libraries as LibraryDef[]);
-      setRecordsByLibrary(env.recordsByLibrary as Record<string, RecordRow[]>);
-      setSavedCharts((env.savedCharts as SavedChartDef[]) || []);
+      setLibraries(pulled.envelope.libraries as LibraryDef[]);
+      setRecordsByLibrary(pulled.envelope.recordsByLibrary as Record<string, RecordRow[]>);
+      setSavedCharts((pulled.envelope.savedCharts as SavedChartDef[]) || []);
       setActiveLibraryId(null);
       setActivePage('home');
       setDrawerState(null);
 
-      const stamp = env.updatedAt || new Date().toISOString();
+      const stamp = pulled.modifiedTime || pulled.envelope.updatedAt || new Date().toISOString();
+      setDriveFileId(pulled.fileId);
       setDriveLastSynced(stamp);
-      pendingSyncRef.current = false;
-      try {
-        localStorage.setItem(STORAGE_KEYS.driveLastSynced, stamp);
-      } catch {
-        // ignore
-      }
-      showToast('Pulled workspace from Google Drive');
-      logActivity('backup', 'Pulled workspace from Google Drive');
+      setDriveSyncStatus('synced');
+      persistDriveMeta(pulled.fileId, stamp);
+      showToast('Loaded workspace from your Google Drive');
+      logActivity('backup', `Loaded ${SYNC_FILE_NAME} from Google Drive`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sync download failed.';
+      const msg = err instanceof Error ? err.message : 'Load from Drive failed.';
       if (msg === 'AUTH_EXPIRED') {
         setDriveConnected(false);
-        setDriveError('Google Drive session expired. Please sign in again.');
+        setDriveSyncStatus('expired');
+        setDriveError('Google Drive session expired. Click Reconnect to authorize again.');
       } else {
+        setDriveSyncStatus('error');
         setDriveError(msg);
         showToast(msg);
       }
     } finally {
       setDriveSyncing(false);
     }
-  }, [isOnline, libraries, recordsByLibrary, savedCharts, logActivity, showToast]);
+  }, [isOnline, libraries, recordsByLibrary, savedCharts, driveFileId, logActivity, showToast]);
 
   const handleConnectDrive = useCallback(async () => {
     setDriveSyncing(true);
+    setDriveSyncStatus('syncing');
     setDriveError(null);
     try {
-      const { user, accessToken } = await signInForDriveSync();
+      const { email, accessToken } = await signInForDriveSync();
       setDriveConnected(true);
-      setDriveUserEmail(user.email || null);
-      setDriveAutoSync(true);
-      showToast(`Connected Google Drive (${user.email || 'account'})`);
-
-      // Check if an existing sync file is present in appDataFolder
+      setDriveUserEmail(email);
       try {
-        const existing = await pullFromGoogleDrive(accessToken);
-        if (existing) {
-          showToast('Cloud copy found on Drive — Pull or Push from Device Sync.');
-        } else {
-          const envelope: SyncEnvelope = {
-            version: 1,
-            updatedAt: new Date().toISOString(),
-            libraries,
-            recordsByLibrary,
-            savedCharts,
-          };
-          const res = await pushToGoogleDrive(accessToken, envelope);
-          setDriveLastSynced(res.modifiedTime);
-          try {
-            localStorage.setItem(STORAGE_KEYS.driveLastSynced, res.modifiedTime);
-          } catch {
-            // ignore
-          }
-          showToast('Initial workspace synced to Google Drive');
-          logActivity('backup', 'Initialized Google Drive device sync');
-        }
+        localStorage.setItem(STORAGE_KEYS.driveEnabled, 'true');
+        if (email) localStorage.setItem(STORAGE_KEYS.driveUserEmail, email);
       } catch {
-        // Connected cleanly; user can trigger manual sync if needed
+        // ignore
+      }
+
+      // Per spec: on connect, load the file if it exists; otherwise create it from current local data.
+      const existing = await pullFromGoogleDrive(accessToken, driveFileId);
+      if (existing && existing.envelope && Array.isArray(existing.envelope.libraries) && existing.envelope.recordsByLibrary) {
+        const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
+        const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
+        const safety: WorkspaceBackup = {
+          id: uid('bkp'),
+          label: 'Pre-connect safety backup',
+          createdAt: new Date().toISOString(),
+          checksum: computeChecksum(payload),
+          libraryCount: libraries.length,
+          recordCount: totalRecs,
+          payload,
+        };
+        setBackups((prev) => [safety, ...prev].slice(0, 15));
+
+        setLibraries(existing.envelope.libraries as LibraryDef[]);
+        setRecordsByLibrary(existing.envelope.recordsByLibrary as Record<string, RecordRow[]>);
+        setSavedCharts((existing.envelope.savedCharts as SavedChartDef[]) || []);
+
+        const stamp = existing.modifiedTime || existing.envelope.updatedAt || new Date().toISOString();
+        setDriveFileId(existing.fileId);
+        setDriveLastSynced(stamp);
+        setDriveSyncStatus('synced');
+        persistDriveMeta(existing.fileId, stamp, email);
+        showToast(`Connected & loaded ${SYNC_FILE_NAME} (${email || 'Google'})`);
+        logActivity('backup', `Connected Google Drive & loaded ${SYNC_FILE_NAME}`);
+      } else {
+        const envelope: SyncEnvelope = {
+          version: 2,
+          updatedAt: new Date().toISOString(),
+          libraries,
+          recordsByLibrary,
+          savedCharts,
+        };
+        const created = await pushToGoogleDrive(accessToken, envelope, null);
+        setDriveFileId(created.fileId);
+        setDriveLastSynced(created.modifiedTime);
+        setDriveSyncStatus('synced');
+        persistDriveMeta(created.fileId, created.modifiedTime, email);
+        showToast(`Connected & created ${SYNC_FILE_NAME} in your Drive`);
+        logActivity('backup', `Created ${SYNC_FILE_NAME} in Google Drive`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not sign in with Google.';
-      if (!/popup-closed-by-user/i.test(msg)) {
+      const msg = err instanceof Error ? err.message : 'Could not connect Google Drive.';
+      if (/popup-closed-by-user/i.test(msg)) {
+        setDriveSyncStatus('idle');
+      } else if (msg === 'AUTH_EXPIRED') {
+        setDriveConnected(false);
+        setDriveSyncStatus('expired');
+        setDriveError('Google Drive authorization expired. Please connect again.');
+      } else {
+        setDriveSyncStatus('error');
         setDriveError(msg);
       }
     } finally {
       setDriveSyncing(false);
     }
-  }, [libraries, recordsByLibrary, savedCharts, logActivity, showToast]);
+  }, [libraries, recordsByLibrary, savedCharts, driveFileId, logActivity, showToast]);
 
   const handleDisconnectDrive = useCallback(async () => {
     try {
@@ -471,44 +556,31 @@ export default function App() {
     } finally {
       setDriveConnected(false);
       setDriveUserEmail(null);
+      setDriveFileId(null);
+      setDriveSyncStatus('idle');
       setDriveError(null);
-      pendingSyncRef.current = false;
-      showToast('Disconnected Google Drive sync');
+      persistDriveMeta(null, null, null);
+      try {
+        localStorage.removeItem(STORAGE_KEYS.driveEnabled);
+      } catch {
+        // ignore
+      }
+      showToast('Disconnected Google Drive');
     }
   }, [showToast]);
 
-  // Debounced auto-sync when online after local data changes
-  useEffect(() => {
-    if (initialMountRef.current) {
-      initialMountRef.current = false;
+  const handleLibraryManualSync = useCallback(() => {
+    if (!driveConnected) {
+      openSyncSettings();
+      showToast(
+        driveSyncStatus === 'expired'
+          ? 'Reconnect Google Drive to sync'
+          : 'Connect your Google Drive to sync manually'
+      );
       return;
     }
-    if (skipNextAutoPushRef.current) {
-      skipNextAutoPushRef.current = false;
-      return;
-    }
-    dataChangedRef.current = true;
-    if (!driveConnected || !driveAutoSync) return;
-    if (!isOnline) {
-      pendingSyncRef.current = true;
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (dataChangedRef.current) {
-        dataChangedRef.current = false;
-        void handlePushDrive(true);
-      }
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [libraries, recordsByLibrary, savedCharts, driveConnected, driveAutoSync, isOnline, handlePushDrive]);
-
-  // Automatically flush pending sync when coming back online
-  useEffect(() => {
-    if (isOnline && driveConnected && driveAutoSync && pendingSyncRef.current) {
-      pendingSyncRef.current = false;
-      void handlePushDrive(true);
-    }
-  }, [isOnline, driveConnected, driveAutoSync, handlePushDrive]);
+    void handlePushDrive();
+  }, [driveConnected, driveSyncStatus, openSyncSettings, handlePushDrive, showToast]);
 
   /* ---- Navigation ---- */
 
@@ -805,7 +877,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="h-[100dvh] w-full max-w-[100vw] overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {/* Persistent left library rail */}
       <WorkspaceSidebar
         libraries={libraries}
@@ -815,7 +887,13 @@ export default function App() {
         darkMode={darkMode}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        onNavigate={handleNavigate}
+        onNavigate={(page) => {
+          if (page === 'settings') {
+            setSettingsInitialTab('libraries');
+            setSettingsKey((k) => k + 1);
+          }
+          handleNavigate(page);
+        }}
         onSelectLibrary={handleSelectLibrary}
         onOpenNewLibrary={() => {
           setNewLibTemplateId(null);
@@ -825,10 +903,13 @@ export default function App() {
       />
 
       {/* Main area */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        {/* Inline offline banner (never overlaps sidebar or footer controls) */}
+        <OfflineIndicator />
+
         {/* Mobile top strip when not on a library header */}
         {activePage !== 'library' && (
-          <div className="lg:hidden h-12 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 shrink-0">
+          <div className="lg:hidden h-12 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -891,7 +972,7 @@ export default function App() {
           ) : (
             <div className="flex-1 flex flex-col min-h-0">
               {/* Sleek single-row Ninox header */}
-              <header className="h-14 px-3 sm:px-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-3 shrink-0">
+              <header className="h-14 px-2.5 sm:px-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
@@ -901,7 +982,7 @@ export default function App() {
                   <Menu className="w-5 h-5" />
                 </button>
 
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
                   <div
                     className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
                     style={{ backgroundColor: activeLibrary.color }}
@@ -917,7 +998,7 @@ export default function App() {
                       Libraries
                     </button>
                     <span className="hidden sm:inline text-[var(--text-faint)]">/</span>
-                    <h1 className="text-[15.5px] font-bold tracking-tight text-[var(--text-primary)] truncate">
+                    <h1 className="text-[14.5px] sm:text-[15.5px] font-bold tracking-tight text-[var(--text-primary)] truncate">
                       {activeLibrary.name}
                     </h1>
                   </div>
@@ -948,7 +1029,30 @@ export default function App() {
                   })}
                 </nav>
 
-                <div className="ml-auto flex items-center gap-2 shrink-0">
+                <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={driveSyncing}
+                    onClick={handleLibraryManualSync}
+                    className={`h-8 px-2 sm:px-2.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                      driveConnected
+                        ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90'
+                        : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                    title={
+                      driveConnected
+                        ? `Sync "${activeLibrary.name}" & workspace to Google Drive`
+                        : 'Connect Google Drive to sync manually'
+                    }
+                    aria-label="Sync library to Google Drive"
+                  >
+                    {driveSyncing ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">{driveSyncing ? 'Syncing…' : 'Sync'}</span>
+                  </button>
                   {activeLibrary.passwordHash && (
                     <button
                       type="button"
@@ -960,7 +1064,7 @@ export default function App() {
                         });
                         setDrawerState(null);
                       }}
-                      className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      className="h-8 px-2 sm:px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
                       title="Lock this library"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
@@ -970,7 +1074,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setDesignerLibId(activeLibrary.id)}
-                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    className="h-8 px-2 sm:px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
                     title="Edit fields and library settings"
                   >
                     <Wrench className="w-3.5 h-3.5" />
@@ -985,7 +1089,8 @@ export default function App() {
                         isNew: true,
                       })
                     }
-                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+                    className="h-8 px-2.5 sm:px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+                    aria-label={`New ${activeLibrary.singularName}`}
                   >
                     <Plus className="w-4 h-4" />
                     <span className="hidden sm:inline">New {activeLibrary.singularName}</span>
@@ -1145,6 +1250,8 @@ export default function App() {
         {/* SETTINGS */}
         {activePage === 'settings' && (
           <WorkspaceSettings
+            key={settingsKey}
+            initialTab={settingsInitialTab}
             libraries={libraries}
             records={recordsByLibrary}
             backups={backups}
@@ -1161,15 +1268,15 @@ export default function App() {
             onResetWorkspace={handleResetWorkspace}
             driveUserEmail={driveUserEmail}
             driveConnected={driveConnected}
-            driveAutoSync={driveAutoSync}
             driveSyncing={driveSyncing}
+            driveSyncStatus={driveSyncStatus}
             driveLastSynced={driveLastSynced}
             driveError={driveError}
+            driveFileName={SYNC_FILE_NAME}
             isOnline={isOnline}
             onConnectDrive={handleConnectDrive}
             onDisconnectDrive={handleDisconnectDrive}
-            onToggleDriveAutoSync={() => setDriveAutoSync((v) => !v)}
-            onPushDrive={() => handlePushDrive(false)}
+            onPushDrive={handlePushDrive}
             onPullDrive={handlePullDrive}
           />
         )}
@@ -1235,9 +1342,6 @@ export default function App() {
           onCreate={handleCreateLibrary}
         />
       )}
-      {/* Offline indicator banner */}
-      <OfflineIndicator />
-
       {/* Transient toast notification */}
       {toast && (
         <div
