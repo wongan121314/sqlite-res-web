@@ -227,6 +227,7 @@ export interface FieldOptions {
   // Optional input tiles
   enableVoiceInput?: boolean;
   enableColorTile?: boolean;
+  enableContactPicker?: boolean;
 
   // Lookup (pulls column from a related record)
   lookupRelationKey?: string;

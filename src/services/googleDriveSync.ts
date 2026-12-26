@@ -18,9 +18,12 @@
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const SYNC_FILE_NAME = 'fieldbase-database.json';
+export const SYNC_FILES_FOLDER_NAME = 'Fieldbase Files';
 
 const DRIVE_APP_PROP_KEY = 'fieldbaseApp';
 const DRIVE_APP_PROP_VAL = 'true';
+const DRIVE_FOLDER_PROP_KEY = 'fieldbaseFilesFolder';
+const DRIVE_ATT_PROP_KEY = 'fieldbaseAttachmentId';
 const DRIVE_AUTH_STORAGE_KEY = 'fb_v2_drive_auth_session';
 // Google OAuth access tokens typically last 60 min; treat as expired slightly early.
 const DEFAULT_TOKEN_TTL_MS = 55 * 60 * 1000;
@@ -36,6 +39,7 @@ let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedExpiresAt = 0;
 let cachedFileId: string | null = null;
+let cachedFilesFolderId: string | null = null;
 
 function readStoredSession(): StoredDriveSession | null {
   if (typeof localStorage === 'undefined') return null;
@@ -68,12 +72,28 @@ function writeStoredSession(session: StoredDriveSession | null): void {
   }
 }
 
+export interface SyncedFileEntry {
+  /** Unique local attachment ID (e.g. `att_1735..._abc1234`). */
+  id: string;
+  /** Google Drive file ID inside `Fieldbase Files`. */
+  driveFileId: string;
+  /** Stored Drive filename keeping original extension: `<unique-id>.<ext>`. */
+  driveFileName: string;
+  /** Original human-readable filename (e.g. `Bless All.mp3`). */
+  originalName: string;
+  mime: string;
+  size: number;
+  updatedAt: string;
+}
+
 export interface SyncEnvelope {
   version: number;
   updatedAt: string;
   libraries: unknown[];
   recordsByLibrary: Record<string, unknown[]>;
   savedCharts?: unknown[];
+  filesFolderId?: string | null;
+  fileManifest?: Record<string, SyncedFileEntry>;
   tombstones?: {
     libraries: Record<string, string>;
     records: Record<string, string>;
@@ -111,6 +131,14 @@ export function setCachedDriveFileId(fileId: string | null): void {
 
 export function getCachedDriveFileId(): string | null {
   return cachedFileId;
+}
+
+export function setCachedDriveFilesFolderId(folderId: string | null): void {
+  cachedFilesFolderId = folderId;
+}
+
+export function getCachedDriveFilesFolderId(): string | null {
+  return cachedFilesFolderId;
 }
 
 export function getCachedDriveToken(): string | null {
@@ -202,6 +230,7 @@ export async function signInForDriveSync(options?: DriveSignInOptions): Promise<
 export async function disconnectDriveSync(): Promise<void> {
   clearCachedDriveToken();
   cachedFileId = null;
+  cachedFilesFolderId = null;
   if (!firebaseCtxPromise) return;
   try {
     const { auth } = await loadFirebaseAuth();
@@ -353,4 +382,273 @@ export async function pushToGoogleDrive(
     fileId: created.id,
     modifiedTime: created.modifiedTime || envelope.updatedAt,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Dedicated Folder Attachment Sync (unique-id.ext + lazy download)           */
+/* -------------------------------------------------------------------------- */
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  heic: 'image/heic',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  log: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  json: 'application/json',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  rtf: 'application/rtf',
+  zip: 'application/zip',
+};
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/flac': 'flac',
+  'audio/webm': 'webm',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv',
+  'application/pdf': 'pdf',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/csv': 'csv',
+  'application/json': 'json',
+  'application/zip': 'zip',
+};
+
+export function inferMimeFromFilename(name?: string, fallbackMime?: string): string {
+  const fb = (fallbackMime || '').trim().toLowerCase();
+  if (fb && fb !== 'application/octet-stream') return fb;
+  const match = (name || '').toLowerCase().match(/\.([a-z0-9]{1,8})$/);
+  if (match && EXT_TO_MIME[match[1]]) return EXT_TO_MIME[match[1]];
+  return fb || 'application/octet-stream';
+}
+
+export function buildDriveAttachmentFilename(
+  id: string,
+  originalName?: string,
+  mime?: string
+): string {
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const extMatch = (originalName || '').toLowerCase().match(/\.([a-z0-9]{1,8})$/);
+  if (extMatch) return `${safeId}.${extMatch[1]}`;
+  const cleanMime = (mime || '').split(';')[0].trim().toLowerCase();
+  if (MIME_TO_EXT[cleanMime]) return `${safeId}.${MIME_TO_EXT[cleanMime]}`;
+  return `${safeId}.bin`;
+}
+
+/**
+ * Finds or creates the single `Fieldbase Files` folder in the user's Google Drive.
+ */
+export async function findOrCreateFilesFolder(
+  token: string,
+  knownFolderId?: string | null
+): Promise<string> {
+  const candidate = knownFolderId || cachedFilesFolderId;
+  if (candidate) {
+    const check = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(candidate)}?fields=id,trashed,mimeType`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (check.status === 401) {
+      clearCachedDriveToken();
+      throw new Error('AUTH_EXPIRED');
+    }
+    if (check.ok) {
+      const meta = (await check.json()) as { id: string; trashed?: boolean; mimeType?: string };
+      if (!meta.trashed && meta.mimeType === 'application/vnd.google-apps.folder') {
+        cachedFilesFolderId = meta.id;
+        return meta.id;
+      }
+    }
+    cachedFilesFolderId = null;
+  }
+
+  const query =
+    `mimeType='application/vnd.google-apps.folder' and trashed=false and ` +
+    `appProperties has { key='${DRIVE_FOLDER_PROP_KEY}' and value='true' }`;
+  const listRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&orderBy=createdTime%20asc&pageSize=1&fields=files(id,name)`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!listRes.ok) {
+    await handleDriveResponseError(listRes, 'find your Fieldbase Files folder');
+  }
+  const listData = (await listRes.json()) as { files?: Array<{ id: string }> };
+  if (listData.files?.[0]?.id) {
+    cachedFilesFolderId = listData.files[0].id;
+    return cachedFilesFolderId;
+  }
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: SYNC_FILES_FOLDER_NAME,
+      mimeType: 'application/vnd.google-apps.folder',
+      description: 'Synced attachments for Fieldbase Database Manager (unique-id.extension).',
+      appProperties: {
+        [DRIVE_APP_PROP_KEY]: DRIVE_APP_PROP_VAL,
+        [DRIVE_FOLDER_PROP_KEY]: 'true',
+      },
+    }),
+  });
+  if (!createRes.ok) {
+    await handleDriveResponseError(createRes, 'create your Fieldbase Files folder');
+  }
+  const created = (await createRes.json()) as { id: string };
+  cachedFilesFolderId = created.id;
+  return created.id;
+}
+
+/**
+ * Checks if an attachment with this unique ID already exists inside the folder to avoid duplicates.
+ */
+async function findExistingAttachmentInDrive(
+  token: string,
+  folderId: string,
+  attachmentId: string
+): Promise<{ id: string; name: string } | null> {
+  const safeId = attachmentId.replace(/'/g, '');
+  const query =
+    `'${folderId}' in parents and trashed=false and ` +
+    `appProperties has { key='${DRIVE_ATT_PROP_KEY}' and value='${safeId}' }`;
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&pageSize=1&fields=files(id,name)`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as { files?: Array<{ id: string; name: string }> };
+  return data.files?.[0] || null;
+}
+
+/**
+ * Uploads a raw binary attachment Blob to `Fieldbase Files` named `<unique-id>.<ext>`.
+ * Never base64-encodes the payload (uses multipart/related with binary Blob part).
+ */
+export async function uploadAttachmentToDrive(
+  token: string,
+  folderId: string,
+  attachmentId: string,
+  blob: Blob,
+  originalName: string,
+  mime?: string
+): Promise<SyncedFileEntry> {
+  const resolvedMime = inferMimeFromFilename(originalName, mime || blob.type);
+  const driveFileName = buildDriveAttachmentFilename(attachmentId, originalName, resolvedMime);
+  const existing = await findExistingAttachmentInDrive(token, folderId, attachmentId);
+
+  if (existing) {
+    return {
+      id: attachmentId,
+      driveFileId: existing.id,
+      driveFileName: existing.name || driveFileName,
+      originalName,
+      mime: resolvedMime,
+      size: blob.size,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const meta = {
+    name: driveFileName,
+    mimeType: resolvedMime,
+    parents: [folderId],
+    description: `Fieldbase attachment: ${originalName}`,
+    appProperties: {
+      [DRIVE_APP_PROP_KEY]: DRIVE_APP_PROP_VAL,
+      [DRIVE_ATT_PROP_KEY]: attachmentId,
+    },
+  };
+
+  // Use native FormData multipart upload so the browser streams raw binary without base64 overhead.
+  const form = new FormData();
+  form.append(
+    'metadata',
+    new Blob([JSON.stringify(meta)], { type: 'application/json; charset=UTF-8' })
+  );
+  form.append('file', blob, driveFileName);
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,mimeType',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: form,
+    }
+  );
+  if (!res.ok) {
+    await handleDriveResponseError(res, `upload attachment "${originalName}"`);
+  }
+  const uploaded = (await res.json()) as { id: string; name?: string; size?: string; mimeType?: string };
+  return {
+    id: attachmentId,
+    driveFileId: uploaded.id,
+    driveFileName: uploaded.name || driveFileName,
+    originalName,
+    mime: resolvedMime,
+    size: blob.size || Number(uploaded.size) || 0,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Lazily downloads a single binary attachment Blob from Google Drive on demand.
+ */
+export async function downloadAttachmentFromDrive(
+  token: string,
+  driveFileId: string,
+  fallbackName?: string,
+  fallbackMime?: string
+): Promise<Blob> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!res.ok) {
+    await handleDriveResponseError(res, 'download this attachment from Google Drive');
+  }
+  const rawBlob = await res.blob();
+  const resolvedMime = inferMimeFromFilename(fallbackName, fallbackMime || rawBlob.type);
+  if (rawBlob.type !== resolvedMime && resolvedMime !== 'application/octet-stream') {
+    return new Blob([rawBlob], { type: resolvedMime });
+  }
+  return rawBlob;
 }

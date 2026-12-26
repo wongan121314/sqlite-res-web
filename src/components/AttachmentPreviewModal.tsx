@@ -3,17 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  CloudDownload,
   Download,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Maximize2,
   Minimize2,
   X,
 } from 'lucide-react';
 import { MediaAsset, formatBytesCompact } from '../types/database';
-import { loadAttachmentBlob } from '../utils/persistence';
+import { inferMimeFromFilename, type SyncedFileEntry } from '../services/googleDriveSync';
+import { resolveDriveFileId, resolveOrDownloadAttachmentBlob } from '../utils/attachmentFetcher';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob | null {
@@ -91,81 +94,129 @@ const OFFICE_EXT_RE = /\.(doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf)$/i;
 export function AttachmentPreviewModal({
   asset,
   fieldLabel,
+  fileManifest,
   onClose,
 }: {
   asset: MediaAsset;
   fieldLabel?: string;
+  fileManifest?: Record<string, SyncedFileEntry>;
   onClose: () => void;
 }) {
   const [sizeMode, setSizeMode] = useState<'compact' | 'fullscreen'>('compact');
+  const [loadState, setLoadState] = useState<
+    'loading' | 'downloading' | 'ready' | 'auth_needed' | 'offline' | 'missing' | 'error'
+  >('loading');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [downloadedFromDrive, setDownloadedFromDrive] = useState(false);
 
   const nameLower = (asset.name || '').toLowerCase();
-  const mime = (asset.mime || '').toLowerCase();
+  const inferredMime = inferMimeFromFilename(asset.name, asset.mime);
+  const [resolvedMime, setResolvedMime] = useState<string>(inferredMime);
+  const mime = (resolvedMime || inferredMime || '').toLowerCase();
   const dataUrl = asset.dataUrl || '';
-  const hasRawRef = Boolean(asset.blob instanceof Blob || asset.id || dataUrl);
+  const hasDriveRef = Boolean(resolveDriveFileId(asset, fileManifest));
 
-  // Resolve Blob URL from in-memory Blob, IndexedDB attachment store, or legacy dataUrl
+  // Resolve Blob URL from in-memory Blob, IndexedDB cache, legacy dataUrl, or lazy Google Drive download
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [decodedBlobText, setDecodedBlobText] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    let createdUrl: string | null = null;
+  const activeUrlRef = React.useRef<string | null>(null);
 
-    const resolveBlob = async () => {
-      let blob: Blob | null = null;
-      if (asset.blob instanceof Blob) {
-        blob = asset.blob;
-      } else if (asset.id) {
-        try {
-          blob = await loadAttachmentBlob(asset.id);
-        } catch {
-          blob = null;
+  const loadAttachment = useCallback(
+    async (interactiveAuth: boolean) => {
+      if (dataUrl && !asset.blob && !asset.id) {
+        const legacyBlob = dataUrlToBlob(dataUrl, inferredMime);
+        if (legacyBlob) {
+          if (activeUrlRef.current) URL.revokeObjectURL(activeUrlRef.current);
+          const url = URL.createObjectURL(legacyBlob);
+          activeUrlRef.current = url;
+          setBlobUrl(url);
+          setResolvedMime(inferMimeFromFilename(asset.name, legacyBlob.type || inferredMime));
+          setLoadState('ready');
+          setLoadError(null);
+          return;
         }
       }
-      if (!blob && dataUrl) {
-        blob = dataUrlToBlob(dataUrl, mime || 'application/octet-stream');
-      }
-      if (!active) return;
-      if (!blob) {
+
+      setLoadError(null);
+      setLoadState(hasDriveRef && interactiveAuth ? 'downloading' : 'loading');
+
+      const res = await resolveOrDownloadAttachmentBlob(asset, {
+        manifest: fileManifest,
+        interactiveAuth,
+      });
+
+      if (!res.ok) {
+        if (dataUrl) {
+          const legacyBlob = dataUrlToBlob(dataUrl, inferredMime);
+          if (legacyBlob) {
+            if (activeUrlRef.current) URL.revokeObjectURL(activeUrlRef.current);
+            const url = URL.createObjectURL(legacyBlob);
+            activeUrlRef.current = url;
+            setBlobUrl(url);
+            setLoadState('ready');
+            return;
+          }
+        }
         setBlobUrl(null);
         setDecodedBlobText(null);
+        setLoadState(
+          res.reason === 'auth_needed'
+            ? 'auth_needed'
+            : res.reason === 'offline'
+              ? 'offline'
+              : res.reason === 'missing'
+                ? 'missing'
+                : 'error'
+        );
+        setLoadError(res.error);
         return;
       }
-      createdUrl = URL.createObjectURL(blob);
-      setBlobUrl(createdUrl);
 
+      if (activeUrlRef.current) URL.revokeObjectURL(activeUrlRef.current);
+      const createdUrl = URL.createObjectURL(res.blob);
+      activeUrlRef.current = createdUrl;
+      setBlobUrl(createdUrl);
+      setResolvedMime(res.mime);
+      setDownloadedFromDrive(res.fromDrive);
+      setLoadState('ready');
+
+      const effectiveMime = (res.mime || '').toLowerCase();
       if (
-        (mime === 'text/markdown' ||
+        (effectiveMime === 'text/markdown' ||
           nameLower.endsWith('.md') ||
-          mime === 'text/csv' ||
+          effectiveMime === 'text/csv' ||
           nameLower.endsWith('.csv') ||
-          (mime.startsWith('text/') && mime !== 'text/html' && mime !== 'text/xml') ||
-          mime === 'application/json' ||
+          (effectiveMime.startsWith('text/') && effectiveMime !== 'text/html' && effectiveMime !== 'text/xml') ||
+          effectiveMime === 'application/json' ||
           nameLower.endsWith('.txt') ||
           nameLower.endsWith('.json') ||
           nameLower.endsWith('.log')) &&
         !dataUrl.startsWith('data:')
       ) {
         try {
-          const text = (await blob.text()).slice(0, 60000);
-          if (active) setDecodedBlobText(text);
+          const text = (await res.blob.text()).slice(0, 60000);
+          setDecodedBlobText(text);
         } catch {
-          if (active) setDecodedBlobText(null);
+          setDecodedBlobText(null);
         }
       } else {
         setDecodedBlobText(null);
       }
-    };
+    },
+    [asset, dataUrl, fileManifest, hasDriveRef, inferredMime, nameLower]
+  );
 
-    void resolveBlob();
+  useEffect(() => {
+    void loadAttachment(false);
     return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
+      if (activeUrlRef.current) {
+        URL.revokeObjectURL(activeUrlRef.current);
+        activeUrlRef.current = null;
+      }
     };
-  }, [asset.id, asset.blob, dataUrl, mime, nameLower]);
+  }, [loadAttachment]);
 
   const resolvedUrl = blobUrl || dataUrl;
-  const hasSource = Boolean(resolvedUrl || hasRawRef);
 
   const isImage = mime.startsWith('image/') && !mime.includes('svg') && Boolean(resolvedUrl);
   const isAudio = mime.startsWith('audio/') && Boolean(resolvedUrl);
@@ -237,7 +288,8 @@ export function AttachmentPreviewModal({
             </h3>
             <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
               {fieldLabel ? `${fieldLabel} · ` : ''}
-              {asset.mime || 'application/octet-stream'} · {formatBytesCompact(asset.size || 0)}
+              {inferredMime || 'application/octet-stream'} · {formatBytesCompact(asset.size || 0)}
+              {downloadedFromDrive ? ' · Cached from Drive' : ''}
             </p>
           </div>
           <button
@@ -383,26 +435,54 @@ export function AttachmentPreviewModal({
             !isPdf &&
             decodedText === null && (
               <div className="text-center space-y-3 max-w-sm px-2">
-                {isOfficeDoc ? (
+                {loadState === 'loading' || loadState === 'downloading' ? (
+                  <Loader2 className="w-10 h-10 mx-auto text-[var(--accent)] animate-spin" />
+                ) : loadState === 'auth_needed' || loadState === 'offline' ? (
+                  <CloudDownload className="w-12 h-12 mx-auto text-[var(--accent)]" />
+                ) : isOfficeDoc ? (
                   <FileSpreadsheet className="w-12 h-12 mx-auto text-[var(--accent)]" />
                 ) : (
                   <FileText className="w-12 h-12 mx-auto text-[var(--text-faint)]" />
                 )}
                 <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                  {isOfficeDoc
-                    ? 'Office document ready to download'
-                    : 'Preview not available for this file type'}
+                  {loadState === 'downloading'
+                    ? 'Downloading from Google Drive…'
+                    : loadState === 'loading'
+                      ? 'Loading attachment…'
+                      : loadState === 'auth_needed'
+                        ? 'Download this file from Google Drive'
+                        : loadState === 'offline'
+                          ? 'File stored in Google Drive (offline)'
+                          : loadState === 'missing'
+                            ? 'File not available on this device'
+                            : loadState === 'error'
+                              ? 'Could not load attachment'
+                              : isOfficeDoc
+                                ? 'Office document ready to download'
+                                : 'Preview not available for this file type'}
                 </div>
                 <p className="text-[13px] text-[var(--text-muted)]">
-                  {asset.name} ({asset.mime || 'unknown type'}) —{' '}
                   {resolvedUrl
-                    ? isOfficeDoc
-                      ? 'download it to open in Word, Excel, PowerPoint, LibreOffice, or your device viewer.'
-                      : 'tap Download below to open this file on your device.'
-                    : hasSource
-                    ? 'loading attachment from local storage…'
-                    : 'only file metadata is stored because this file exceeded the browser limit.'}
+                    ? `${asset.name} (${inferredMime || 'unknown type'}) — ${
+                        isOfficeDoc
+                          ? 'download it to open in Word, Excel, PowerPoint, LibreOffice, or your device viewer.'
+                          : 'tap Download below to open this file on your device.'
+                      }`
+                    : loadError ||
+                      (loadState === 'loading' || loadState === 'downloading'
+                        ? `Fetching ${asset.name}…`
+                        : 'Only file metadata is stored on this device.')}
                 </p>
+                {!resolvedUrl && (loadState === 'auth_needed' || loadState === 'error' || loadState === 'offline') && hasDriveRef && (
+                  <button
+                    type="button"
+                    onClick={() => void loadAttachment(true)}
+                    className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-2"
+                  >
+                    <CloudDownload className="w-4 h-4" />
+                    {loadState === 'auth_needed' ? 'Sign in & download from Drive' : 'Retry download from Drive'}
+                  </button>
+                )}
                 {resolvedUrl && (
                   <button
                     type="button"

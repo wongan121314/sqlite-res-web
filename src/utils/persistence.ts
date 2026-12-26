@@ -36,6 +36,8 @@ export const STORAGE_KEYS = {
   driveFileId: 'fb_v2_drive_file_id',
   driveUserEmail: 'fb_v2_drive_user_email',
   driveTombstones: 'fb_v2_drive_tombstones',
+  driveFilesFolderId: 'fb_v2_drive_files_folder_id',
+  driveFileManifest: 'fb_v2_drive_file_manifest',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';
@@ -81,6 +83,9 @@ interface MediaLike {
   dataUrl?: string;
   truncated?: boolean;
   storageMode?: 'managed' | 'blob';
+  driveFileId?: string;
+  driveFileName?: string;
+  driveFolderId?: string;
 }
 
 function isMediaLike(val: unknown): val is MediaLike {
@@ -477,6 +482,9 @@ function stripMediaAsset<T>(val: T): T {
     size: val.size,
   };
   if (val.storageMode) clean.storageMode = val.storageMode;
+  if (val.driveFileId) clean.driveFileId = val.driveFileId;
+  if (val.driveFileName) clean.driveFileName = val.driveFileName;
+  if (val.driveFolderId) clean.driveFolderId = val.driveFolderId;
   if (val.truncated && !val.id) clean.truncated = true;
   return clean as unknown as T;
 }

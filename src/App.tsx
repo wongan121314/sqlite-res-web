@@ -59,19 +59,25 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   SYNC_FILE_NAME,
+  SYNC_FILES_FOLDER_NAME,
   SyncEnvelope,
+  SyncedFileEntry,
   disconnectDriveSync,
+  findOrCreateFilesFolder,
   getCachedDriveToken,
   pullFromGoogleDrive,
   pushToGoogleDrive,
   setCachedDriveFileId,
+  setCachedDriveFilesFolderId,
   signInForDriveSync,
+  uploadAttachmentToDrive,
 } from './services/googleDriveSync';
 import {
   STORAGE_KEYS,
   cloneAttachmentBlob,
   ensureSchemaVersion,
   hasExistingLocalData,
+  loadAttachmentBlob,
   loadLocalJson,
   loadSnapshotFromIdbDetailed,
   migrateLegacyRecordsAttachments,
@@ -88,6 +94,7 @@ import {
   mergeWorkspaces,
   normalizeTombstones,
 } from './utils/syncMerge';
+import { resolveOrDownloadAttachmentBlob } from './utils/attachmentFetcher';
 
 function getInitialPageFromUrl(): WorkspacePage {
   try {
@@ -211,6 +218,18 @@ export default function App() {
       return null;
     }
   });
+  const [driveFilesFolderId, setDriveFilesFolderId] = useState<string | null>(() => {
+    try {
+      const id = localStorage.getItem(STORAGE_KEYS.driveFilesFolderId);
+      if (id) setCachedDriveFilesFolderId(id);
+      return id;
+    } catch {
+      return null;
+    }
+  });
+  const [driveFileManifest, setDriveFileManifest] = useState<Record<string, SyncedFileEntry>>(() =>
+    loadLocalJson<Record<string, SyncedFileEntry>>(STORAGE_KEYS.driveFileManifest, {})
+  );
   const [driveError, setDriveError] = useState<string | null>(null);
   const [driveTombstones, setDriveTombstones] = useState<SyncTombstones>(() =>
     normalizeTombstones(loadLocalJson<SyncTombstones>(STORAGE_KEYS.driveTombstones, EMPTY_TOMBSTONES))
@@ -227,6 +246,8 @@ export default function App() {
   const backupsRef = useRef(backups);
   const activityRef = useRef(activity);
   const driveTombstonesRef = useRef(driveTombstones);
+  const driveFilesFolderIdRef = useRef(driveFilesFolderId);
+  const driveFileManifestRef = useRef(driveFileManifest);
 
   librariesRef.current = libraries;
   recordsByLibraryRef.current = recordsByLibrary;
@@ -234,6 +255,26 @@ export default function App() {
   backupsRef.current = backups;
   activityRef.current = activity;
   driveTombstonesRef.current = driveTombstones;
+  driveFilesFolderIdRef.current = driveFilesFolderId;
+  driveFileManifestRef.current = driveFileManifest;
+
+  const persistDriveFileManifest = useCallback((next: Record<string, SyncedFileEntry>) => {
+    driveFileManifestRef.current = next;
+    setDriveFileManifest(next);
+    saveLocalJson(STORAGE_KEYS.driveFileManifest, next);
+  }, []);
+
+  const persistDriveFilesFolderId = useCallback((folderId: string | null) => {
+    driveFilesFolderIdRef.current = folderId;
+    setDriveFilesFolderId(folderId);
+    setCachedDriveFilesFolderId(folderId);
+    try {
+      if (folderId) localStorage.setItem(STORAGE_KEYS.driveFilesFolderId, folderId);
+      else localStorage.removeItem(STORAGE_KEYS.driveFilesFolderId);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const persistTombstones = useCallback((next: SyncTombstones) => {
     driveTombstonesRef.current = next;
@@ -595,27 +636,149 @@ export default function App() {
           parts.length > 0
             ? `${opts?.isConnect ? 'Connected & synced' : 'Synced'} (${parts.join(', ')})`
             : `${opts?.isConnect ? 'Connected' : 'Synced'} — already up to date with Drive`;
-
-        // If remote already matches merged state, skip unnecessary overwrite
-        if (!merged.stats.remoteChanged && remote.fileId) {
-          const stamp = remote.modifiedTime || remote.envelope.updatedAt || new Date().toISOString();
-          setDriveFileId(remote.fileId);
-          setDriveLastSynced(stamp);
-          setDriveSyncStatus('synced');
-          persistDriveMeta(remote.fileId, stamp, opts?.email);
-          showToast(summaryMsg);
-          logActivity('backup', summaryMsg);
-          return;
-        }
       }
 
-      // 2. Push the merged workspace back to the same Drive file
+      // Merge remote + local fileManifest maps (metadata only — NO file downloads during sync)
+      const mergedManifest: Record<string, SyncedFileEntry> = {
+        ...(driveFileManifestRef.current || {}),
+        ...(remote?.envelope?.fileManifest || {}),
+      };
+      let activeFolderId: string | null =
+        remote?.envelope?.filesFolderId || driveFilesFolderIdRef.current || null;
+      let filesUploaded = 0;
+      let recordsDirtyFromManifest = false;
+
+      // Scan merged records for local attachments that haven't been uploaded to `Fieldbase Files` yet
+      const patchedRecs: Record<string, RecordRow[]> = {};
+      for (const libId of Object.keys(nextRecs)) {
+        const rows = nextRecs[libId] || [];
+        let libModified = false;
+        const nextRows: RecordRow[] = [];
+
+        for (const row of rows) {
+          let rowModified = false;
+          let nextRow: RecordRow = row;
+
+          for (const key of Object.keys(row)) {
+            const val = row[key];
+            if (!isMediaAsset(val) || !val.id) continue;
+            const asset = val as MediaAsset;
+            const attId = asset.id!;
+            const existingEntry = mergedManifest[attId];
+
+            if (existingEntry?.driveFileId) {
+              // Ensure record metadata carries the Drive mapping so other devices can lazily download it
+              if (
+                asset.driveFileId !== existingEntry.driveFileId ||
+                asset.driveFileName !== existingEntry.driveFileName ||
+                (activeFolderId && asset.driveFolderId !== activeFolderId)
+              ) {
+                nextRow = {
+                  ...nextRow,
+                  [key]: {
+                    ...asset,
+                    driveFileId: existingEntry.driveFileId,
+                    driveFileName: existingEntry.driveFileName,
+                    driveFolderId: activeFolderId || asset.driveFolderId,
+                  },
+                };
+                rowModified = true;
+                recordsDirtyFromManifest = true;
+              }
+              continue;
+            }
+
+            // Not yet in Drive manifest — upload binary Blob from local IndexedDB if available on this device
+            const localBlob = await loadAttachmentBlob(attId);
+            if (!localBlob) continue;
+
+            if (!activeFolderId) {
+              activeFolderId = await findOrCreateFilesFolder(token, driveFilesFolderIdRef.current);
+              persistDriveFilesFolderId(activeFolderId);
+            }
+            const entry = await uploadAttachmentToDrive(
+              token,
+              activeFolderId,
+              attId,
+              localBlob,
+              asset.name || attId,
+              asset.mime || localBlob.type
+            );
+            mergedManifest[attId] = entry;
+            filesUploaded += 1;
+            nextRow = {
+              ...nextRow,
+              [key]: {
+                ...asset,
+                driveFileId: entry.driveFileId,
+                driveFileName: entry.driveFileName,
+                driveFolderId: activeFolderId,
+                mime: entry.mime,
+                size: entry.size || asset.size,
+              },
+            };
+            rowModified = true;
+            recordsDirtyFromManifest = true;
+          }
+
+          if (rowModified) libModified = true;
+          nextRows.push(nextRow);
+        }
+
+        patchedRecs[libId] = libModified ? nextRows : rows;
+      }
+
+      if (recordsDirtyFromManifest) {
+        nextRecs = patchedRecs;
+        recordsByLibraryRef.current = nextRecs;
+        setRecordsByLibrary(nextRecs);
+      }
+      if (activeFolderId) persistDriveFilesFolderId(activeFolderId);
+      persistDriveFileManifest(mergedManifest);
+
+      const shouldPush =
+        !remote ||
+        filesUploaded > 0 ||
+        recordsDirtyFromManifest ||
+        JSON.stringify(remote.envelope.fileManifest || {}) !== JSON.stringify(mergedManifest) ||
+        remote.envelope.filesFolderId !== activeFolderId ||
+        Boolean(
+          remote &&
+            remote.envelope &&
+            (summaryMsg.includes('uploaded') ||
+              summaryMsg.includes('deleted') ||
+              summaryMsg.includes('lib uploaded'))
+        );
+
+      if (filesUploaded > 0) {
+        const fileNote = `+${filesUploaded} file${filesUploaded === 1 ? '' : 's'} uploaded to ${SYNC_FILES_FOLDER_NAME}`;
+        summaryMsg = summaryMsg.includes('already up to date')
+          ? `Synced (${fileNote})`
+          : `${summaryMsg.replace(/\)$/, '')}, ${fileNote})`;
+        if (!summaryMsg.includes('(')) summaryMsg = `Synced (${fileNote})`;
+      }
+
+      // If remote already matches merged metadata + file manifest, skip unnecessary overwrite
+      if (remote && remote.fileId && !shouldPush) {
+        const stamp = remote.modifiedTime || remote.envelope.updatedAt || new Date().toISOString();
+        setDriveFileId(remote.fileId);
+        setDriveLastSynced(stamp);
+        setDriveSyncStatus('synced');
+        persistDriveMeta(remote.fileId, stamp, opts?.email);
+        showToast(summaryMsg);
+        logActivity('backup', summaryMsg);
+        return;
+      }
+
+      // 2. Push the merged metadata + fileManifest back to the same Drive JSON file
       const envelope: SyncEnvelope = {
-        version: 2,
+        version: 3,
         updatedAt: new Date().toISOString(),
         libraries: nextLibs,
         recordsByLibrary: nextRecs,
         savedCharts: nextCharts,
+        filesFolderId: activeFolderId,
+        fileManifest: mergedManifest,
         tombstones: nextTombstones,
       };
       const res = await pushToGoogleDrive(token, envelope, remote?.fileId || fileHint);
@@ -626,7 +789,15 @@ export default function App() {
       showToast(summaryMsg);
       logActivity('backup', `${summaryMsg} (${SYNC_FILE_NAME})`);
     },
-    [driveFileId, activeLibraryId, persistTombstones, logActivity, showToast]
+    [
+      driveFileId,
+      activeLibraryId,
+      persistTombstones,
+      persistDriveFileManifest,
+      persistDriveFilesFolderId,
+      logActivity,
+      showToast,
+    ]
   );
 
   const handlePushDrive = useCallback(async () => {
@@ -740,6 +911,12 @@ export default function App() {
       if (pulled.envelope.tombstones) {
         persistTombstones(normalizeTombstones(pulled.envelope.tombstones));
       }
+      if (pulled.envelope.filesFolderId) {
+        persistDriveFilesFolderId(pulled.envelope.filesFolderId);
+      }
+      if (pulled.envelope.fileManifest) {
+        persistDriveFileManifest(pulled.envelope.fileManifest);
+      }
       setActiveLibraryId(null);
       setActivePage('home');
       setDrawerState(null);
@@ -830,6 +1007,8 @@ export default function App() {
       setDriveConnected(false);
       setDriveUserEmail(null);
       setDriveFileId(null);
+      persistDriveFilesFolderId(null);
+      persistDriveFileManifest({});
       setDriveSyncStatus('idle');
       setDriveError(null);
       persistDriveMeta(null, null, null);
@@ -1081,10 +1260,45 @@ export default function App() {
   };
 
   const handlePrintRecords = (library: LibraryDef, rows: RecordRow[], includeAttachments: boolean) => {
-    setPrintJob({ library, rows, includeAttachments });
-    window.setTimeout(() => {
-      window.print();
-    }, 150);
+    if (!includeAttachments) {
+      setPrintJob({ library, rows, includeAttachments: false });
+      window.setTimeout(() => window.print(), 150);
+      return;
+    }
+    void (async () => {
+      let hydratedRows = rows;
+      const missingCount = rows.reduce((count, row) => {
+        Object.values(row).forEach((v) => {
+          if (isMediaAsset(v) && (v.driveFileId || (v.id && driveFileManifestRef.current[v.id]?.driveFileId))) {
+            count += 1;
+          }
+        });
+        return count;
+      }, 0);
+      if (missingCount > 0) {
+        showToast('Preparing attachments for PDF export…');
+      }
+      hydratedRows = await Promise.all(
+        rows.map(async (row) => {
+          const nextRow: RecordRow = { ...row };
+          for (const k of Object.keys(nextRow)) {
+            const v = nextRow[k];
+            if (!isMediaAsset(v)) continue;
+            const res = await resolveOrDownloadAttachmentBlob(v, {
+              manifest: driveFileManifestRef.current,
+              interactiveAuth: false,
+            });
+            if (res.ok && res.mime.startsWith('image/')) {
+              const url = URL.createObjectURL(res.blob);
+              nextRow[k] = { ...v, mime: res.mime, dataUrl: url };
+            }
+          }
+          return nextRow;
+        })
+      );
+      setPrintJob({ library, rows: hydratedRows, includeAttachments: true });
+      window.setTimeout(() => window.print(), 250);
+    })();
   };
 
   const handleDuplicateRecord = (libraryId: string, row: RecordRow) => {
@@ -1096,7 +1310,13 @@ export default function App() {
       if (isMediaAsset(val) && val.id) {
         const newAttId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
         blobCopyJobs.push(cloneAttachmentBlob(val.id, newAttId));
-        clonedData[k] = { ...val, id: newAttId };
+        clonedData[k] = {
+          ...val,
+          id: newAttId,
+          driveFileId: undefined,
+          driveFileName: undefined,
+          driveFolderId: undefined,
+        };
       }
     });
     const clone: RecordRow = {
@@ -1599,6 +1819,7 @@ export default function App() {
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
                     onNotify={showToast}
+                    fileManifest={driveFileManifest}
                   />
                 )}
 
@@ -1619,6 +1840,7 @@ export default function App() {
                       handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
                     }
                     onNotify={showToast}
+                    fileManifest={driveFileManifest}
                   />
                 )}
 
@@ -1645,6 +1867,7 @@ export default function App() {
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
                     onNotify={showToast}
+                    fileManifest={driveFileManifest}
                   />
                 )}
 
@@ -1769,6 +1992,8 @@ export default function App() {
             driveLastSynced={driveLastSynced}
             driveError={driveError}
             driveFileName={SYNC_FILE_NAME}
+            driveFilesFolderName={SYNC_FILES_FOLDER_NAME}
+            driveFileManifest={driveFileManifest}
             isOnline={isOnline}
             onConnectDrive={() => handleConnectDrive()}
             onSwitchDriveAccount={handleSwitchDriveAccount}

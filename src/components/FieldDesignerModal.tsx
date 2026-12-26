@@ -18,6 +18,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { InfoTooltip } from './InfoTooltip';
 import {
   ChoiceDisplayAs,
   FIELD_PALETTE,
@@ -656,8 +657,9 @@ export function FieldDesignerModal({
                     {!isLayoutFieldType(selectedField.type) && (
                       <>
                         <div>
-                          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                          <label className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
                             Placeholder / hint
+                            <InfoTooltip text="Faded example text shown inside the input before anything is typed." />
                           </label>
                           <input
                             type="text"
@@ -670,8 +672,9 @@ export function FieldDesignerModal({
                           />
                         </div>
                         <div>
-                          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                          <label className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
                             Help text
+                            <InfoTooltip text="Short guidance displayed permanently beneath the field in forms." />
                           </label>
                           <input
                             type="text"
@@ -689,7 +692,8 @@ export function FieldDesignerModal({
                               onChange={(e) => updateField(selectedField.id, { required: e.target.checked })}
                               className="accent-[var(--accent)]"
                             />
-                            Required
+                            <span>Required</span>
+                            <InfoTooltip text="Prevents saving a record when this field is left empty." />
                           </label>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
@@ -698,7 +702,8 @@ export function FieldDesignerModal({
                               onChange={(e) => updateField(selectedField.id, { readonly: e.target.checked })}
                               className="accent-[var(--accent)]"
                             />
-                            Read-only
+                            <span>Read-only</span>
+                            <InfoTooltip text="Shows the value in forms and views but prevents editing." />
                           </label>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
@@ -709,7 +714,8 @@ export function FieldDesignerModal({
                               }
                               className="accent-[var(--accent)]"
                             />
-                            Show in Table
+                            <span>Show in Table</span>
+                            <InfoTooltip text="Displays this field as a default column in Table view." />
                           </label>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
@@ -720,7 +726,8 @@ export function FieldDesignerModal({
                               }
                               className="accent-[var(--accent)]"
                             />
-                            Show in Card
+                            <span>Show in Card</span>
+                            <InfoTooltip text="Displays this field inside Card/Gallery and Kanban cards." />
                           </label>
                           <label className="flex items-center gap-2 cursor-pointer col-span-2 pt-1 border-t border-[var(--border-subtle)]">
                             <input
@@ -732,6 +739,7 @@ export function FieldDesignerModal({
                               className="accent-[var(--accent)]"
                             />
                             <span>Direct edit in table &amp; card views (click to edit inline)</span>
+                            <InfoTooltip text="Lets you toggle, cycle, or edit this field directly from Table, Board, or Card views without opening the full record form." />
                           </label>
                         </div>
                       </>
@@ -1357,8 +1365,9 @@ export function FieldDesignerModal({
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                          <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
                             Storage mode
+                            <InfoTooltip text="Files are always saved locally as raw binary Blobs in IndexedDB (no base64 bloat) and synced to your Google Drive 'Fieldbase Files' folder on manual Sync." />
                           </label>
                           <select
                             value={selectedField.options?.storageMode || 'managed'}
@@ -2049,6 +2058,22 @@ export function FieldDesignerModal({
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                         Input Tiles &amp; Formatting
                       </div>
+                      {selectedField.type === 'tel' && (
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableContactPicker !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableContactPicker: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show Contact Picker button</span>
+                          <InfoTooltip text="Opens your phone's native Contacts picker on supported mobile browsers, or lets you pick a .vcf contact card on desktop." />
+                        </label>
+                      )}
                       {selectedField.type === 'textarea' && (
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input
@@ -2059,7 +2084,8 @@ export function FieldDesignerModal({
                             }
                             className="accent-[var(--accent)]"
                           />
-                          Enable Markdown &amp; preview mode
+                          <span>Enable Markdown &amp; preview mode</span>
+                          <InfoTooltip text="Allows bold, lists, links, and headings with a quick preview modal." />
                         </label>
                       )}
                       <label className="flex items-center gap-2 cursor-pointer">
@@ -2073,7 +2099,8 @@ export function FieldDesignerModal({
                           }
                           className="accent-[var(--accent)]"
                         />
-                        Show voice-to-text microphone tile
+                        <span>Show voice-to-text microphone tile</span>
+                        <InfoTooltip text="Adds a dictation microphone button inside the form field." />
                       </label>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
@@ -2086,7 +2113,8 @@ export function FieldDesignerModal({
                           }
                           className="accent-[var(--accent)]"
                         />
-                        Show optional color picker tile
+                        <span>Show optional color picker tile</span>
+                        <InfoTooltip text="Adds a quick hex color swatch picker beside the input." />
                       </label>
                     </div>
                   )}
@@ -2310,8 +2338,9 @@ export function FieldDesignerModal({
 
                       {['text', 'email', 'tel', 'url'].includes(selectedField.type) && (
                         <div className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3">
-                          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                             Autocomplete Suggestions
+                            <InfoTooltip text="Suggests previously saved values from a column in this library or another library while typing." />
                           </div>
                           <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
                             <input

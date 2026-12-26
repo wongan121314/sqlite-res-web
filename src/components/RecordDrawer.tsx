@@ -37,6 +37,7 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -2229,33 +2230,15 @@ function FieldControl({
 
     case 'tel':
       return (
-        <div className="flex items-center gap-1.5">
-          <input
-            type="tel"
-            list={suggestions.length > 0 ? autocompleteId : undefined}
-            disabled={disabled}
-            value={strVal}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder={field.options?.placeholder || '+1 (555) 000-0000'}
-            className={`${INPUT_BASE} font-mono`}
-          />
-          {strVal.trim() && (
-            <a
-              href={`tel:${strVal.replace(/[^\d+]/g, '')}`}
-              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0"
-              title="Call number"
-            >
-              <Phone className="w-4 h-4" />
-            </a>
-          )}
-          {suggestions.length > 0 && (
-            <datalist id={autocompleteId}>
-              {suggestions.map((s) => (
-                <option key={s} value={s} />
-              ))}
-            </datalist>
-          )}
-        </div>
+        <PhoneFieldWithContactPicker
+          value={strVal}
+          disabled={disabled}
+          placeholder={field.options?.placeholder || '+1 (555) 000-0000'}
+          showContactPicker={field.options?.enableContactPicker !== false}
+          suggestions={suggestions}
+          autocompleteId={autocompleteId}
+          onChange={(next) => onChange(next)}
+        />
       );
 
     case 'url':
@@ -2517,4 +2500,149 @@ function FieldControl({
         </div>
       );
   }
+}
+
+function parsePhoneFromVCard(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (/^TEL(;|:)/i.test(line)) {
+      const idx = line.indexOf(':');
+      if (idx !== -1) {
+        const val = line.slice(idx + 1).trim();
+        if (val) return val;
+      }
+    }
+  }
+  return null;
+}
+
+function PhoneFieldWithContactPicker({
+  value,
+  disabled,
+  placeholder,
+  showContactPicker,
+  suggestions,
+  autocompleteId,
+  onChange,
+}: {
+  value: string;
+  disabled?: boolean;
+  placeholder: string;
+  showContactPicker: boolean;
+  suggestions: string[];
+  autocompleteId: string;
+  onChange: (next: string) => void;
+}) {
+  const vcfInputRef = useRef<HTMLInputElement | null>(null);
+  const [pickerNote, setPickerNote] = useState<string | null>(null);
+
+  const handlePickContact = async () => {
+    setPickerNote(null);
+    const nav = navigator as Navigator & {
+      contacts?: {
+        select: (
+          props: Array<'name' | 'tel' | 'email'>,
+          options?: { multiple?: boolean }
+        ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+      };
+    };
+
+    if (nav.contacts && typeof nav.contacts.select === 'function') {
+      try {
+        const results = await nav.contacts.select(['name', 'tel'], { multiple: false });
+        const phone = results?.[0]?.tel?.find((t) => t && t.trim().length > 0);
+        if (phone) {
+          onChange(phone.trim());
+        } else if (results && results.length > 0) {
+          setPickerNote('Selected contact has no phone number.');
+        }
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/abort|cancel/i.test(msg)) return;
+        setPickerNote('Could not open Contacts — you can pick a .vcf contact file instead.');
+      }
+    }
+
+    if (vcfInputRef.current) {
+      vcfInputRef.current.value = '';
+      vcfInputRef.current.click();
+    }
+  };
+
+  const handleVcfChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const phone = parsePhoneFromVCard(text);
+      if (phone) {
+        onChange(phone);
+        setPickerNote(null);
+      } else {
+        setPickerNote('No phone number found in that contact card (.vcf).');
+      }
+    } catch {
+      setPickerNote('Could not read the selected contact card.');
+    }
+  };
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5">
+        <input
+          type="tel"
+          list={suggestions.length > 0 ? autocompleteId : undefined}
+          disabled={disabled}
+          value={value}
+          onChange={(e) => {
+            setPickerNote(null);
+            onChange(e.target.value);
+          }}
+          placeholder={placeholder}
+          className={`${INPUT_BASE} font-mono`}
+        />
+        {showContactPicker && !disabled && (
+          <>
+            <button
+              type="button"
+              onClick={() => void handlePickContact()}
+              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--accent-soft)] hover:border-[var(--accent)]/40 text-[var(--accent)] flex items-center justify-center shrink-0 transition-colors"
+              title="Pick from contacts (mobile Contacts or .vcf file)"
+              aria-label="Pick phone number from contacts"
+            >
+              <UserPlus className="w-4 h-4" />
+            </button>
+            <input
+              ref={vcfInputRef}
+              type="file"
+              accept=".vcf,text/vcard"
+              onChange={(e) => void handleVcfChange(e)}
+              className="hidden"
+            />
+          </>
+        )}
+        {value.trim() && (
+          <a
+            href={`tel:${value.replace(/[^\d+]/g, '')}`}
+            className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0"
+            title="Call number"
+          >
+            <Phone className="w-4 h-4" />
+          </a>
+        )}
+        {suggestions.length > 0 && (
+          <datalist id={autocompleteId}>
+            {suggestions.map((s) => (
+              <option key={s} value={s} />
+            ))}
+          </datalist>
+        )}
+      </div>
+      {pickerNote && (
+        <p className="text-[11px] text-[var(--text-muted)]">{pickerNote}</p>
+      )}
+    </div>
+  );
 }

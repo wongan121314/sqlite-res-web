@@ -27,6 +27,9 @@ export interface MediaAsset {
   dataUrl?: string;
   truncated?: boolean;
   storageMode?: 'managed' | 'blob';
+  driveFileId?: string;
+  driveFileName?: string;
+  driveFolderId?: string;
 }
 
 export function isMediaAsset(val: unknown): val is MediaAsset {

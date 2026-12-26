@@ -81,6 +81,7 @@ import { AttachmentPreviewModal } from './AttachmentPreviewModal';
 import { MarkdownPreviewModal } from './MarkdownRenderer';
 import { BarcodePreviewSvg } from './BarcodeField';
 import { resolveLookupOrRollup } from './RecordDrawer';
+import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface SharedViewProps {
   library: LibraryDef;
@@ -96,6 +97,7 @@ export interface SharedViewProps {
   onBulkDuplicate?: (recordIds: string[]) => void;
   onPrintRecords?: (rows: RecordRow[], includeAttachments: boolean) => void;
   onNotify?: (message: string) => void;
+  fileManifest?: Record<string, SyncedFileEntry>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1715,6 +1717,7 @@ export function LibraryTableView({
   onBulkDuplicate,
   onPrintRecords,
   onNotify,
+  fileManifest,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -1724,6 +1727,83 @@ export function LibraryTableView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [previewAsset, setPreviewAsset] = useState<{ asset: MediaAsset; label: string } | null>(null);
   const [previewMd, setPreviewMd] = useState<{ title: string; content: string; row: RecordRow } | null>(null);
+
+  // Resizable column widths persisted per library
+  const colWidthStorageKey = `fb_v2_col_widths_${library.id}`;
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem(colWidthStorageKey);
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [resizingKey, setResizingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(colWidthStorageKey);
+      setColWidths(raw ? (JSON.parse(raw) as Record<string, number>) : {});
+    } catch {
+      setColWidths({});
+    }
+  }, [colWidthStorageKey]);
+
+  const persistColWidths = (next: Record<string, number>) => {
+    try {
+      localStorage.setItem(colWidthStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const hasCustomWidths = Object.keys(colWidths).length > 0;
+
+  const startResizeColumn = (
+    e: React.PointerEvent<HTMLDivElement>,
+    fieldKey: string,
+    thEl: HTMLElement | null
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = colWidths[fieldKey] ?? thEl?.getBoundingClientRect().width ?? 160;
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    setResizingKey(fieldKey);
+
+    let latestWidth = startWidth;
+    const onMove = (moveEvt: PointerEvent) => {
+      const delta = moveEvt.clientX - startX;
+      latestWidth = Math.max(72, Math.min(640, Math.round(startWidth + delta)));
+      setColWidths((prev) => ({ ...prev, [fieldKey]: latestWidth }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setResizingKey(null);
+      setColWidths((prev) => {
+        const next = { ...prev, [fieldKey]: latestWidth };
+        persistColWidths(next);
+        return next;
+      });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const resetColumnWidth = (e: React.MouseEvent, fieldKey: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setColWidths((prev) => {
+      const next = { ...prev };
+      delete next[fieldKey];
+      persistColWidths(next);
+      return next;
+    });
+  };
 
   const visibleColsSet = useMemo(() => {
     const s = new Set<string>();
@@ -1857,7 +1937,16 @@ export function LibraryTableView({
       )}
 
       <div className="flex-1 overflow-auto min-h-0 bg-[var(--bg-canvas)]">
-        <table className="w-full border-collapse text-[13px] min-w-[640px]">
+        <table className={`w-full border-collapse text-[13px] min-w-[640px] ${hasCustomWidths ? 'table-fixed' : ''}`}>
+          <colgroup>
+            <col style={{ width: '44px' }} />
+            {visibleFields.map((field) => (
+              <col
+                key={field.id}
+                style={colWidths[field.key] ? { width: `${colWidths[field.key]}px` } : undefined}
+              />
+            ))}
+          </colgroup>
           <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)] border-b border-[var(--border-default)]">
             <tr>
               <th className="w-11 px-3 py-2.5 text-right text-[11px] font-mono font-medium text-[var(--text-faint)] select-none">
@@ -1880,31 +1969,53 @@ export function LibraryTableView({
               {visibleFields.map((field) => {
                 const active = sort?.fieldKey === field.key;
                 const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
+                const isResizing = resizingKey === field.key;
                 return (
                   <th
                     key={field.id}
-                    className={`px-3.5 py-2.5 font-semibold text-[12px] text-[var(--text-secondary)] whitespace-nowrap select-none border-l border-[var(--border-subtle)] ${
+                    style={colWidths[field.key] ? { width: `${colWidths[field.key]}px` } : undefined}
+                    className={`relative group px-3.5 py-2.5 font-semibold text-[12px] text-[var(--text-secondary)] whitespace-nowrap select-none border-l border-[var(--border-subtle)] ${
                       isNum ? 'text-right' : 'text-left'
                     }`}
                   >
                     <button
                       type="button"
                       onClick={() => toggleSort(field.key)}
-                      className={`inline-flex items-center gap-1.5 hover:text-[var(--text-primary)] transition-colors ${
+                      className={`inline-flex items-center gap-1.5 max-w-full hover:text-[var(--text-primary)] transition-colors ${
                         isNum ? 'flex-row-reverse' : ''
                       }`}
                     >
-                      <span>{field.label}</span>
+                      <span className="truncate">{field.label}</span>
                       {active ? (
                         sort.dir === 'asc' ? (
-                          <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+                          <ArrowUp className="w-3 h-3 text-[var(--accent)] shrink-0" />
                         ) : (
-                          <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+                          <ArrowDown className="w-3 h-3 text-[var(--accent)] shrink-0" />
                         )
                       ) : (
-                        <ArrowUpDown className="w-3 h-3 opacity-30" />
+                        <ArrowUpDown className="w-3 h-3 opacity-30 shrink-0" />
                       )}
                     </button>
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={`Resize ${field.label} column`}
+                      title="Drag to resize column · Double-click to reset"
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => resetColumnWidth(e, field.key)}
+                      onPointerDown={(e) => startResizeColumn(e, field.key, e.currentTarget.parentElement)}
+                      className={`absolute top-0 right-0 h-full w-2.5 -mr-1 cursor-col-resize touch-none flex items-center justify-center z-20 ${
+                        isResizing ? 'bg-[var(--accent)]/20' : 'hover:bg-[var(--accent)]/15'
+                      }`}
+                    >
+                      <span
+                        className={`w-[2px] h-4 rounded-full transition-opacity ${
+                          isResizing
+                            ? 'bg-[var(--accent)] opacity-100'
+                            : 'bg-[var(--accent)]/60 opacity-0 group-hover:opacity-100'
+                        }`}
+                      />
+                    </div>
                   </th>
                 );
               })}
@@ -2015,6 +2126,7 @@ export function LibraryTableView({
         <AttachmentPreviewModal
           asset={previewAsset.asset}
           fieldLabel={previewAsset.label}
+          fileManifest={fileManifest}
           onClose={() => setPreviewAsset(null)}
         />
       )}
@@ -2043,6 +2155,7 @@ export function LibraryKanbanView({
   onSelectRecord,
   onNewRecord,
   onUpdateRecordField,
+  fileManifest,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -2262,6 +2375,7 @@ export function LibraryKanbanView({
         <AttachmentPreviewModal
           asset={previewAsset.asset}
           fieldLabel={previewAsset.label}
+          fileManifest={fileManifest}
           onClose={() => setPreviewAsset(null)}
         />
       )}
@@ -2295,6 +2409,7 @@ export function LibraryGalleryView({
   onBulkDuplicate,
   onPrintRecords,
   onNotify,
+  fileManifest,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -2520,6 +2635,7 @@ export function LibraryGalleryView({
         <AttachmentPreviewModal
           asset={previewAsset.asset}
           fieldLabel={previewAsset.label}
+          fileManifest={fileManifest}
           onClose={() => setPreviewAsset(null)}
         />
       )}

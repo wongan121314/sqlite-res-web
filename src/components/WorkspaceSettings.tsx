@@ -32,6 +32,8 @@ import {
 } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
+import { InfoTooltip } from './InfoTooltip';
+import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface WorkspaceBackup {
   id: string;
@@ -72,6 +74,8 @@ interface WorkspaceSettingsProps {
   driveLastSynced: string | null;
   driveError: string | null;
   driveFileName: string;
+  driveFilesFolderName?: string;
+  driveFileManifest?: Record<string, SyncedFileEntry>;
   isOnline: boolean;
   initialTab?: SettingsTab;
   onConnectDrive: () => Promise<void>;
@@ -199,6 +203,8 @@ export function WorkspaceSettings({
   driveLastSynced,
   driveError,
   driveFileName,
+  driveFilesFolderName = 'Fieldbase Files',
+  driveFileManifest,
   isOnline,
   initialTab,
   onConnectDrive,
@@ -207,6 +213,7 @@ export function WorkspaceSettings({
   onPushDrive,
   onPullDrive,
 }: WorkspaceSettingsProps) {
+  const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
   const [confirmDeleteLibId, setConfirmDeleteLibId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -382,6 +389,7 @@ export function WorkspaceSettings({
           <button
             type="button"
             onClick={() => onToggleLockLibrary(lib.id)}
+            title={lib.locked ? 'Unlock library deletion' : 'Lock library to prevent accidental deletion'}
             className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
           >
             {lib.locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
@@ -521,14 +529,16 @@ export function WorkspaceSettings({
                     ) : (
                       <CloudOff className="w-5 h-5 text-[var(--text-muted)] shrink-0" />
                     )}
-                    <h3 className="text-[15.5px] sm:text-[16px] font-bold text-[var(--text-primary)]">
+                    <h3 className="text-[15.5px] sm:text-[16px] font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                       Manual Google Drive Sync
+                      <InfoTooltip text="Syncs database metadata in one JSON file and uploads attachments to a single 'Fieldbase Files' folder named unique-id.extension. Files download lazily only when opened or exported." side="bottom" />
                     </h3>
                   </div>
                   <p className="text-[12.5px] sm:text-[13px] text-[var(--text-muted)] max-w-xl leading-relaxed">
-                    Sign in with <strong>your own Google account</strong> to save and load your workspace as a single JSON file (
-                    <code className="font-mono text-[11.5px] break-all">{driveFileName}</code>) inside your Drive using the least-privilege{' '}
-                    <code className="font-mono text-[11.5px]">drive.file</code> scope. Syncing is <strong>manual only</strong> — you can tap <strong>Sync</strong> on any library or here whenever you want.
+                    Sign in with <strong>your own Google account</strong> to sync your workspace JSON (
+                    <code className="font-mono text-[11.5px] break-all">{driveFileName}</code>) and attachments inside{' '}
+                    <code className="font-mono text-[11.5px]">{driveFilesFolderName}/</code> using the least-privilege{' '}
+                    <code className="font-mono text-[11.5px]">drive.file</code> scope. Metadata syncs fast without downloading files — attachments download on demand when opened or exported.
                   </p>
                 </div>
 
@@ -646,6 +656,14 @@ export function WorkspaceSettings({
                             ? `Last synced: ${new Date(driveLastSynced).toLocaleString()}`
                             : 'Not synced yet'}
                         </span>
+                        {syncedFilesCount > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>
+                              {syncedFilesCount} file{syncedFilesCount === 1 ? '' : 's'} mapped in {driveFilesFolderName}/
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -653,6 +671,7 @@ export function WorkspaceSettings({
                         <button
                           type="button"
                           disabled={driveSyncing || !isOnline}
+                          title="Choose a different Google account for Drive sync"
                           onClick={async () => {
                             setConfirmPush(false);
                             setConfirmPull(false);
@@ -666,6 +685,7 @@ export function WorkspaceSettings({
                       <button
                         type="button"
                         disabled={driveSyncing}
+                        title="Forget the saved Google account on this device"
                         onClick={async () => {
                           setConfirmPush(false);
                           setConfirmPull(false);
@@ -773,8 +793,9 @@ export function WorkspaceSettings({
           <div className="space-y-5">
             <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 flex flex-wrap items-end gap-3">
               <div className="flex-1 min-w-[220px]">
-                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                <label className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)] mb-1">
                   Snapshot label
+                  <InfoTooltip text="Local snapshots save your entire workspace in this browser with an integrity checksum so you can verify and restore anytime." />
                 </label>
                 <input
                   type="text"
@@ -881,8 +902,9 @@ export function WorkspaceSettings({
             <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                  <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                     Export library data
+                    <InfoTooltip text="Exports records from the selected library. CSV works great in Excel/Sheets, JSON preserves full structured data, and SQLite Dump creates a ready-to-import .sql file." />
                   </h3>
                   <p className="text-[12.5px] text-[var(--text-muted)]">
                     Download any library as CSV, JSON, or a SQLite-ready SQL dump.
@@ -1085,8 +1107,9 @@ export function WorkspaceSettings({
           <div className="space-y-4">
             <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 flex items-center justify-between gap-4">
               <div>
-                <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                   Color theme
+                  <InfoTooltip text="Switches between Dark and Light mode on this device." />
                 </h3>
                 <p className="text-[12.5px] text-[var(--text-muted)]">
                   Currently using {darkMode ? 'Dark' : 'Light'} mode.
@@ -1104,8 +1127,9 @@ export function WorkspaceSettings({
 
             <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
                   Install Fieldbase app (Mobile &amp; Desktop)
+                  <InfoTooltip text="Installs Fieldbase as an offline-ready app on your home screen or desktop taskbar." />
                 </h3>
                 <p className="text-[12.5px] text-[var(--text-muted)]">
                   Add Fieldbase to your home screen for full-screen access and offline reliability.
@@ -1116,8 +1140,9 @@ export function WorkspaceSettings({
 
             <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--danger)]/30 p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h3 className="text-[14.5px] font-semibold text-[var(--danger)]">
+                <h3 className="text-[14.5px] font-semibold text-[var(--danger)] inline-flex items-center gap-1.5">
                   Reset starter workspace
+                  <InfoTooltip text="Replaces local libraries in this browser with the default starter templates. Does not delete files in Google Drive." />
                 </h3>
                 <p className="text-[12.5px] text-[var(--text-muted)]">
                   Restores default starter libraries and sample records in this browser.
