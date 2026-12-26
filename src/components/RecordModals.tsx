@@ -645,6 +645,7 @@ export function RecordFormModal({
                               disabled={isNull}
                               allowedMimeTypes={opts.allowed_mime_types}
                               allowedExtensions={opts.allowed_extensions}
+                              maxFileSizeMb={opts.max_file_size_mb}
                               multiple={opts.multiple}
                               onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                             />
@@ -664,6 +665,7 @@ export function RecordFormModal({
                             disabled={isNull}
                             allowedMimeTypes={opts.allowed_mime_types}
                             allowedExtensions={opts.allowed_extensions}
+                            maxFileSizeMb={opts.max_file_size_mb}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'audio' ? (
@@ -672,6 +674,7 @@ export function RecordFormModal({
                             disabled={isNull}
                             allowedMimeTypes={opts.allowed_mime_types}
                             allowedExtensions={opts.allowed_extensions}
+                            maxFileSizeMb={opts.max_file_size_mb}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'video' ? (
@@ -680,12 +683,14 @@ export function RecordFormModal({
                             disabled={isNull}
                             allowedMimeTypes={opts.allowed_mime_types}
                             allowedExtensions={opts.allowed_extensions}
+                            maxFileSizeMb={opts.max_file_size_mb}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'signature' ? (
                           <SignaturePadField
                             value={mediaValues[col.name] || null}
                             disabled={isNull}
+                            maxFileSizeMb={opts.max_file_size_mb}
                             onChange={(asset) => setMediaValues((p) => ({ ...p, [col.name]: asset }))}
                           />
                         ) : f.editor === 'duration' ? (

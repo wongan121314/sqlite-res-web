@@ -14,6 +14,7 @@ export interface StyledChoiceFieldLike {
     choiceStyles?: Record<string, string>;
     choiceItemStyles?: Record<string, FieldVisualStyle>;
     choiceDisplayAs?: string;
+    allowCreateOption?: boolean;
     placeholder?: string;
   };
 }
@@ -32,12 +33,56 @@ export function getChoiceItemInlineStyle(
   return { ...(legacy || {}), ...(structured || {}) } as React.CSSProperties;
 }
 
+function InlineCreateChoiceBar({
+  placeholder = 'Add new option...',
+  onAdd,
+}: {
+  placeholder?: string;
+  onAdd: (val: string) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const submit = () => {
+    const clean = draft.trim();
+    if (!clean) return;
+    onAdd(clean);
+    setDraft('');
+  };
+  return (
+    <div className="flex items-center gap-1.5 pt-1">
+      <input
+        type="text"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            submit();
+          }
+        }}
+        placeholder={placeholder}
+        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+      />
+      <button
+        type="button"
+        disabled={!draft.trim()}
+        onClick={submit}
+        className="h-8 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 shrink-0"
+      >
+        <Plus className="w-3.5 h-3.5" />
+        Add
+      </button>
+    </div>
+  );
+}
+
 export function RadioGroupField({
   value,
   choices,
   field,
   required,
   disabled,
+  allowCreateOption,
+  onCreateChoice,
   onChange,
 }: {
   value: string;
@@ -45,51 +90,66 @@ export function RadioGroupField({
   field?: StyledChoiceFieldLike;
   required?: boolean;
   disabled?: boolean;
+  allowCreateOption?: boolean;
+  onCreateChoice?: (newOption: string) => void;
   onChange: (next: string) => void;
 }) {
-  if (choices.length === 0) {
+  const canCreate = Boolean((allowCreateOption ?? field?.options?.allowCreateOption) && !disabled);
+  const allOptions = value && !choices.includes(value) ? [...choices, value] : choices;
+  const handleCreate = (item: string) => {
+    if (!choices.includes(item)) onCreateChoice?.(item);
+    onChange(item);
+  };
+
+  if (allOptions.length === 0) {
     return (
-      <p className="text-[12px] text-[var(--text-muted)]">
-        No options configured yet. Open Design Mode to add options.
-      </p>
+      <div className="space-y-1.5">
+        <p className="text-[12px] text-[var(--text-muted)]">
+          No options configured yet. {canCreate ? 'Add one below:' : 'Open Design Mode to add options.'}
+        </p>
+        {canCreate && <InlineCreateChoiceBar onAdd={handleCreate} />}
+      </div>
     );
   }
   const displayAs = field?.options?.choiceDisplayAs || 'default';
 
   if (displayAs === 'pills') {
     return (
-      <div className="flex flex-wrap gap-1.5" role="radiogroup">
-        {choices.map((opt) => {
-          const active = value === opt;
-          const optColor = field?.options?.choiceColors?.[opt];
-          const optStyle = getChoiceItemInlineStyle(field, opt);
-          return (
-            <button
-              key={opt}
-              type="button"
-              disabled={disabled}
-              onClick={() => onChange(active && !required ? '' : opt)}
-              style={optStyle}
-              className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-                active
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
-            >
-              {optColor && (
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
-              )}
-              <span>{opt}</span>
-            </button>
-          );
-        })}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap gap-1.5" role="radiogroup">
+          {allOptions.map((opt) => {
+            const active = value === opt;
+            const optColor = field?.options?.choiceColors?.[opt];
+            const optStyle = getChoiceItemInlineStyle(field, opt);
+            return (
+              <button
+                key={opt}
+                type="button"
+                disabled={disabled}
+                onClick={() => onChange(active && !required ? '' : opt)}
+                style={optStyle}
+                className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
+              >
+                {optColor && (
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+                )}
+                <span>{opt}</span>
+              </button>
+            );
+          })}
+        </div>
+        {canCreate && <InlineCreateChoiceBar onAdd={handleCreate} />}
       </div>
     );
   }
 
   return (
     <div className="space-y-1.5" role="radiogroup">
-      {choices.map((opt) => {
+      {allOptions.map((opt) => {
         const active = value === opt;
         const optColor = field?.options?.choiceColors?.[opt];
         const optStyle = getChoiceItemInlineStyle(field, opt);
@@ -147,6 +207,7 @@ export function RadioGroupField({
           Clear selection
         </button>
       )}
+      {canCreate && <InlineCreateChoiceBar onAdd={handleCreate} />}
     </div>
   );
 }
@@ -156,21 +217,38 @@ export function CheckboxGroupField({
   choices,
   field,
   disabled,
+  allowCreateOption,
+  onCreateChoice,
   onChange,
 }: {
   value: string;
   choices: string[];
   field?: StyledChoiceFieldLike;
   disabled?: boolean;
+  allowCreateOption?: boolean;
+  onCreateChoice?: (newOption: string) => void;
   onChange: (next: string) => void;
 }) {
-  const selected = new Set(parseMultiValues(value));
+  const selectedArr = parseMultiValues(value);
+  const selected = new Set(selectedArr);
+  const canCreate = Boolean((allowCreateOption ?? field?.options?.allowCreateOption) && !disabled);
+  const allOptions = Array.from(new Set([...choices, ...selectedArr]));
 
-  if (choices.length === 0) {
+  const handleCreate = (item: string) => {
+    if (!choices.includes(item)) onCreateChoice?.(item);
+    if (!selected.has(item)) {
+      onChange(JSON.stringify([...selectedArr, item]));
+    }
+  };
+
+  if (allOptions.length === 0) {
     return (
-      <p className="text-[12px] text-[var(--text-muted)]">
-        No options configured yet. Open Design Mode to add options.
-      </p>
+      <div className="space-y-1.5">
+        <p className="text-[12px] text-[var(--text-muted)]">
+          No options configured yet. {canCreate ? 'Add one below:' : 'Open Design Mode to add options.'}
+        </p>
+        {canCreate && <InlineCreateChoiceBar onAdd={handleCreate} />}
+      </div>
     );
   }
 
@@ -180,44 +258,47 @@ export function CheckboxGroupField({
     const next = new Set(selected);
     if (next.has(opt)) next.delete(opt);
     else next.add(opt);
-    const ordered = choices.filter((c) => next.has(c));
+    const ordered = allOptions.filter((c) => next.has(c));
     onChange(ordered.length > 0 ? JSON.stringify(ordered) : '');
   };
 
   if (displayAs === 'pills') {
     return (
-      <div className="flex flex-wrap gap-1.5" role="group">
-        {choices.map((opt) => {
-          const checked = selected.has(opt);
-          const optColor = field?.options?.choiceColors?.[opt];
-          const optStyle = getChoiceItemInlineStyle(field, opt);
-          return (
-            <button
-              key={opt}
-              type="button"
-              disabled={disabled}
-              onClick={() => toggle(opt)}
-              style={optStyle}
-              className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-                checked
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
-            >
-              {optColor && (
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
-              )}
-              <span>{opt}</span>
-            </button>
-          );
-        })}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap gap-1.5" role="group">
+          {allOptions.map((opt) => {
+            const checked = selected.has(opt);
+            const optColor = field?.options?.choiceColors?.[opt];
+            const optStyle = getChoiceItemInlineStyle(field, opt);
+            return (
+              <button
+                key={opt}
+                type="button"
+                disabled={disabled}
+                onClick={() => toggle(opt)}
+                style={optStyle}
+                className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                  checked
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
+              >
+                {optColor && (
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+                )}
+                <span>{opt}</span>
+              </button>
+            );
+          })}
+        </div>
+        {canCreate && <InlineCreateChoiceBar onAdd={handleCreate} />}
       </div>
     );
   }
 
   return (
     <div className="space-y-1.5" role="group">
-      {choices.map((opt) => {
+      {allOptions.map((opt) => {
         const checked = selected.has(opt);
         const optColor = field?.options?.choiceColors?.[opt];
         const optStyle = getChoiceItemInlineStyle(field, opt);
@@ -264,6 +345,7 @@ export function CheckboxGroupField({
           </label>
         );
       })}
+      {canCreate && <InlineCreateChoiceBar onAdd={handleCreate} />}
     </div>
   );
 }
@@ -273,24 +355,32 @@ export function ListItemsField({
   suggestions,
   field,
   disabled,
+  allowCreateOption,
+  onCreateChoice,
   onChange,
 }: {
   value: string;
   suggestions?: string[];
   field?: StyledChoiceFieldLike;
   disabled?: boolean;
+  allowCreateOption?: boolean;
+  onCreateChoice?: (newOption: string) => void;
   onChange: (next: string) => void;
 }) {
   const items = parseMultiValues(value);
   const [draftItem, setDraftItem] = useState('');
+  const canCreate = (allowCreateOption ?? field?.options?.allowCreateOption) !== false;
 
   const commit = (next: string[]) => {
     onChange(next.length > 0 ? JSON.stringify(next) : '');
   };
 
-  const addItem = (raw: string) => {
+  const addItem = (raw: string, saveAsChoice = false) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
+    if (saveAsChoice && !(suggestions || []).includes(trimmed)) {
+      onCreateChoice?.(trimmed);
+    }
     commit([...items, trimmed]);
     setDraftItem('');
   };
@@ -314,7 +404,7 @@ export function ListItemsField({
 
   return (
     <div className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
-      {!disabled && (
+      {!disabled && canCreate && (
         <div className="flex items-center gap-1.5">
           <input
             type="text"
@@ -323,7 +413,7 @@ export function ListItemsField({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                addItem(draftItem);
+                addItem(draftItem, true);
               }
             }}
             placeholder={field?.options?.placeholder || 'Add list item...'}
@@ -332,7 +422,7 @@ export function ListItemsField({
           <button
             type="button"
             disabled={!draftItem.trim()}
-            onClick={() => addItem(draftItem)}
+            onClick={() => addItem(draftItem, true)}
             className="h-8 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -347,7 +437,7 @@ export function ListItemsField({
             <button
               key={s}
               type="button"
-              onClick={() => addItem(s)}
+              onClick={() => addItem(s, false)}
               style={getChoiceItemInlineStyle(field, s)}
               className="px-2 py-0.5 rounded-md border border-dashed border-[var(--border-strong)] hover:border-[var(--accent)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)] inline-flex items-center gap-1"
             >

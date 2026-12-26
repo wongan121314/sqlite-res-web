@@ -173,6 +173,7 @@ export interface FieldOptions {
   choiceColors?: Record<string, string>;
   choiceStyles?: Record<string, string>; // legacy per-choice style string
   choiceItemStyles?: Record<string, FieldVisualStyle>; // structured per-choice styling
+  allowCreateOption?: boolean; // allow creating new items/options directly while entering data
   directEdit?: boolean; // allow inline editing directly in table/card/list views
 
   // Number formatting & validation
@@ -531,6 +532,12 @@ export function summarizeRecordTitle(lib: LibraryDef, row: RecordRow): string {
   const titleField = getTitleField(lib);
   if (titleField) {
     const val = row[titleField.key];
+    if (isMediaAsset(val)) {
+      if (val.name && val.name !== val.id && val.name !== val.driveFileName) {
+        return val.name;
+      }
+      return val.name || 'Attachment';
+    }
     if (val !== null && val !== undefined && val !== '' && typeof val !== 'object') {
       return String(val);
     }

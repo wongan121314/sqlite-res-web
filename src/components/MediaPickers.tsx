@@ -229,7 +229,17 @@ interface MediaFieldProps {
   disabled?: boolean;
   allowedMimeTypes?: string[];
   allowedExtensions?: string[];
+  maxFileSizeMb?: number;
   multiple?: boolean;
+}
+
+export function checkFileSizeLimit(sizeBytes: number, maxFileSizeMb?: number): string | null {
+  if (!maxFileSizeMb || !Number.isFinite(maxFileSizeMb) || maxFileSizeMb <= 0) return null;
+  const maxBytes = maxFileSizeMb * 1024 * 1024;
+  if (sizeBytes > maxBytes) {
+    return `File size (${formatBytes(sizeBytes)}) exceeds the maximum limit of ${maxFileSizeMb} MB.`;
+  }
+  return null;
 }
 
 function buildAcceptString(
@@ -255,6 +265,7 @@ export function FilePickerField({
   disabled,
   allowedMimeTypes,
   allowedExtensions,
+  maxFileSizeMb,
   multiple,
 }: MediaFieldProps) {
   const [error, setError] = useState<string | null>(null);
@@ -264,6 +275,12 @@ export function FilePickerField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    const sizeErr = checkFileSizeLimit(file.size, maxFileSizeMb);
+    if (sizeErr) {
+      setError(sizeErr);
+      e.target.value = '';
+      return;
+    }
     const mime = inferMimeFromName(file.name, file.type);
     const safeMime =
       SAFE_IMAGE_MIMES.has(mime) ||
@@ -300,6 +317,9 @@ export function FilePickerField({
         {acceptAttr && (
           <span className="text-[10.5px] font-mono text-[#5b6270]">Accept: {acceptAttr}</span>
         )}
+        {maxFileSizeMb && maxFileSizeMb > 0 && (
+          <span className="text-[10.5px] font-mono text-[#5b6270]">Max: {maxFileSizeMb} MB</span>
+        )}
       </div>
       {error && <p className="text-[11px] text-[#9e2f2f]">{error}</p>}
       {value && <SelectedAssetCard asset={value} onClear={() => onChange(null)} disabled={disabled} />}
@@ -313,6 +333,7 @@ export function CameraCaptureField({
   disabled,
   allowedMimeTypes,
   allowedExtensions,
+  maxFileSizeMb,
 }: MediaFieldProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -380,6 +401,11 @@ export function CameraCaptureField({
           setError('Could not capture photo.');
           return;
         }
+        const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+        if (sizeErr) {
+          setError(sizeErr);
+          return;
+        }
         const { asset, error: saveErr } = await persistMediaBlob(
           'camera',
           `snapshot_${Date.now()}.jpg`,
@@ -402,6 +428,12 @@ export function CameraCaptureField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    const sizeErr = checkFileSizeLimit(file.size, maxFileSizeMb);
+    if (sizeErr) {
+      setError(sizeErr);
+      e.target.value = '';
+      return;
+    }
     const mime = normalizeMime(file.type);
     if (!SAFE_IMAGE_MIMES.has(mime)) {
       setError('Choose a PNG, JPEG, GIF, or WEBP image.');
@@ -485,6 +517,7 @@ export function AudioRecorderField({
   disabled,
   allowedMimeTypes,
   allowedExtensions,
+  maxFileSizeMb,
 }: MediaFieldProps) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -534,6 +567,12 @@ export function AudioRecorderField({
       recorder.onstop = async () => {
         const finalMime = normalizeMime(recorder.mimeType || mimeType || 'audio/webm');
         const blob = new Blob(chunksRef.current, { type: finalMime });
+        const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+        if (sizeErr) {
+          setError(sizeErr);
+          cleanup();
+          return;
+        }
         const ext = finalMime.includes('ogg') ? 'ogg' : finalMime.includes('mp4') ? 'm4a' : 'webm';
         const { asset, error: saveErr } = await persistMediaBlob(
           'audio',
@@ -569,6 +608,12 @@ export function AudioRecorderField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    const sizeErr = checkFileSizeLimit(file.size, maxFileSizeMb);
+    if (sizeErr) {
+      setError(sizeErr);
+      e.target.value = '';
+      return;
+    }
     const mime = inferMimeFromName(file.name, file.type || 'audio/mpeg');
     const { asset, error: saveErr } = await persistMediaBlob('audio', file.name, mime, file);
     if (saveErr || !asset) {
@@ -628,6 +673,7 @@ export function VideoRecorderField({
   disabled,
   allowedMimeTypes,
   allowedExtensions,
+  maxFileSizeMb,
 }: MediaFieldProps) {
   const previewRef = useRef<HTMLVideoElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -690,6 +736,12 @@ export function VideoRecorderField({
       recorder.onstop = async () => {
         const finalMime = normalizeMime(recorder.mimeType || mimeType || 'video/webm');
         const blob = new Blob(chunksRef.current, { type: finalMime });
+        const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+        if (sizeErr) {
+          setError(sizeErr);
+          cleanup();
+          return;
+        }
         const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
         const { asset, error: saveErr } = await persistMediaBlob(
           'video',
@@ -723,6 +775,12 @@ export function VideoRecorderField({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    const sizeErr = checkFileSizeLimit(file.size, maxFileSizeMb);
+    if (sizeErr) {
+      setError(sizeErr);
+      e.target.value = '';
+      return;
+    }
     const mime = inferMimeFromName(file.name, file.type || 'video/mp4');
     const { asset, error: saveErr } = await persistMediaBlob('video', file.name, mime, file);
     if (saveErr || !asset) {

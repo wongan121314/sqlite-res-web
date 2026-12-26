@@ -53,6 +53,41 @@ export function resolveDriveFileId(
 }
 
 /**
+ * Returns the original human-readable filename for an attachment, preferring
+ * the synced `fileManifest` originalName whenever `asset.name` is missing or
+ * looks like an internal/Drive unique ID (`<id>.<ext>`).
+ */
+export function getDisplayAttachmentName(
+  asset: { id?: string; name?: string; driveFileName?: string } | null | undefined,
+  manifest?: Record<string, SyncedFileEntry>
+): string {
+  if (!asset) return 'Attachment';
+  const manifestEntry =
+    (asset.id && manifest?.[asset.id]) || (asset.id ? readSavedManifestEntry(asset.id) : null);
+  const orig = manifestEntry?.originalName?.trim();
+  const rawName = (asset.name || '').trim();
+  const id = (asset.id || '').trim();
+  const driveName = (asset.driveFileName || manifestEntry?.driveFileName || '').trim();
+
+  const looksLikeId = (val: string) => {
+    if (!val) return true;
+    if (id && val === id) return true;
+    if (driveName && val === driveName) return true;
+    if (id) {
+      const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (val === safeId || val.startsWith(`${safeId}.`)) return true;
+    }
+    return false;
+  };
+
+  if (orig && !looksLikeId(orig)) return orig;
+  if (rawName && !looksLikeId(rawName)) return rawName;
+  if (orig) return orig;
+  if (rawName) return rawName;
+  return 'Attachment';
+}
+
+/**
  * Resolves an attachment Blob locally from IndexedDB first, and only downloads
  * it lazily from Google Drive when missing locally (then caches it in IndexedDB
  * for instant offline access on future opens).

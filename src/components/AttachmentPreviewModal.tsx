@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { MediaAsset, formatBytesCompact } from '../types/database';
 import { inferMimeFromFilename, type SyncedFileEntry } from '../services/googleDriveSync';
-import { resolveDriveFileId, resolveOrDownloadAttachmentBlob } from '../utils/attachmentFetcher';
+import { getDisplayAttachmentName, resolveDriveFileId, resolveOrDownloadAttachmentBlob } from '../utils/attachmentFetcher';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob | null {
@@ -109,8 +109,9 @@ export function AttachmentPreviewModal({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [downloadedFromDrive, setDownloadedFromDrive] = useState(false);
 
-  const nameLower = (asset.name || '').toLowerCase();
-  const inferredMime = inferMimeFromFilename(asset.name, asset.mime);
+  const displayName = getDisplayAttachmentName(asset, fileManifest);
+  const nameLower = displayName.toLowerCase();
+  const inferredMime = inferMimeFromFilename(displayName, asset.mime);
   const [resolvedMime, setResolvedMime] = useState<string>(inferredMime);
   const mime = (resolvedMime || inferredMime || '').toLowerCase();
   const dataUrl = asset.dataUrl || '';
@@ -130,7 +131,7 @@ export function AttachmentPreviewModal({
           const url = URL.createObjectURL(legacyBlob);
           activeUrlRef.current = url;
           setBlobUrl(url);
-          setResolvedMime(inferMimeFromFilename(asset.name, legacyBlob.type || inferredMime));
+          setResolvedMime(inferMimeFromFilename(displayName, legacyBlob.type || inferredMime));
           setLoadState('ready');
           setLoadError(null);
           return;
@@ -203,7 +204,7 @@ export function AttachmentPreviewModal({
         setDecodedBlobText(null);
       }
     },
-    [asset, dataUrl, fileManifest, hasDriveRef, inferredMime, nameLower]
+    [asset, dataUrl, displayName, fileManifest, hasDriveRef, inferredMime, nameLower]
   );
 
   useEffect(() => {
@@ -259,7 +260,7 @@ export function AttachmentPreviewModal({
     if (!resolvedUrl) return;
     const a = document.createElement('a');
     a.href = resolvedUrl;
-    a.download = asset.name || 'attachment';
+    a.download = displayName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -277,14 +278,14 @@ export function AttachmentPreviewModal({
     >
       <div
         role="dialog"
-        aria-label={`Preview ${asset.name}`}
+        aria-label={`Preview ${displayName}`}
         onClick={(e) => e.stopPropagation()}
         className={`${containerCls} bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden transition-all`}
       >
         <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[var(--border-default)] flex items-center gap-2 shrink-0 min-w-0">
           <div className="min-w-0 flex-1">
             <h3 className="text-[13.5px] sm:text-[14.5px] font-bold text-[var(--text-primary)] truncate">
-              {asset.name || 'Attachment'}
+              {displayName}
             </h3>
             <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
               {fieldLabel ? `${fieldLabel} · ` : ''}
@@ -334,7 +335,7 @@ export function AttachmentPreviewModal({
           {isImage && (
             <img
               src={resolvedUrl}
-              alt={asset.name}
+              alt={displayName}
               className={`rounded-lg border border-[var(--border-subtle)] bg-white object-contain ${
                 sizeMode === 'fullscreen' ? 'max-h-[calc(100vh-100px)] max-w-full' : 'max-h-[60vh] max-w-full'
               }`}
@@ -344,7 +345,7 @@ export function AttachmentPreviewModal({
           {isAudio && (
             <div className="w-full max-w-md rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 space-y-3">
               <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
-                {asset.name}
+                {displayName}
               </div>
               <audio controls preload="metadata" src={resolvedUrl} className="w-full" />
               <button
@@ -372,7 +373,7 @@ export function AttachmentPreviewModal({
           {isPdf && (
             <div className="w-full flex flex-col gap-2 items-center">
               <iframe
-                title={asset.name}
+                title={displayName}
                 src={resolvedUrl}
                 className={`w-full rounded-lg border border-[var(--border-default)] bg-white ${
                   sizeMode === 'fullscreen' ? 'h-[calc(100vh-115px)]' : 'h-[60vh]'
@@ -463,14 +464,14 @@ export function AttachmentPreviewModal({
                 </div>
                 <p className="text-[13px] text-[var(--text-muted)]">
                   {resolvedUrl
-                    ? `${asset.name} (${inferredMime || 'unknown type'}) — ${
+                    ? `${displayName} (${inferredMime || 'unknown type'}) — ${
                         isOfficeDoc
                           ? 'download it to open in Word, Excel, PowerPoint, LibreOffice, or your device viewer.'
                           : 'tap Download below to open this file on your device.'
                       }`
                     : loadError ||
                       (loadState === 'loading' || loadState === 'downloading'
-                        ? `Fetching ${asset.name}…`
+                        ? `Fetching ${displayName}…`
                         : 'Only file metadata is stored on this device.')}
                 </p>
                 {!resolvedUrl && (loadState === 'auth_needed' || loadState === 'error' || loadState === 'offline') && hasDriveRef && (

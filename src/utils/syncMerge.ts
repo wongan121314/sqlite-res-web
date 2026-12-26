@@ -326,3 +326,146 @@ export function mergeWorkspaces(
     },
   };
 }
+
+/**
+ * Merges ONLY `targetLibraryId` (its schema, records, charts, and tombstones)
+ * between local and remote Drive state, preserving all other local libraries
+ * locally and preserving all other remote libraries inside the pushed envelope.
+ */
+export function mergeSingleLibrary(
+  local: {
+    libraries: LibraryDef[];
+    recordsByLibrary: Record<string, RecordRow[]>;
+    savedCharts: SavedChartDef[];
+    tombstones?: SyncTombstones;
+  },
+  remote: {
+    libraries: LibraryDef[];
+    recordsByLibrary: Record<string, RecordRow[]>;
+    savedCharts?: SavedChartDef[];
+    tombstones?: SyncTombstones;
+  },
+  targetLibraryId: string
+): TwoWayMergeResult & {
+  remoteEnvelopeLibraries: LibraryDef[];
+  remoteEnvelopeRecordsByLibrary: Record<string, RecordRow[]>;
+  remoteEnvelopeSavedCharts: SavedChartDef[];
+  localOnlyLibrary: LibraryDef | undefined;
+} {
+  const lt = normalizeTombstones(local.tombstones);
+  const rt = normalizeTombstones(remote.tombstones);
+  const targetPrefix = `${targetLibraryId}::`;
+
+  const scopedLocalRecTombstones: Record<string, string> = {};
+  Object.keys(lt.records).forEach((k) => {
+    if (k.startsWith(targetPrefix)) scopedLocalRecTombstones[k] = lt.records[k];
+  });
+  const scopedRemoteRecTombstones: Record<string, string> = {};
+  Object.keys(rt.records).forEach((k) => {
+    if (k.startsWith(targetPrefix)) scopedRemoteRecTombstones[k] = rt.records[k];
+  });
+
+  const localLib = local.libraries.find((l) => l.id === targetLibraryId);
+  const remoteLib = remote.libraries.find((l) => l.id === targetLibraryId);
+  const localCharts = (local.savedCharts || []).filter((c) => c.libraryId === targetLibraryId);
+  const remoteCharts = (remote.savedCharts || []).filter((c) => c.libraryId === targetLibraryId);
+
+  const scopedMerge = mergeWorkspaces(
+    {
+      libraries: localLib ? [localLib] : [],
+      recordsByLibrary: localLib ? { [targetLibraryId]: local.recordsByLibrary[targetLibraryId] || [] } : {},
+      savedCharts: localCharts,
+      tombstones: {
+        libraries: lt.libraries[targetLibraryId] ? { [targetLibraryId]: lt.libraries[targetLibraryId] } : {},
+        records: scopedLocalRecTombstones,
+        charts: Object.fromEntries(
+          Object.entries(lt.charts).filter(([cid]) =>
+            localCharts.some((c) => c.id === cid) || remoteCharts.some((c) => c.id === cid)
+          )
+        ),
+      },
+    },
+    {
+      libraries: remoteLib ? [remoteLib] : [],
+      recordsByLibrary: remoteLib ? { [targetLibraryId]: remote.recordsByLibrary[targetLibraryId] || [] } : {},
+      savedCharts: remoteCharts,
+      tombstones: {
+        libraries: rt.libraries[targetLibraryId] ? { [targetLibraryId]: rt.libraries[targetLibraryId] } : {},
+        records: scopedRemoteRecTombstones,
+        charts: Object.fromEntries(
+          Object.entries(rt.charts).filter(([cid]) =>
+            localCharts.some((c) => c.id === cid) || remoteCharts.some((c) => c.id === cid)
+          )
+        ),
+      },
+    }
+  );
+
+  const mergedTargetLib = scopedMerge.libraries.find((l) => l.id === targetLibraryId);
+  const mergedTargetRecs = mergedTargetLib ? scopedMerge.recordsByLibrary[targetLibraryId] || [] : undefined;
+  const mergedTargetCharts = scopedMerge.savedCharts;
+
+  // Build next LOCAL workspace: leave every other local library/records/charts untouched
+  const nextLocalLibs = mergedTargetLib
+    ? localLib
+      ? local.libraries.map((l) => (l.id === targetLibraryId ? mergedTargetLib : l))
+      : [...local.libraries, mergedTargetLib]
+    : local.libraries.filter((l) => l.id !== targetLibraryId);
+
+  const nextLocalRecs: Record<string, RecordRow[]> = { ...local.recordsByLibrary };
+  if (mergedTargetLib && mergedTargetRecs) {
+    nextLocalRecs[targetLibraryId] = mergedTargetRecs;
+  } else {
+    delete nextLocalRecs[targetLibraryId];
+  }
+
+  const nextLocalCharts = [
+    ...(local.savedCharts || []).filter((c) => c.libraryId !== targetLibraryId),
+    ...mergedTargetCharts,
+  ];
+
+  // Build next REMOTE envelope: preserve every other remote library/records/charts untouched
+  const remoteEnvelopeLibraries = mergedTargetLib
+    ? remoteLib
+      ? remote.libraries.map((l) => (l.id === targetLibraryId ? mergedTargetLib : l))
+      : [...remote.libraries, mergedTargetLib]
+    : remote.libraries.filter((l) => l.id !== targetLibraryId);
+
+  const remoteEnvelopeRecordsByLibrary: Record<string, RecordRow[]> = { ...remote.recordsByLibrary };
+  if (mergedTargetLib && mergedTargetRecs) {
+    remoteEnvelopeRecordsByLibrary[targetLibraryId] = mergedTargetRecs;
+  } else {
+    delete remoteEnvelopeRecordsByLibrary[targetLibraryId];
+  }
+
+  const remoteEnvelopeSavedCharts = [
+    ...(remote.savedCharts || []).filter((c) => c.libraryId !== targetLibraryId),
+    ...mergedTargetCharts,
+  ];
+
+  // Merge scoped tombstones back without dropping tombstones for other libraries
+  const nextOtherLocalRecTombstones: Record<string, string> = {};
+  Object.keys(lt.records).forEach((k) => {
+    if (!k.startsWith(targetPrefix)) nextOtherLocalRecTombstones[k] = lt.records[k];
+  });
+  const nextOtherLocalLibTombstones = { ...lt.libraries };
+  delete nextOtherLocalLibTombstones[targetLibraryId];
+
+  const mergedTombstones: SyncTombstones = {
+    libraries: { ...nextOtherLocalLibTombstones, ...scopedMerge.tombstones.libraries },
+    records: { ...nextOtherLocalRecTombstones, ...scopedMerge.tombstones.records },
+    charts: { ...lt.charts, ...scopedMerge.tombstones.charts },
+  };
+
+  return {
+    libraries: nextLocalLibs,
+    recordsByLibrary: nextLocalRecs,
+    savedCharts: nextLocalCharts,
+    tombstones: mergedTombstones,
+    stats: scopedMerge.stats,
+    remoteEnvelopeLibraries,
+    remoteEnvelopeRecordsByLibrary,
+    remoteEnvelopeSavedCharts,
+    localOnlyLibrary: mergedTargetLib,
+  };
+}

@@ -60,6 +60,7 @@ import {
   uid,
 } from '../types/database';
 import { loadAttachmentBlob } from '../utils/persistence';
+import { getDisplayAttachmentName } from '../utils/attachmentFetcher';
 import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
 import {
   DATE_FILTER_PRESETS,
@@ -153,11 +154,12 @@ function getStringForSearch(
   field: FieldDef,
   row: RecordRow,
   allLibraries: LibraryDef[],
-  allRecords: Record<string, RecordRow[]>
+  allRecords: Record<string, RecordRow[]>,
+  fileManifest?: Record<string, SyncedFileEntry>
 ): string {
   const val = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
   if (val === null || val === undefined) return '';
-  if (isMediaAsset(val)) return val.name || '';
+  if (isMediaAsset(val)) return getDisplayAttachmentName(val, fileManifest);
   if (typeof val === 'string' && (field.type === 'date' || field.type === 'datetime')) {
     const sched = parseDateSchedule(val);
     if (sched) return formatDateScheduleSummary(sched, field);
@@ -173,7 +175,8 @@ function applyFiltersAndSort(
   filters: FilterCondition[],
   sort: SortRule | null,
   allLibraries: LibraryDef[],
-  allRecords: Record<string, RecordRow[]>
+  allRecords: Record<string, RecordRow[]>,
+  fileManifest?: Record<string, SyncedFileEntry>
 ): RecordRow[] {
   const q = search.trim().toLowerCase();
   let list = records.filter((row) => {
@@ -181,14 +184,14 @@ function applyFiltersAndSort(
       const matched = library.fields.some((f) =>
         f.type !== 'password' &&
         !isLayoutFieldType(f.type) &&
-        getStringForSearch(f, row, allLibraries, allRecords).toLowerCase().includes(q)
+        getStringForSearch(f, row, allLibraries, allRecords, fileManifest).toLowerCase().includes(q)
       );
       if (!matched) return false;
     }
     for (const flt of filters) {
       const field = library.fields.find((f) => f.key === flt.fieldKey);
       if (!field) continue;
-      const textVal = getStringForSearch(field, row, allLibraries, allRecords);
+      const textVal = getStringForSearch(field, row, allLibraries, allRecords, fileManifest);
       const raw = row[field.key];
       const empty = raw === null || raw === undefined || raw === '';
       if (flt.op === 'is_empty') {
@@ -301,7 +304,8 @@ function buildRecordsTextExport(
   rows: RecordRow[],
   allLibraries: LibraryDef[],
   allRecords: Record<string, RecordRow[]>,
-  includeAttachments: boolean
+  includeAttachments: boolean,
+  fileManifest?: Record<string, SyncedFileEntry>
 ): string {
   return rows
     .map((row, idx) => {
@@ -312,7 +316,9 @@ function buildRecordsTextExport(
         if (val === null || val === undefined || val === '') return;
         if (isMediaAsset(val)) {
           if (includeAttachments) {
-            lines.push(`${f.label}: [Attachment] ${val.name} (${val.mime || 'file'})`);
+            lines.push(
+              `${f.label}: [Attachment] ${getDisplayAttachmentName(val, fileManifest)} (${val.mime || 'file'})`
+            );
           }
           return;
         }
@@ -328,7 +334,8 @@ function buildRecordsCsvExport(
   rows: RecordRow[],
   allLibraries: LibraryDef[],
   allRecords: Record<string, RecordRow[]>,
-  includeAttachments: boolean
+  includeAttachments: boolean,
+  fileManifest?: Record<string, SyncedFileEntry>
 ): string {
   const fields = library.fields.filter(
     (f) =>
@@ -344,7 +351,7 @@ function buildRecordsCsvExport(
         .map((f) => {
           const val = resolveFieldDisplayValue(f, row, allLibraries, allRecords);
           if (val === null || val === undefined) return '';
-          if (isMediaAsset(val)) return esc(val.name || 'attachment');
+          if (isMediaAsset(val)) return esc(getDisplayAttachmentName(val, fileManifest));
           if (typeof val === 'object') return esc(JSON.stringify(val));
           return esc(String(val));
         })
@@ -417,6 +424,7 @@ function CompactCell({
   onPreviewAttachment,
   onPreviewMarkdown,
   onUpdateRecordField,
+  fileManifest,
   isTitle,
 }: {
   field: FieldDef;
@@ -427,6 +435,7 @@ function CompactCell({
   onPreviewAttachment?: (asset: MediaAsset, label: string) => void;
   onPreviewMarkdown?: (title: string, content: string, row: RecordRow) => void;
   onUpdateRecordField?: (rowId: string, fieldKey: string, value: CellValue) => void;
+  fileManifest?: Record<string, SyncedFileEntry>;
   isTitle?: boolean;
 }) {
   const [isEditingInline, setIsEditingInline] = useState(false);
@@ -1066,6 +1075,7 @@ function CompactCell({
   }
 
   if (isMediaAsset(raw)) {
+    const fileLabel = getDisplayAttachmentName(raw, fileManifest);
     const Icon =
       field.type === 'camera'
         ? ImageIcon
@@ -1089,20 +1099,20 @@ function CompactCell({
           e.stopPropagation();
           onPreviewAttachment?.(raw, field.label);
         }}
-        title="Click to preview or download attachment"
+        title={`${fileLabel} — click to preview or download attachment`}
         className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md hover:bg-[var(--accent-soft)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--accent)] truncate max-w-[190px] transition-colors"
       >
         {canShowThumb ? (
           <AssetThumb
             asset={raw}
-            alt={raw.name || 'Preview'}
+            alt={fileLabel}
             className="w-6 h-6 rounded object-cover border border-[var(--border-default)] shrink-0 bg-white"
             fallback={<Icon className="w-3.5 h-3.5 shrink-0" />}
           />
         ) : (
           <Icon className="w-3.5 h-3.5 shrink-0" />
         )}
-        <span className="truncate underline-offset-2 hover:underline">{raw.name || 'Preview'}</span>
+        <span className="truncate underline-offset-2 hover:underline">{fileLabel}</span>
       </button>
     );
   }
@@ -1216,6 +1226,7 @@ function SelectionActionBar({
   selectedRows,
   allLibraries,
   allRecords,
+  fileManifest,
   onClear,
   onOpenSingle,
   onDuplicate,
@@ -1227,6 +1238,7 @@ function SelectionActionBar({
   selectedRows: RecordRow[];
   allLibraries: LibraryDef[];
   allRecords: Record<string, RecordRow[]>;
+  fileManifest?: Record<string, SyncedFileEntry>;
   onClear: () => void;
   onOpenSingle?: (row: RecordRow) => void;
   onDuplicate?: (ids: string[]) => void;
@@ -1242,7 +1254,7 @@ function SelectionActionBar({
   const ids = selectedRows.map((r) => r.__id);
 
   const handleShare = async () => {
-    const text = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments);
+    const text = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments, fileManifest);
     const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
     if (typeof nav.share === 'function') {
       try {
@@ -1301,7 +1313,7 @@ function SelectionActionBar({
       <button
         type="button"
         onClick={() => {
-          const txt = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments);
+          const txt = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments, fileManifest);
           downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}.txt`, txt, 'text/plain');
           onNotify?.('Exported as Text.');
         }}
@@ -1313,7 +1325,7 @@ function SelectionActionBar({
       <button
         type="button"
         onClick={() => {
-          const csv = buildRecordsCsvExport(library, selectedRows, allLibraries, allRecords, includeAttachments);
+          const csv = buildRecordsCsvExport(library, selectedRows, allLibraries, allRecords, includeAttachments, fileManifest);
           downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}.csv`, csv, 'text/csv');
           onNotify?.('Exported as CSV.');
         }}
@@ -1827,8 +1839,8 @@ export function LibraryTableView({
   const titleField = useMemo(() => getTitleField(library), [library]);
 
   const filtered = useMemo(
-    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords),
-    [records, library, search, filters, sort, allLibraries, allRecords]
+    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords, fileManifest),
+    [records, library, search, filters, sort, allLibraries, allRecords, fileManifest]
   );
 
   const selectedRows = useMemo(
@@ -1924,6 +1936,7 @@ export function LibraryTableView({
           selectedRows={selectedRows}
           allLibraries={allLibraries}
           allRecords={allRecords}
+          fileManifest={fileManifest}
           onClear={() => {
             setSelectedIds(new Set());
             setSelectionMode(false);
@@ -2085,6 +2098,7 @@ export function LibraryTableView({
                             onPreviewAttachment={(asset, label) => setPreviewAsset({ asset, label })}
                             onPreviewMarkdown={(title, content, r) => setPreviewMd({ title, content, row: r })}
                             onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
+                            fileManifest={fileManifest}
                             isTitle={field.key === titleField?.key}
                           />
                         </td>
@@ -2176,8 +2190,8 @@ export function LibraryKanbanView({
     selectFields[0];
 
   const filtered = useMemo(
-    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords),
-    [records, library, search, filters, sort, allLibraries, allRecords]
+    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords, fileManifest),
+    [records, library, search, filters, sort, allLibraries, allRecords, fileManifest]
   );
 
   const titleField = getTitleField(library);
@@ -2327,6 +2341,7 @@ export function LibraryKanbanView({
                                     onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
                                     onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
                                     onUpdateRecordField={onUpdateRecordField}
+                                    fileManifest={fileManifest}
                                   />
                                 </div>
                               </div>
@@ -2420,8 +2435,8 @@ export function LibraryGalleryView({
   const [previewMd, setPreviewMd] = useState<{ title: string; content: string; row: RecordRow } | null>(null);
 
   const filtered = useMemo(
-    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords),
-    [records, library, search, filters, sort, allLibraries, allRecords]
+    () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords, fileManifest),
+    [records, library, search, filters, sort, allLibraries, allRecords, fileManifest]
   );
 
   const selectedRows = useMemo(
@@ -2481,6 +2496,7 @@ export function LibraryGalleryView({
           selectedRows={selectedRows}
           allLibraries={allLibraries}
           allRecords={allRecords}
+          fileManifest={fileManifest}
           onClear={() => {
             setSelectedIds(new Set());
             setSelectionMode(false);
@@ -2580,6 +2596,7 @@ export function LibraryGalleryView({
                               allRecords={allRecords}
                               onJumpToRecord={onJumpToRecord}
                               onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
+                              fileManifest={fileManifest}
                             />
                           </div>
                         ) : (
@@ -2617,6 +2634,7 @@ export function LibraryGalleryView({
                                 onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
                                 onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
                                 onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
+                                fileManifest={fileManifest}
                               />
                             </dd>
                           </div>

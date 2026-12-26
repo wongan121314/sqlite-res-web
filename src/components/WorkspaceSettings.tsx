@@ -703,7 +703,7 @@ export function WorkspaceSettings({
                     {confirmPush ? (
                       <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[12.5px]">
                         <span className="text-[var(--text-primary)] font-medium">
-                          Merge local data with <code className="font-mono text-[11px]">{driveFileName}</code> (pull newer changes &amp; upload merged result)?
+                          Merge all libraries with <code className="font-mono text-[11px]">{driveFileName}</code> (pull newer changes &amp; upload merged result)?
                         </span>
                         <button
                           type="button"
@@ -721,7 +721,7 @@ export function WorkspaceSettings({
                           }}
                           className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white font-semibold"
                         >
-                          Confirm Sync
+                          Confirm Sync All
                         </button>
                       </div>
                     ) : (
@@ -732,6 +732,7 @@ export function WorkspaceSettings({
                           setConfirmPull(false);
                           setConfirmPush(true);
                         }}
+                        title="Syncs all libraries, records, charts, and file metadata. Use the Sync button inside a library to sync only that library."
                         className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[13px] font-semibold inline-flex items-center gap-1.5"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />

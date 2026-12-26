@@ -17,7 +17,7 @@ import {
   Check,
   AlertCircle,
 } from 'lucide-react';
-import { MediaAsset } from './MediaPickers';
+import { MediaAsset, checkFileSizeLimit } from './MediaPickers';
 import { loadAttachmentBlob, saveAttachmentBlobDetailed } from '../utils/persistence';
 import { evaluateCalculatorExpression, formatDuration } from '../utils/safeFormula';
 
@@ -158,10 +158,12 @@ export function SignaturePadField({
   value,
   onChange,
   disabled,
+  maxFileSizeMb,
 }: {
   value: MediaAsset | null;
   onChange: (next: MediaAsset | null) => void;
   disabled?: boolean;
+  maxFileSizeMb?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
@@ -230,6 +232,11 @@ export function SignaturePadField({
     canvas.toBlob(async (blob) => {
       if (!blob) {
         setSaveError('Could not encode signature.');
+        return;
+      }
+      const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+      if (sizeErr) {
+        setSaveError(sizeErr);
         return;
       }
       const id = value?.id || sigIdRef.current || `sig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -515,11 +522,15 @@ export function MultiSelectField({
   choices,
   onChange,
   disabled,
+  allowCreateOption = true,
+  onCreateChoice,
 }: {
   value: string;
   choices: string[];
   onChange: (nextJson: string) => void;
   disabled?: boolean;
+  allowCreateOption?: boolean;
+  onCreateChoice?: (newOption: string) => void;
 }) {
   const [customTag, setCustomTag] = useState('');
   let selected: string[] = [];
@@ -547,6 +558,9 @@ export function MultiSelectField({
   const addCustom = () => {
     const clean = customTag.trim();
     if (!clean) return;
+    if (!choices.includes(clean)) {
+      onCreateChoice?.(clean);
+    }
     if (!selected.includes(clean)) {
       onChange(JSON.stringify([...selected, clean]));
     }
@@ -577,31 +591,33 @@ export function MultiSelectField({
           })}
         </div>
       )}
-      <div className="flex gap-1.5">
-        <input
-          type="text"
-          disabled={disabled}
-          value={customTag}
-          onChange={(e) => setCustomTag(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              addCustom();
-            }
-          }}
-          placeholder="Add tag..."
-          className="flex-1 px-2 py-1 text-xs border border-[#cbc6bc] rounded bg-white disabled:bg-[#f0eee8]"
-        />
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={addCustom}
-          className="px-2.5 py-1 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] text-xs inline-flex items-center gap-1 cursor-pointer"
-        >
-          <Plus className="w-3 h-3" />
-          Add
-        </button>
-      </div>
+      {allowCreateOption && !disabled && (
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            disabled={disabled}
+            value={customTag}
+            onChange={(e) => setCustomTag(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addCustom();
+              }
+            }}
+            placeholder="Add new item..."
+            className="flex-1 px-2 py-1 text-xs border border-[#cbc6bc] rounded bg-white disabled:bg-[#f0eee8]"
+          />
+          <button
+            type="button"
+            disabled={disabled || !customTag.trim()}
+            onClick={addCustom}
+            className="px-2.5 py-1 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+          >
+            <Plus className="w-3 h-3" />
+            Add
+          </button>
+        </div>
+      )}
       {selected.length > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-1">
           {selected.map((tag) => (

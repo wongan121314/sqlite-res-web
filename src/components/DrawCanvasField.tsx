@@ -18,7 +18,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { MediaAsset } from './MediaPickers';
+import { MediaAsset, checkFileSizeLimit } from './MediaPickers';
 import { loadAttachmentBlob, saveAttachmentBlob } from '../utils/persistence';
 import { formatBytesCompact, uid } from '../types/database';
 
@@ -47,6 +47,7 @@ interface DrawCanvasFieldProps {
   disabled?: boolean;
   defaultBgColor?: string;
   canvasHeight?: number;
+  maxFileSizeMb?: number;
   onChange: (asset: MediaAsset | null) => void;
 }
 
@@ -55,6 +56,7 @@ export function DrawCanvasField({
   disabled,
   defaultBgColor = '#ffffff',
   canvasHeight = 280,
+  maxFileSizeMb,
   onChange,
 }: DrawCanvasFieldProps) {
   const safeH = Math.max(180, Math.min(600, Number(canvasHeight) || 280));
@@ -225,6 +227,12 @@ export function DrawCanvasField({
           setSaveError('Could not export drawing.');
           return;
         }
+        const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+        if (sizeErr) {
+          setSaving(false);
+          setSaveError(sizeErr);
+          return;
+        }
         const id = value?.id || uid('draw');
         const name = value?.name || `drawing_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
         const ok = await saveAttachmentBlob(id, blob);
@@ -253,7 +261,7 @@ export function DrawCanvasField({
       },
       'image/png'
     );
-  }, [disabled, onChange, value?.id, value?.name]);
+  }, [disabled, maxFileSizeMb, onChange, value?.id, value?.name]);
 
   const getPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;

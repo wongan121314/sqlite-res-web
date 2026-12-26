@@ -114,6 +114,7 @@ interface RecordDrawerProps {
   onNavigateRecord: (recordId: string) => void;
   onJumpToRecord: (libraryId: string, recordId: string) => void;
   onAddLinkedChild: (childLibraryId: string, fkFieldKey: string, parentRecordId: string) => void;
+  onAddFieldChoice?: (fieldId: string, newOption: string) => void;
 }
 
 const INPUT_BASE =
@@ -420,6 +421,7 @@ export function RecordDrawer({
   onNavigateRecord,
   onJumpToRecord,
   onAddLinkedChild,
+  onAddFieldChoice,
 }: RecordDrawerProps) {
   const existingRows = allRecords[library.id] || [];
   const [draft, setDraft] = useState<Record<string, CellValue>>(() =>
@@ -1154,6 +1156,7 @@ export function RecordDrawer({
                     onChange={(v) => setVal(field.key, v)}
                     onOpenCalc={() => setCalcFieldKey(field.key)}
                     onJumpToRecord={onJumpToRecord}
+                    onAddFieldChoice={onAddFieldChoice}
                   />
 
                   {uniqueDup && (
@@ -1343,6 +1346,7 @@ function FieldControl({
   onChange,
   onOpenCalc,
   onJumpToRecord,
+  onAddFieldChoice,
 }: {
   field: FieldDef;
   currentLibraryId: string;
@@ -1354,12 +1358,14 @@ function FieldControl({
   onChange: (next: CellValue) => void;
   onOpenCalc: () => void;
   onJumpToRecord: (libraryId: string, recordId: string) => void;
+  onAddFieldChoice?: (fieldId: string, newOption: string) => void;
 }) {
   const [mdPreview, setMdPreview] = useState(false);
   const [showPw, setShowPw] = useState(false);
   const [copiedPw, setCopiedPw] = useState(false);
   const [customDateMode, setCustomDateMode] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [newChoiceDraft, setNewChoiceDraft] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const strVal =
@@ -1974,6 +1980,7 @@ function FieldControl({
 
     case 'select': {
       const choices = getChoicesForField(field);
+      const allowCreate = Boolean(field.options?.allowCreateOption && !disabled);
       const displayAs =
         field.options?.choiceDisplayAs && field.options.choiceDisplayAs !== 'default'
           ? field.options.choiceDisplayAs
@@ -1981,25 +1988,49 @@ function FieldControl({
           ? 'radio'
           : 'select';
 
+      const handleAddSelectOption = () => {
+        const clean = newChoiceDraft.trim();
+        if (!clean) return;
+        if (!choices.includes(clean)) {
+          onAddFieldChoice?.(field.id, clean);
+        }
+        onChange(clean);
+        setNewChoiceDraft('');
+      };
+
       if (displayAs === 'combobox') {
         const comboId = `combo-${field.id}`;
         return (
-          <>
-            <input
-              type="text"
-              list={comboId}
-              value={strVal}
-              disabled={disabled}
-              placeholder={field.options?.placeholder || 'Type or pick an option...'}
-              onChange={(e) => onChange(e.target.value)}
-              className={INPUT_BASE}
-            />
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                list={comboId}
+                value={strVal}
+                disabled={disabled}
+                placeholder={field.options?.placeholder || 'Type or pick an option...'}
+                onChange={(e) => onChange(e.target.value)}
+                className={INPUT_BASE}
+              />
+              {allowCreate && strVal.trim() && !choices.includes(strVal.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAddFieldChoice?.(field.id, strVal.trim());
+                  }}
+                  className="h-[38px] px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11.5px] font-medium shrink-0"
+                  title="Save this value to the option list for future records"
+                >
+                  Save option
+                </button>
+              )}
+            </div>
             <datalist id={comboId}>
               {choices.map((opt) => (
                 <option key={opt} value={opt} />
               ))}
             </datalist>
-          </>
+          </div>
         );
       }
 
@@ -2011,29 +2042,59 @@ function FieldControl({
             field={{ ...field, options: { ...field.options, choiceDisplayAs: displayAs } }}
             required={field.required}
             disabled={disabled}
+            allowCreateOption={allowCreate}
+            onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
             onChange={(next) => onChange(next)}
           />
         );
       }
 
       return (
-        <select
-          value={strVal}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className={INPUT_BASE}
-          style={strVal ? getChoiceItemInlineStyle(field, strVal) : undefined}
-        >
-          <option value="">{field.options?.placeholder || '— Select —'}</option>
-          {choices.map((opt) => (
-            <option key={opt} value={opt}>
-              {opt}
-            </option>
-          ))}
-          {strVal && !choices.includes(strVal) && (
-            <option value={strVal}>{strVal} (custom)</option>
+        <div className="space-y-1.5">
+          <select
+            value={strVal}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.value)}
+            className={INPUT_BASE}
+            style={strVal ? getChoiceItemInlineStyle(field, strVal) : undefined}
+          >
+            <option value="">{field.options?.placeholder || '— Select —'}</option>
+            {choices.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+            {strVal && !choices.includes(strVal) && (
+              <option value={strVal}>{strVal} (custom)</option>
+            )}
+          </select>
+          {allowCreate && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newChoiceDraft}
+                onChange={(e) => setNewChoiceDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddSelectOption();
+                  }
+                }}
+                placeholder="Add new option..."
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="button"
+                disabled={!newChoiceDraft.trim()}
+                onClick={handleAddSelectOption}
+                className="h-8 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add
+              </button>
+            </div>
           )}
-        </select>
+        </div>
       );
     }
 
@@ -2351,6 +2412,8 @@ function FieldControl({
           field={field}
           required={field.required}
           disabled={disabled}
+          allowCreateOption={Boolean(field.options?.allowCreateOption)}
+          onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
           onChange={(next) => onChange(next)}
         />
       );
@@ -2361,6 +2424,8 @@ function FieldControl({
           choices={getChoicesForField(field)}
           field={field}
           disabled={disabled}
+          allowCreateOption={Boolean(field.options?.allowCreateOption)}
+          onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
           onChange={(next) => onChange(next)}
         />
       );
@@ -2371,6 +2436,8 @@ function FieldControl({
           suggestions={getChoicesForField(field)}
           field={field}
           disabled={disabled}
+          allowCreateOption={field.options?.allowCreateOption !== false}
+          onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
           onChange={(next) => onChange(next)}
         />
       );
@@ -2383,13 +2450,22 @@ function FieldControl({
             choices={getChoicesForField(field)}
             field={field}
             disabled={disabled}
+            allowCreateOption={Boolean(field.options?.allowCreateOption)}
+            onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
             onChange={(next) => onChange(next)}
           />
         );
       }
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <MultiSelectField value={strVal} choices={getChoicesForField(field)} disabled={disabled} onChange={(next) => onChange(next)} />
+          <MultiSelectField
+            value={strVal}
+            choices={getChoicesForField(field)}
+            disabled={disabled}
+            allowCreateOption={Boolean(field.options?.allowCreateOption)}
+            onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
+            onChange={(next) => onChange(next)}
+          />
         </div>
       );
     }
@@ -2420,31 +2496,31 @@ function FieldControl({
     case 'file':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <FilePickerField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} multiple={field.options?.multiple} onChange={(next) => onChange(next)} />
+          <FilePickerField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} maxFileSizeMb={field.options?.maxFileSizeMb} multiple={field.options?.multiple} onChange={(next) => onChange(next)} />
         </div>
       );
     case 'camera':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <CameraCaptureField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} onChange={(next) => onChange(next)} />
+          <CameraCaptureField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
         </div>
       );
     case 'audio':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <AudioRecorderField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} onChange={(next) => onChange(next)} />
+          <AudioRecorderField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
         </div>
       );
     case 'video':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <VideoRecorderField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} onChange={(next) => onChange(next)} />
+          <VideoRecorderField value={mediaVal} disabled={disabled} allowedMimeTypes={field.options?.allowedMimeTypes} allowedExtensions={field.options?.allowedExtensions} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
         </div>
       );
     case 'signature':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <SignaturePadField value={mediaVal} disabled={disabled} onChange={(next) => onChange(next)} />
+          <SignaturePadField value={mediaVal} disabled={disabled} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
         </div>
       );
     case 'draw':
@@ -2454,6 +2530,7 @@ function FieldControl({
           disabled={disabled}
           defaultBgColor={field.options?.drawBgColor || '#ffffff'}
           canvasHeight={field.options?.drawHeight ?? 280}
+          maxFileSizeMb={field.options?.maxFileSizeMb}
           onChange={(next) => onChange(next)}
         />
       );

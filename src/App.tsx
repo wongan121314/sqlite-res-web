@@ -91,10 +91,11 @@ import {
   EMPTY_TOMBSTONES,
   SyncTombstones,
   makeRecordTombstoneKey,
+  mergeSingleLibrary,
   mergeWorkspaces,
   normalizeTombstones,
 } from './utils/syncMerge';
-import { resolveOrDownloadAttachmentBlob } from './utils/attachmentFetcher';
+import { getDisplayAttachmentName, resolveOrDownloadAttachmentBlob } from './utils/attachmentFetcher';
 
 function getInitialPageFromUrl(): WorkspacePage {
   try {
@@ -545,8 +546,14 @@ export default function App() {
   const mergeAndPushWorkspace = useCallback(
     async (
       token: string,
-      opts?: { email?: string | null; knownFileId?: string | null; isConnect?: boolean }
+      opts?: {
+        email?: string | null;
+        knownFileId?: string | null;
+        isConnect?: boolean;
+        targetLibraryId?: string | null;
+      }
     ) => {
+      const targetLibId = opts?.targetLibraryId || null;
       const fileHint = opts?.knownFileId ?? driveFileId;
       // 1. Pull what is currently in Drive first (true two-way sync: pull -> merge -> push)
       const remote = await pullFromGoogleDrive(token, fileHint);
@@ -556,14 +563,25 @@ export default function App() {
       const localRecs = recordsByLibraryRef.current;
       const localCharts = savedChartsRef.current;
       const localTombstones = driveTombstonesRef.current;
+      const targetLibName = targetLibId
+        ? localLibs.find((l) => l.id === targetLibId)?.name ||
+          (remote?.envelope?.libraries as LibraryDef[] | undefined)?.find((l) => l.id === targetLibId)?.name ||
+          'Library'
+        : null;
 
-      let nextLibs = localLibs;
-      let nextRecs = localRecs;
-      let nextCharts = localCharts;
+      let nextLocalLibs = localLibs;
+      let nextLocalRecs = localRecs;
+      let nextLocalCharts = localCharts;
+      let nextRemoteLibs = localLibs;
+      let nextRemoteRecs = localRecs;
+      let nextRemoteCharts = localCharts;
       let nextTombstones = localTombstones;
-      let summaryMsg = opts?.isConnect
-        ? `Connected & created ${SYNC_FILE_NAME} in your Drive`
-        : 'Synced to your Google Drive';
+      let summaryMsg = targetLibId
+        ? `Synced "${targetLibName}" to Google Drive`
+        : opts?.isConnect
+          ? `Connected & created ${SYNC_FILE_NAME} in your Drive`
+          : 'Synced to your Google Drive';
+      let metadataRemoteChanged = !remote;
 
       if (
         remote &&
@@ -571,71 +589,151 @@ export default function App() {
         Array.isArray(remote.envelope.libraries) &&
         remote.envelope.recordsByLibrary
       ) {
-        const merged = mergeWorkspaces(
-          {
-            libraries: localLibs,
-            recordsByLibrary: localRecs,
-            savedCharts: localCharts,
-            tombstones: localTombstones,
-          },
-          {
-            libraries: remote.envelope.libraries as LibraryDef[],
-            recordsByLibrary: remote.envelope.recordsByLibrary as Record<string, RecordRow[]>,
-            savedCharts: (remote.envelope.savedCharts as SavedChartDef[]) || [],
-            tombstones: remote.envelope.tombstones,
+        if (targetLibId) {
+          const merged = mergeSingleLibrary(
+            {
+              libraries: localLibs,
+              recordsByLibrary: localRecs,
+              savedCharts: localCharts,
+              tombstones: localTombstones,
+            },
+            {
+              libraries: remote.envelope.libraries as LibraryDef[],
+              recordsByLibrary: remote.envelope.recordsByLibrary as Record<string, RecordRow[]>,
+              savedCharts: (remote.envelope.savedCharts as SavedChartDef[]) || [],
+              tombstones: remote.envelope.tombstones,
+            },
+            targetLibId
+          );
+
+          nextLocalLibs = merged.libraries;
+          nextLocalRecs = merged.recordsByLibrary;
+          nextLocalCharts = merged.savedCharts;
+          nextRemoteLibs = merged.remoteEnvelopeLibraries;
+          nextRemoteRecs = merged.remoteEnvelopeRecordsByLibrary;
+          nextRemoteCharts = merged.remoteEnvelopeSavedCharts;
+          nextTombstones = merged.tombstones;
+          metadataRemoteChanged = merged.stats.remoteChanged;
+
+          if (merged.stats.localChanged) {
+            const payload = JSON.stringify({
+              libraries: localLibs,
+              recordsByLibrary: localRecs,
+              savedCharts: localCharts,
+            });
+            const totalRecs = Object.values(localRecs).reduce((s, arr) => s + arr.length, 0);
+            const safety: WorkspaceBackup = {
+              id: uid('bkp'),
+              label: `Pre-sync backup (${targetLibName})`,
+              createdAt: new Date().toISOString(),
+              checksum: computeChecksum(payload),
+              libraryCount: localLibs.length,
+              recordCount: totalRecs,
+              payload,
+            };
+            setBackups((prev) => [safety, ...prev].slice(0, 15));
+
+            librariesRef.current = nextLocalLibs;
+            recordsByLibraryRef.current = nextLocalRecs;
+            savedChartsRef.current = nextLocalCharts;
+            setLibraries(nextLocalLibs);
+            setRecordsByLibrary(nextLocalRecs);
+            setSavedCharts(nextLocalCharts);
           }
-        );
+          persistTombstones(nextTombstones);
 
-        nextLibs = merged.libraries;
-        nextRecs = merged.recordsByLibrary;
-        nextCharts = merged.savedCharts;
-        nextTombstones = merged.tombstones;
+          const parts: string[] = [];
+          const pulledRecs = merged.stats.pulledRecords + merged.stats.updatedRecords;
+          if (pulledRecs > 0) parts.push(`+${pulledRecs} rec from Drive`);
+          if (merged.stats.deletedRecords > 0) parts.push(`${merged.stats.deletedRecords} deleted`);
+          if (merged.stats.remoteChanged) parts.push('changes uploaded');
+          summaryMsg =
+            parts.length > 0
+              ? `Synced "${targetLibName}" (${parts.join(', ')})`
+              : `Synced "${targetLibName}" — already up to date with Drive`;
+        } else {
+          const merged = mergeWorkspaces(
+            {
+              libraries: localLibs,
+              recordsByLibrary: localRecs,
+              savedCharts: localCharts,
+              tombstones: localTombstones,
+            },
+            {
+              libraries: remote.envelope.libraries as LibraryDef[],
+              recordsByLibrary: remote.envelope.recordsByLibrary as Record<string, RecordRow[]>,
+              savedCharts: (remote.envelope.savedCharts as SavedChartDef[]) || [],
+              tombstones: remote.envelope.tombstones,
+            }
+          );
 
-        if (merged.stats.localChanged) {
-          // Save a local safety snapshot before applying remote changes
-          const payload = JSON.stringify({
-            libraries: localLibs,
-            recordsByLibrary: localRecs,
-            savedCharts: localCharts,
-          });
-          const totalRecs = Object.values(localRecs).reduce((s, arr) => s + arr.length, 0);
-          const safety: WorkspaceBackup = {
-            id: uid('bkp'),
-            label: opts?.isConnect ? 'Pre-connect merge safety backup' : 'Pre-sync merge safety backup',
-            createdAt: new Date().toISOString(),
-            checksum: computeChecksum(payload),
-            libraryCount: localLibs.length,
-            recordCount: totalRecs,
-            payload,
-          };
-          setBackups((prev) => [safety, ...prev].slice(0, 15));
+          nextLocalLibs = merged.libraries;
+          nextLocalRecs = merged.recordsByLibrary;
+          nextLocalCharts = merged.savedCharts;
+          nextRemoteLibs = merged.libraries;
+          nextRemoteRecs = merged.recordsByLibrary;
+          nextRemoteCharts = merged.savedCharts;
+          nextTombstones = merged.tombstones;
+          metadataRemoteChanged = merged.stats.remoteChanged;
 
-          librariesRef.current = nextLibs;
-          recordsByLibraryRef.current = nextRecs;
-          savedChartsRef.current = nextCharts;
-          setLibraries(nextLibs);
-          setRecordsByLibrary(nextRecs);
-          setSavedCharts(nextCharts);
-          if (activeLibraryId && !nextLibs.some((l) => l.id === activeLibraryId)) {
-            setActiveLibraryId(null);
-            setActivePage('home');
+          if (merged.stats.localChanged) {
+            // Save a local safety snapshot before applying remote changes
+            const payload = JSON.stringify({
+              libraries: localLibs,
+              recordsByLibrary: localRecs,
+              savedCharts: localCharts,
+            });
+            const totalRecs = Object.values(localRecs).reduce((s, arr) => s + arr.length, 0);
+            const safety: WorkspaceBackup = {
+              id: uid('bkp'),
+              label: opts?.isConnect ? 'Pre-connect merge safety backup' : 'Pre-sync merge safety backup',
+              createdAt: new Date().toISOString(),
+              checksum: computeChecksum(payload),
+              libraryCount: localLibs.length,
+              recordCount: totalRecs,
+              payload,
+            };
+            setBackups((prev) => [safety, ...prev].slice(0, 15));
+
+            librariesRef.current = nextLocalLibs;
+            recordsByLibraryRef.current = nextLocalRecs;
+            savedChartsRef.current = nextLocalCharts;
+            setLibraries(nextLocalLibs);
+            setRecordsByLibrary(nextLocalRecs);
+            setSavedCharts(nextLocalCharts);
+            if (activeLibraryId && !nextLocalLibs.some((l) => l.id === activeLibraryId)) {
+              setActiveLibraryId(null);
+              setActivePage('home');
+            }
           }
-        }
-        persistTombstones(nextTombstones);
+          persistTombstones(nextTombstones);
 
-        const parts: string[] = [];
-        if (merged.stats.pulledLibraries > 0) parts.push(`+${merged.stats.pulledLibraries} lib from Drive`);
-        if (merged.stats.pushedLibraries > 0) parts.push(`+${merged.stats.pushedLibraries} lib uploaded`);
-        const pulledRecs = merged.stats.pulledRecords + merged.stats.updatedRecords;
-        if (pulledRecs > 0) parts.push(`+${pulledRecs} rec from Drive`);
-        if (merged.stats.deletedRecords > 0) parts.push(`${merged.stats.deletedRecords} deleted`);
-        if (merged.stats.remoteChanged && merged.stats.pushedLibraries === 0) {
-          parts.push('local changes uploaded');
+          const parts: string[] = [];
+          if (merged.stats.pulledLibraries > 0) parts.push(`+${merged.stats.pulledLibraries} lib from Drive`);
+          if (merged.stats.pushedLibraries > 0) parts.push(`+${merged.stats.pushedLibraries} lib uploaded`);
+          const pulledRecs = merged.stats.pulledRecords + merged.stats.updatedRecords;
+          if (pulledRecs > 0) parts.push(`+${pulledRecs} rec from Drive`);
+          if (merged.stats.deletedRecords > 0) parts.push(`${merged.stats.deletedRecords} deleted`);
+          if (merged.stats.remoteChanged && merged.stats.pushedLibraries === 0) {
+            parts.push('local changes uploaded');
+          }
+          summaryMsg =
+            parts.length > 0
+              ? `${opts?.isConnect ? 'Connected & synced' : 'Synced'} (${parts.join(', ')})`
+              : `${opts?.isConnect ? 'Connected' : 'Synced'} — already up to date with Drive`;
         }
-        summaryMsg =
-          parts.length > 0
-            ? `${opts?.isConnect ? 'Connected & synced' : 'Synced'} (${parts.join(', ')})`
-            : `${opts?.isConnect ? 'Connected' : 'Synced'} — already up to date with Drive`;
+      } else if (targetLibId && remote) {
+        // Remote file existed but empty/unrecognized; keep only target library in remote envelope
+        nextRemoteLibs = localLibs.filter((l) => l.id === targetLibId);
+        nextRemoteRecs = localRecs[targetLibId] ? { [targetLibId]: localRecs[targetLibId] } : {};
+        nextRemoteCharts = localCharts.filter((c) => c.libraryId === targetLibId);
+        metadataRemoteChanged = true;
+      } else if (targetLibId && !remote) {
+        // First-ever Drive sync triggered from a library button: push only that library initially
+        nextRemoteLibs = localLibs.filter((l) => l.id === targetLibId);
+        nextRemoteRecs = localRecs[targetLibId] ? { [targetLibId]: localRecs[targetLibId] } : {};
+        nextRemoteCharts = localCharts.filter((c) => c.libraryId === targetLibId);
+        metadataRemoteChanged = true;
       }
 
       // Merge remote + local fileManifest maps (metadata only — NO file downloads during sync)
@@ -648,10 +746,19 @@ export default function App() {
       let filesUploaded = 0;
       let recordsDirtyFromManifest = false;
 
-      // Scan merged records for local attachments that haven't been uploaded to `Fieldbase Files` yet
-      const patchedRecs: Record<string, RecordRow[]> = {};
-      for (const libId of Object.keys(nextRecs)) {
-        const rows = nextRecs[libId] || [];
+      // Scan merged records for local attachments that haven't been uploaded to `Fieldbase Files` yet.
+      // When syncing a single library, ONLY scan & upload attachments belonging to that library!
+      const libIdsToScan = targetLibId
+        ? nextRemoteRecs[targetLibId]
+          ? [targetLibId]
+          : []
+        : Object.keys(nextRemoteRecs);
+
+      const patchedRemoteRecs: Record<string, RecordRow[]> = { ...nextRemoteRecs };
+      const patchedLocalRecs: Record<string, RecordRow[]> = { ...nextLocalRecs };
+
+      for (const libId of libIdsToScan) {
+        const rows = nextRemoteRecs[libId] || [];
         let libModified = false;
         const nextRows: RecordRow[] = [];
 
@@ -696,12 +803,13 @@ export default function App() {
               activeFolderId = await findOrCreateFilesFolder(token, driveFilesFolderIdRef.current);
               persistDriveFilesFolderId(activeFolderId);
             }
+            const originalDisplayName = getDisplayAttachmentName(asset, mergedManifest);
             const entry = await uploadAttachmentToDrive(
               token,
               activeFolderId,
               attId,
               localBlob,
-              asset.name || attId,
+              originalDisplayName,
               asset.mime || localBlob.type
             );
             mergedManifest[attId] = entry;
@@ -710,6 +818,7 @@ export default function App() {
               ...nextRow,
               [key]: {
                 ...asset,
+                name: entry.originalName || originalDisplayName,
                 driveFileId: entry.driveFileId,
                 driveFileName: entry.driveFileName,
                 driveFolderId: activeFolderId,
@@ -725,37 +834,37 @@ export default function App() {
           nextRows.push(nextRow);
         }
 
-        patchedRecs[libId] = libModified ? nextRows : rows;
+        if (libModified) {
+          patchedRemoteRecs[libId] = nextRows;
+          patchedLocalRecs[libId] = nextRows;
+        }
       }
 
       if (recordsDirtyFromManifest) {
-        nextRecs = patchedRecs;
-        recordsByLibraryRef.current = nextRecs;
-        setRecordsByLibrary(nextRecs);
+        nextRemoteRecs = patchedRemoteRecs;
+        nextLocalRecs = patchedLocalRecs;
+        recordsByLibraryRef.current = nextLocalRecs;
+        setRecordsByLibrary(nextLocalRecs);
       }
       if (activeFolderId) persistDriveFilesFolderId(activeFolderId);
       persistDriveFileManifest(mergedManifest);
 
       const shouldPush =
         !remote ||
+        metadataRemoteChanged ||
         filesUploaded > 0 ||
         recordsDirtyFromManifest ||
         JSON.stringify(remote.envelope.fileManifest || {}) !== JSON.stringify(mergedManifest) ||
-        remote.envelope.filesFolderId !== activeFolderId ||
-        Boolean(
-          remote &&
-            remote.envelope &&
-            (summaryMsg.includes('uploaded') ||
-              summaryMsg.includes('deleted') ||
-              summaryMsg.includes('lib uploaded'))
-        );
+        remote.envelope.filesFolderId !== activeFolderId;
 
       if (filesUploaded > 0) {
         const fileNote = `+${filesUploaded} file${filesUploaded === 1 ? '' : 's'} uploaded to ${SYNC_FILES_FOLDER_NAME}`;
         summaryMsg = summaryMsg.includes('already up to date')
-          ? `Synced (${fileNote})`
+          ? `${targetLibId ? `Synced "${targetLibName}"` : 'Synced'} (${fileNote})`
           : `${summaryMsg.replace(/\)$/, '')}, ${fileNote})`;
-        if (!summaryMsg.includes('(')) summaryMsg = `Synced (${fileNote})`;
+        if (!summaryMsg.includes('(')) {
+          summaryMsg = `${targetLibId ? `Synced "${targetLibName}"` : 'Synced'} (${fileNote})`;
+        }
       }
 
       // If remote already matches merged metadata + file manifest, skip unnecessary overwrite
@@ -774,9 +883,9 @@ export default function App() {
       const envelope: SyncEnvelope = {
         version: 3,
         updatedAt: new Date().toISOString(),
-        libraries: nextLibs,
-        recordsByLibrary: nextRecs,
-        savedCharts: nextCharts,
+        libraries: nextRemoteLibs,
+        recordsByLibrary: nextRemoteRecs,
+        savedCharts: nextRemoteCharts,
         filesFolderId: activeFolderId,
         fileManifest: mergedManifest,
         tombstones: nextTombstones,
@@ -800,7 +909,7 @@ export default function App() {
     ]
   );
 
-  const handlePushDrive = useCallback(async () => {
+  const handlePushDrive = useCallback(async (targetLibraryId?: string | null) => {
     if (!isOnline) {
       setDriveSyncStatus('error');
       setDriveError('You are offline. Reconnect to the internet and tap Sync again.');
@@ -827,7 +936,10 @@ export default function App() {
           // ignore
         }
       }
-      await mergeAndPushWorkspace(token, { email: email || undefined });
+      await mergeAndPushWorkspace(token, {
+        email: email || undefined,
+        targetLibraryId: targetLibraryId || undefined,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync failed.';
       if (/popup-closed-by-user/i.test(msg)) {
@@ -1032,8 +1144,8 @@ export default function App() {
       );
       return;
     }
-    void handlePushDrive();
-  }, [driveConnected, driveUserEmail, driveSyncStatus, openSyncSettings, handlePushDrive, showToast]);
+    void handlePushDrive(activeLibraryId);
+  }, [driveConnected, driveUserEmail, driveSyncStatus, activeLibraryId, openSyncSettings, handlePushDrive, showToast]);
 
   /* ---- Navigation ---- */
 
@@ -1388,6 +1500,37 @@ export default function App() {
     logActivity('library', `Updated design of "${stamped.name}"`);
   };
 
+  const handleAddFieldChoice = useCallback(
+    (libraryId: string, fieldId: string, newOption: string) => {
+      const clean = newOption.trim();
+      if (!clean) return;
+      const now = new Date().toISOString();
+      setLibraries((prev) =>
+        prev.map((lib) => {
+          if (lib.id !== libraryId) return lib;
+          return {
+            ...lib,
+            updatedAt: now,
+            fields: lib.fields.map((f) => {
+              if (f.id !== fieldId) return f;
+              const existing = f.options?.choices || [];
+              if (existing.includes(clean)) return f;
+              return {
+                ...f,
+                options: {
+                  ...(f.options || {}),
+                  choices: [...existing, clean],
+                },
+              };
+            }),
+          };
+        })
+      );
+      showToast(`Added "${clean}" to field options`);
+    },
+    [showToast]
+  );
+
   const handleToggleLockLibrary = (libraryId: string) => {
     const now = new Date().toISOString();
     setLibraries((prev) =>
@@ -1718,7 +1861,7 @@ export default function App() {
                     }`}
                     title={
                       driveConnected
-                        ? `Sync "${activeLibrary.name}" & workspace to Google Drive`
+                        ? `Sync only "${activeLibrary.name}" to Google Drive (use Settings → Device Sync to sync all libraries)`
                         : 'Connect Google Drive to sync manually'
                     }
                     aria-label="Sync library to Google Drive"
@@ -1998,7 +2141,7 @@ export default function App() {
             onConnectDrive={() => handleConnectDrive()}
             onSwitchDriveAccount={handleSwitchDriveAccount}
             onDisconnectDrive={handleDisconnectDrive}
-            onPushDrive={handlePushDrive}
+            onPushDrive={() => handlePushDrive()}
             onPullDrive={handlePullDrive}
           />
         )}
@@ -2037,6 +2180,9 @@ export default function App() {
               preset: { [fkKey]: parentId },
             });
           }}
+          onAddFieldChoice={(fieldId, newOption) =>
+            handleAddFieldChoice(drawerLibrary.id, fieldId, newOption)
+          }
         />
       )}
 
@@ -2106,13 +2252,14 @@ export default function App() {
                   if (isMediaAsset(val)) {
                     if (!printJob.includeAttachments) return null;
                     const asset = val as MediaAsset;
+                    const fileLabel = getDisplayAttachmentName(asset, driveFileManifest);
                     return (
                       <div key={f.id} className="col-span-2 pt-1">
-                        <div className="font-semibold text-gray-600">{f.label}: {asset.name}</div>
+                        <div className="font-semibold text-gray-600">{f.label}: {fileLabel}</div>
                         {asset.mime.startsWith('image/') && asset.dataUrl && (
                           <img
                             src={asset.dataUrl}
-                            alt={asset.name}
+                            alt={fileLabel}
                             className="mt-1 max-h-40 rounded border border-gray-200 object-contain"
                           />
                         )}

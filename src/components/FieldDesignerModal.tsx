@@ -1195,6 +1195,25 @@ export function FieldDesignerModal({
                         />
                       </div>
 
+                      <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={
+                            selectedField.type === 'list'
+                              ? selectedField.options?.allowCreateOption !== false
+                              : Boolean(selectedField.options?.allowCreateOption)
+                          }
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, {
+                              allowCreateOption: e.target.checked,
+                            })
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>Allow creating new items while entering data</span>
+                        <InfoTooltip text="When enabled, users can type and add new options right inside the record form; newly created options are saved to this field for reuse." />
+                      </label>
+
                       {/* Per-option styling */}
                       {(selectedField.options?.choices || []).length > 0 && (
                         <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
@@ -1349,18 +1368,21 @@ export function FieldDesignerModal({
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                          <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
                             Max size (MB)
+                            <InfoTooltip text="Enforced immediately when choosing a file, taking a photo/drawing, or recording audio/video. Files larger than this limit are rejected." />
                           </label>
                           <input
                             type="number"
-                            min="1"
+                            min="0.1"
+                            step="any"
                             value={selectedField.options?.maxFileSizeMb ?? 25}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const parsed = Number(e.target.value);
                               updateFieldOptions(selectedField.id, {
-                                maxFileSizeMb: Number(e.target.value),
-                              })
-                            }
+                                maxFileSizeMb: Number.isFinite(parsed) && parsed > 0 ? parsed : 1,
+                              });
+                            }}
                             className={`${INPUT_SM} font-mono`}
                           />
                         </div>
