@@ -124,6 +124,18 @@
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
   }
+
+  .fb-styled-field input::placeholder,
+  .fb-styled-field textarea::placeholder {
+    color: var(--fb-placeholder-color, inherit);
+    opacity: 0.72;
+  }
+
+  .fb-styled-field[style*="--fb-placeholder-color"] input::placeholder,
+  .fb-styled-field[style*="--fb-placeholder-color"] textarea::placeholder {
+    color: var(--fb-placeholder-color);
+    opacity: 1;
+  }
 }
 
 @media print {

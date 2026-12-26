@@ -48,15 +48,19 @@ import {
   LibraryDef,
   RecordRow,
   evaluateFieldVisibility,
+  fieldStyleToCss,
   findUniqueConflict,
+  getBooleanLabels,
   getChoicesForField,
   isLayoutFieldType,
   isMediaAsset,
   isSafeHttpUrl,
   summarizeRecordTitle,
+  validateNumberField,
 } from '../types/database';
 import { evaluateSafeFormula } from '../utils/safeFormula';
 import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
+import { getChoiceItemInlineStyle } from './ListCheckboxRadioEditors';
 import {
   formatDateScheduleSummary,
   getNowValueForFieldType,
@@ -238,7 +242,7 @@ function buildInitialDraft(
     } else if (f.type === 'range') {
       draft[f.key] = f.options?.min ?? 0;
     } else if (f.type === 'checkbox' && !f.options?.allowNull) {
-      draft[f.key] = 0;
+      draft[f.key] = f.options?.booleanDefault === 'on' ? 1 : 0;
     } else {
       draft[f.key] = '';
     }
@@ -531,6 +535,13 @@ export function RecordDrawer({
         setError(`"${f.label}" must start with http:// or https://.`);
         return;
       }
+      if ((f.type === 'integer' || f.type === 'real' || f.type === 'range') && strV !== '') {
+        const numErr = validateNumberField(f, v);
+        if (numErr) {
+          setError(numErr);
+          return;
+        }
+      }
     }
     setSaving(true);
     try {
@@ -556,7 +567,10 @@ export function RecordDrawer({
     : summarizeRecordTitle(library, { ...(record || { __id: '', __createdAt: '', __updatedAt: '' }), ...draft });
 
   const calcField = calcFieldKey ? library.fields.find((f) => f.key === calcFieldKey) : null;
-  const formCustomStyle = parseSafeInlineCss(library.formCss);
+  const formCustomStyle = {
+    ...(parseSafeInlineCss(library.formCss) || {}),
+    ...fieldStyleToCss(library.formStyle),
+  } as React.CSSProperties;
   const formTheme = library.formTheme;
 
   return (
@@ -681,7 +695,7 @@ export function RecordDrawer({
             borderRadius: formTheme?.borderRadius || undefined,
             ...(formCustomStyle || {}),
           }}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 sm:px-5 py-4 sm:py-5 pb-24 space-y-6"
+          className="fb-styled-field flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 sm:px-5 py-4 sm:py-5 pb-24 space-y-6"
         >
           {error && (
             <div className="px-3.5 py-2.5 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/25 text-[13px] text-[var(--danger)]">
@@ -873,7 +887,10 @@ export function RecordDrawer({
                 const h = Math.max(4, Number(field.options?.spacerHeight ?? 24));
                 const showLine = field.options?.showDivider !== false;
                 const ls = field.options?.layoutStyle;
-                const customStyle = parseSafeInlineCss(field.options?.customCss);
+                const customStyle = {
+                  ...(parseSafeInlineCss(field.options?.customCss) || {}),
+                  ...fieldStyleToCss(field.options?.fieldStyle),
+                } as React.CSSProperties;
                 return (
                   <div
                     key={field.id}
@@ -882,7 +899,7 @@ export function RecordDrawer({
                       padding: ls?.padding || undefined,
                       backgroundColor: ls?.bgColor || undefined,
                       borderRadius: ls?.borderRadius || undefined,
-                      ...(customStyle || {}),
+                      ...customStyle,
                     }}
                     className={`${spanCls} flex items-center gap-2`}
                   >
@@ -914,6 +931,38 @@ export function RecordDrawer({
                         }}
                       />
                     )}
+                  </div>
+                );
+              }
+
+              if (field.type === 'layout_text') {
+                const tag = field.options?.freeTextTag || 'p';
+                const content = field.options?.freeTextContent || field.label || '';
+                const ls = field.options?.layoutStyle;
+                const visualStyle = {
+                  backgroundColor: ls?.bgColor || undefined,
+                  color: ls?.textColor || undefined,
+                  padding: ls?.padding || undefined,
+                  borderRadius: ls?.borderRadius || undefined,
+                  borderColor: ls?.borderColor || undefined,
+                  borderWidth: ls?.borderWidth || undefined,
+                  ...(ls?.borderWidth ? { borderStyle: 'solid' } : {}),
+                  ...(parseSafeInlineCss(field.options?.customCss) || {}),
+                  ...fieldStyleToCss(field.options?.fieldStyle),
+                } as React.CSSProperties;
+
+                const baseCls =
+                  tag === 'h2'
+                    ? 'text-[17px] font-bold tracking-tight text-[var(--text-primary)]'
+                    : tag === 'h3'
+                    ? 'text-[14.5px] font-semibold text-[var(--text-primary)]'
+                    : tag === 'callout'
+                    ? 'text-[13px] leading-relaxed rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--text-primary)] px-3.5 py-2.5'
+                    : 'text-[13px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap';
+
+                return (
+                  <div key={field.id} style={visualStyle} className={`${spanCls} ${baseCls}`}>
+                    {content}
                   </div>
                 );
               }
@@ -1055,18 +1104,28 @@ export function RecordDrawer({
                 );
               }
 
-              const customStyle = parseSafeInlineCss(field.options?.customCss);
+              const customStyle = {
+                ...(parseSafeInlineCss(field.options?.customCss) || {}),
+                ...fieldStyleToCss(field.options?.fieldStyle),
+              } as React.CSSProperties;
               const uniqueDup =
                 field.options?.unique && !['formula', 'lookup', 'rollup'].includes(field.type)
                   ? findUniqueConflict(field, draft[field.key], existingRows, record?.__id)
                   : null;
+              const numValidationErr =
+                (field.type === 'integer' || field.type === 'real' || field.type === 'range') &&
+                draft[field.key] !== '' &&
+                draft[field.key] !== undefined &&
+                draft[field.key] !== null
+                  ? validateNumberField(field, draft[field.key])
+                  : null;
 
               return (
-                <div key={field.id} style={customStyle} className={spanCls}>
+                <div key={field.id} style={customStyle} className={`${spanCls} fb-styled-field`}>
                   <label className="flex items-center justify-between gap-2 mb-1.5">
                     <span
                       className="text-[12.5px] font-medium text-[var(--text-secondary)]"
-                      style={{ color: formTheme?.labelColor || undefined }}
+                      style={{ color: field.options?.fieldStyle?.textColor || formTheme?.labelColor || undefined }}
                     >
                       {field.label}
                       {field.required && <span className="text-[var(--danger)] ml-0.5">*</span>}
@@ -1085,6 +1144,7 @@ export function RecordDrawer({
 
                   <FieldControl
                     field={field}
+                    currentLibraryId={library.id}
                     recordId={record?.__id}
                     value={draft[field.key]}
                     draft={draft}
@@ -1098,6 +1158,12 @@ export function RecordDrawer({
                   {uniqueDup && (
                     <p className="mt-1 text-[11.5px] font-medium text-[var(--danger)]">
                       Duplicate value — another record already uses a matching entry for {field.label}.
+                    </p>
+                  )}
+
+                  {numValidationErr && (
+                    <p className="mt-1 text-[11.5px] font-medium text-[var(--danger)]">
+                      {numValidationErr}
                     </p>
                   )}
 
@@ -1267,6 +1333,7 @@ export function RecordDrawer({
 
 function FieldControl({
   field,
+  currentLibraryId,
   recordId,
   value,
   draft,
@@ -1277,6 +1344,7 @@ function FieldControl({
   onJumpToRecord,
 }: {
   field: FieldDef;
+  currentLibraryId: string;
   recordId?: string;
   value: CellValue | undefined;
   draft: Record<string, CellValue>;
@@ -1302,21 +1370,35 @@ function FieldControl({
   const showVoice = field.options?.enableVoiceInput !== false;
   const showColorTile = Boolean(field.options?.enableColorTile);
 
-  // Cross-library autocomplete suggestions
+  // Autocomplete suggestions (current library column and/or cross-library source)
   const autocompleteId = `ac-${field.id}`;
   const suggestions = useMemo(() => {
-    const src = field.options?.autocompleteSource;
-    if (!src?.libraryId || !src?.fieldKey) return [];
-    const rows = allRecords[src.libraryId] || [];
     const seen = new Set<string>();
-    rows.forEach((r) => {
-      const v = r[src.fieldKey];
-      if (v !== null && v !== undefined && typeof v !== 'object' && String(v).trim()) {
-        seen.add(String(v).trim());
-      }
-    });
-    return Array.from(seen).slice(0, 60);
-  }, [field.options?.autocompleteSource, allRecords]);
+    const addFromRows = (rows: RecordRow[], key: string) => {
+      rows.forEach((r) => {
+        const v = r[key];
+        if (v !== null && v !== undefined && typeof v !== 'object' && String(v).trim()) {
+          seen.add(String(v).trim());
+        }
+      });
+    };
+    if (field.options?.autocompleteEnabled && currentLibraryId) {
+      const colKey = field.options.autocompleteSourceFieldKey || field.key;
+      addFromRows(allRecords[currentLibraryId] || [], colKey);
+    }
+    const src = field.options?.autocompleteSource;
+    if (src?.libraryId && src?.fieldKey) {
+      addFromRows(allRecords[src.libraryId] || [], src.fieldKey);
+    }
+    return Array.from(seen).slice(0, 80);
+  }, [
+    field.key,
+    field.options?.autocompleteEnabled,
+    field.options?.autocompleteSourceFieldKey,
+    field.options?.autocompleteSource,
+    currentLibraryId,
+    allRecords,
+  ]);
 
   const wrapPrefixSuffix = (node: React.ReactNode) => {
     if (!prefix && !suffix) return node;
@@ -1613,7 +1695,7 @@ function FieldControl({
               value={strVal}
               disabled={disabled}
               onChange={(e) => onChange(e.target.value)}
-              placeholder="Enter secret or password..."
+              placeholder={field.options?.placeholder || 'Enter secret or password...'}
               className={`${INPUT_BASE} font-mono pr-10`}
             />
             <button
@@ -1776,6 +1858,85 @@ function FieldControl({
 
     case 'checkbox': {
       const checked = strVal === '1' || strVal === 'true';
+      const labels = getBooleanLabels(field);
+      const fmt = field.options?.booleanFormat || 'switch';
+
+      if (fmt === 'checkbox') {
+        return (
+          <div className="flex items-center gap-3 min-h-[38px]">
+            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.checked ? 1 : 0)}
+                className="w-4 h-4 rounded accent-[var(--accent)]"
+              />
+              <span className="text-[13px] text-[var(--text-primary)] font-medium">
+                {field.options?.allowNull && strVal === '' ? 'Unknown' : checked ? labels.on : labels.off}
+              </span>
+            </label>
+            {field.options?.allowNull && !disabled && (
+              <button
+                type="button"
+                onClick={() => onChange('')}
+                className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] ml-auto"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        );
+      }
+
+      if (fmt === 'radio') {
+        return (
+          <div className="flex flex-wrap items-center gap-2 min-h-[38px]" role="radiogroup">
+            <label
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-[12.5px] font-medium cursor-pointer transition-colors ${
+                checked
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <input
+                type="radio"
+                checked={checked}
+                disabled={disabled}
+                onChange={() => onChange(1)}
+                className="accent-[var(--accent)]"
+              />
+              {labels.on}
+            </label>
+            <label
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-[12.5px] font-medium cursor-pointer transition-colors ${
+                !checked && strVal !== ''
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <input
+                type="radio"
+                checked={!checked && strVal !== ''}
+                disabled={disabled}
+                onChange={() => onChange(0)}
+                className="accent-[var(--accent)]"
+              />
+              {labels.off}
+            </label>
+            {field.options?.allowNull && !disabled && (
+              <button
+                type="button"
+                onClick={() => onChange('')}
+                className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] ml-auto"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        );
+      }
+
       return (
         <div className="flex items-center gap-3 min-h-[38px]">
           <button
@@ -1795,7 +1956,7 @@ function FieldControl({
             />
           </button>
           <span className="text-[13px] text-[var(--text-primary)] font-medium">
-            {field.options?.allowNull && strVal === '' ? 'Unknown' : checked ? 'Yes' : 'No'}
+            {field.options?.allowNull && strVal === '' ? 'Unknown' : checked ? labels.on : labels.off}
           </span>
           {field.options?.allowNull && !disabled && (
             <button
@@ -1812,45 +1973,57 @@ function FieldControl({
 
     case 'select': {
       const choices = getChoicesForField(field);
-      if (field.options?.displayMode === 'radio') {
+      const displayAs =
+        field.options?.choiceDisplayAs && field.options.choiceDisplayAs !== 'default'
+          ? field.options.choiceDisplayAs
+          : field.options?.displayMode === 'radio'
+          ? 'radio'
+          : 'select';
+
+      if (displayAs === 'combobox') {
+        const comboId = `combo-${field.id}`;
         return (
-          <div className="flex flex-wrap gap-2">
-            {choices.map((opt) => {
-              const active = strVal === opt;
-              return (
-                <button
-                  key={opt}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onChange(active && !field.required ? '' : opt)}
-                  className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-2 transition-colors ${
-                    active
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  <span
-                    className={`w-3 h-3 rounded-full border flex items-center justify-center ${
-                      active ? 'border-[var(--accent)]' : 'border-[var(--border-strong)]'
-                    }`}
-                  >
-                    {active && <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />}
-                  </span>
-                  {opt}
-                </button>
-              );
-            })}
-          </div>
+          <>
+            <input
+              type="text"
+              list={comboId}
+              value={strVal}
+              disabled={disabled}
+              placeholder={field.options?.placeholder || 'Type or pick an option...'}
+              onChange={(e) => onChange(e.target.value)}
+              className={INPUT_BASE}
+            />
+            <datalist id={comboId}>
+              {choices.map((opt) => (
+                <option key={opt} value={opt} />
+              ))}
+            </datalist>
+          </>
         );
       }
+
+      if (displayAs === 'radio' || displayAs === 'checkbox' || displayAs === 'switch' || displayAs === 'pills' || displayAs === 'list') {
+        return (
+          <RadioGroupField
+            value={strVal}
+            choices={choices}
+            field={{ ...field, options: { ...field.options, choiceDisplayAs: displayAs } }}
+            required={field.required}
+            disabled={disabled}
+            onChange={(next) => onChange(next)}
+          />
+        );
+      }
+
       return (
         <select
           value={strVal}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           className={INPUT_BASE}
+          style={strVal ? getChoiceItemInlineStyle(field, strVal) : undefined}
         >
-          <option value="">— Select —</option>
+          <option value="">{field.options?.placeholder || '— Select —'}</option>
           {choices.map((opt) => (
             <option key={opt} value={opt}>
               {opt}
@@ -2013,7 +2186,7 @@ function FieldControl({
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
-            placeholder="#1d5ce0"
+            placeholder={field.options?.placeholder || '#1d5ce0'}
             className={`${INPUT_BASE} font-mono`}
           />
         </div>
@@ -2029,7 +2202,7 @@ function FieldControl({
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
-            placeholder="name@company.com"
+            placeholder={field.options?.placeholder || 'name@company.com'}
             className={INPUT_BASE}
           />
           {showVoice && !disabled && (
@@ -2063,7 +2236,7 @@ function FieldControl({
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
-            placeholder="+1 (555) 000-0000"
+            placeholder={field.options?.placeholder || '+1 (555) 000-0000'}
             className={`${INPUT_BASE} font-mono`}
           />
           {strVal.trim() && (
@@ -2094,7 +2267,7 @@ function FieldControl({
             disabled={disabled}
             value={strVal}
             onChange={(e) => onChange(e.target.value)}
-            placeholder="https://example.com"
+            placeholder={field.options?.placeholder || 'https://example.com'}
             className={INPUT_BASE}
           />
           {isSafeHttpUrl(strVal.trim()) && (
@@ -2192,6 +2365,7 @@ function FieldControl({
         <RadioGroupField
           value={strVal}
           choices={getChoicesForField(field)}
+          field={field}
           required={field.required}
           disabled={disabled}
           onChange={(next) => onChange(next)}
@@ -2202,6 +2376,7 @@ function FieldControl({
         <CheckboxGroupField
           value={strVal}
           choices={getChoicesForField(field)}
+          field={field}
           disabled={disabled}
           onChange={(next) => onChange(next)}
         />
@@ -2211,16 +2386,30 @@ function FieldControl({
         <ListItemsField
           value={strVal}
           suggestions={getChoicesForField(field)}
+          field={field}
           disabled={disabled}
           onChange={(next) => onChange(next)}
         />
       );
-    case 'multiselect':
+    case 'multiselect': {
+      const displayAs = field.options?.choiceDisplayAs || 'default';
+      if (displayAs === 'checkbox' || displayAs === 'switch' || displayAs === 'pills' || displayAs === 'radio') {
+        return (
+          <CheckboxGroupField
+            value={strVal}
+            choices={getChoicesForField(field)}
+            field={field}
+            disabled={disabled}
+            onChange={(next) => onChange(next)}
+          />
+        );
+      }
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
           <MultiSelectField value={strVal} choices={getChoicesForField(field)} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>
       );
+    }
     case 'address':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">

@@ -20,12 +20,13 @@ import {
   Database,
   Info,
   KeyRound,
+  LayoutDashboard,
 } from 'lucide-react';
 import { LibraryDef, RecordRow } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 
-export type WorkspacePage = 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about';
+export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about';
 
 interface WorkspaceSidebarProps {
   libraries: LibraryDef[];
@@ -168,6 +169,17 @@ export function WorkspaceSidebar({
       {/* Scrollable navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-5" aria-label="Workspace navigation">
         <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate('dashboard');
+              onCloseMobile();
+            }}
+            className={navItemClass(activePage === 'dashboard')}
+          >
+            <LayoutDashboard className="w-4 h-4 shrink-0" />
+            <span>Dashboard</span>
+          </button>
           <button
             type="button"
             onClick={() => {

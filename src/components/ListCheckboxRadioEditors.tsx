@@ -5,8 +5,32 @@
 
 import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
-import { parseMultiValues } from '../types/database';
+import { FieldVisualStyle, fieldStyleToCss, parseMultiValues } from '../types/database';
 import { parseSafeInlineCss } from '../utils/security';
+
+export interface StyledChoiceFieldLike {
+  options?: {
+    choiceColors?: Record<string, string>;
+    choiceStyles?: Record<string, string>;
+    choiceItemStyles?: Record<string, FieldVisualStyle>;
+    choiceDisplayAs?: string;
+    placeholder?: string;
+  };
+}
+
+export function getChoiceItemInlineStyle(
+  field: StyledChoiceFieldLike | undefined,
+  opt: string
+): React.CSSProperties | undefined {
+  const legacy = field?.options?.choiceStyles?.[opt]
+    ? parseSafeInlineCss(field.options.choiceStyles[opt])
+    : undefined;
+  const structured = field?.options?.choiceItemStyles?.[opt]
+    ? fieldStyleToCss(field.options.choiceItemStyles[opt])
+    : undefined;
+  if (!legacy && !structured) return undefined;
+  return { ...(legacy || {}), ...(structured || {}) } as React.CSSProperties;
+}
 
 export function RadioGroupField({
   value,
@@ -18,7 +42,7 @@ export function RadioGroupField({
 }: {
   value: string;
   choices: string[];
-  field?: { options?: { choiceColors?: Record<string, string>; choiceStyles?: Record<string, string> } };
+  field?: StyledChoiceFieldLike;
   required?: boolean;
   disabled?: boolean;
   onChange: (next: string) => void;
@@ -26,42 +50,91 @@ export function RadioGroupField({
   if (choices.length === 0) {
     return (
       <p className="text-[12px] text-[var(--text-muted)]">
-        No options configured yet. Open Design Mode to add radio options.
+        No options configured yet. Open Design Mode to add options.
       </p>
     );
   }
+  const displayAs = field?.options?.choiceDisplayAs || 'default';
+
+  if (displayAs === 'pills') {
+    return (
+      <div className="flex flex-wrap gap-1.5" role="radiogroup">
+        {choices.map((opt) => {
+          const active = value === opt;
+          const optColor = field?.options?.choiceColors?.[opt];
+          const optStyle = getChoiceItemInlineStyle(field, opt);
+          return (
+            <button
+              key={opt}
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange(active && !required ? '' : opt)}
+              style={optStyle}
+              className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                active
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
+            >
+              {optColor && (
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+              )}
+              <span>{opt}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-1.5" role="radiogroup">
       {choices.map((opt) => {
         const active = value === opt;
         const optColor = field?.options?.choiceColors?.[opt];
-        const optStyle = field?.options?.choiceStyles?.[opt]
-          ? parseSafeInlineCss(field.options.choiceStyles[opt])
-          : undefined;
+        const optStyle = getChoiceItemInlineStyle(field, opt);
         return (
           <label
             key={opt}
             style={optStyle}
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-[13px] cursor-pointer transition-colors ${
+            className={`flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg border text-[13px] cursor-pointer transition-colors ${
               active
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
           >
-            <input
-              type="radio"
-              checked={active}
-              disabled={disabled}
-              onChange={() => onChange(opt)}
-              onClick={() => {
-                if (active && !required) onChange('');
-              }}
-              className="accent-[var(--accent)] w-4 h-4 shrink-0"
-            />
-            {optColor && (
-              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
-            )}
-            <span className="min-w-0 break-words">{opt}</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              {displayAs === 'switch' ? (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={disabled}
+                  onClick={() => onChange(active && !required ? '' : opt)}
+                  className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                    active ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      active ? 'left-4' : 'left-0.5'
+                    }`}
+                  />
+                </button>
+              ) : (
+                <input
+                  type={displayAs === 'checkbox' ? 'checkbox' : 'radio'}
+                  checked={active}
+                  disabled={disabled}
+                  onChange={() => onChange(active && !required ? '' : opt)}
+                  className="accent-[var(--accent)] w-4 h-4 shrink-0"
+                />
+              )}
+              {optColor && (
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+              )}
+              <span className="min-w-0 break-words">{opt}</span>
+            </div>
           </label>
         );
       })}
@@ -87,7 +160,7 @@ export function CheckboxGroupField({
 }: {
   value: string;
   choices: string[];
-  field?: { options?: { choiceColors?: Record<string, string>; choiceStyles?: Record<string, string> } };
+  field?: StyledChoiceFieldLike;
   disabled?: boolean;
   onChange: (next: string) => void;
 }) {
@@ -96,10 +169,12 @@ export function CheckboxGroupField({
   if (choices.length === 0) {
     return (
       <p className="text-[12px] text-[var(--text-muted)]">
-        No options configured yet. Open Design Mode to add checkbox options.
+        No options configured yet. Open Design Mode to add options.
       </p>
     );
   }
+
+  const displayAs = field?.options?.choiceDisplayAs || 'default';
 
   const toggle = (opt: string) => {
     const next = new Set(selected);
@@ -109,14 +184,43 @@ export function CheckboxGroupField({
     onChange(ordered.length > 0 ? JSON.stringify(ordered) : '');
   };
 
+  if (displayAs === 'pills') {
+    return (
+      <div className="flex flex-wrap gap-1.5" role="group">
+        {choices.map((opt) => {
+          const checked = selected.has(opt);
+          const optColor = field?.options?.choiceColors?.[opt];
+          const optStyle = getChoiceItemInlineStyle(field, opt);
+          return (
+            <button
+              key={opt}
+              type="button"
+              disabled={disabled}
+              onClick={() => toggle(opt)}
+              style={optStyle}
+              className={`px-3 py-1.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                checked
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
+            >
+              {optColor && (
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+              )}
+              <span>{opt}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-1.5" role="group">
       {choices.map((opt) => {
         const checked = selected.has(opt);
         const optColor = field?.options?.choiceColors?.[opt];
-        const optStyle = field?.options?.choiceStyles?.[opt]
-          ? parseSafeInlineCss(field.options.choiceStyles[opt])
-          : undefined;
+        const optStyle = getChoiceItemInlineStyle(field, opt);
         return (
           <label
             key={opt}
@@ -127,13 +231,32 @@ export function CheckboxGroupField({
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             } ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
           >
-            <input
-              type="checkbox"
-              checked={checked}
-              disabled={disabled}
-              onChange={() => toggle(opt)}
-              className="accent-[var(--accent)] w-4 h-4 rounded shrink-0"
-            />
+            {displayAs === 'switch' ? (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={checked}
+                disabled={disabled}
+                onClick={() => toggle(opt)}
+                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                  checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    checked ? 'left-4' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            ) : (
+              <input
+                type={displayAs === 'radio' ? 'radio' : 'checkbox'}
+                checked={checked}
+                disabled={disabled}
+                onChange={() => toggle(opt)}
+                className="accent-[var(--accent)] w-4 h-4 rounded shrink-0"
+              />
+            )}
             {optColor && (
               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
             )}
@@ -148,11 +271,13 @@ export function CheckboxGroupField({
 export function ListItemsField({
   value,
   suggestions,
+  field,
   disabled,
   onChange,
 }: {
   value: string;
   suggestions?: string[];
+  field?: StyledChoiceFieldLike;
   disabled?: boolean;
   onChange: (next: string) => void;
 }) {
@@ -201,7 +326,7 @@ export function ListItemsField({
                 addItem(draftItem);
               }
             }}
-            placeholder="Add list item..."
+            placeholder={field?.options?.placeholder || 'Add list item...'}
             className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
           />
           <button
@@ -223,6 +348,7 @@ export function ListItemsField({
               key={s}
               type="button"
               onClick={() => addItem(s)}
+              style={getChoiceItemInlineStyle(field, s)}
               className="px-2 py-0.5 rounded-md border border-dashed border-[var(--border-strong)] hover:border-[var(--accent)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)] inline-flex items-center gap-1"
             >
               <Plus className="w-3 h-3" />
@@ -236,47 +362,55 @@ export function ListItemsField({
         <p className="text-[12px] text-[var(--text-faint)] px-1 py-0.5">No items yet.</p>
       ) : (
         <ul className="space-y-1">
-          {items.map((item, idx) => (
-            <li
-              key={`${item}-${idx}`}
-              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)]"
-            >
-              <span className="font-mono text-[10.5px] text-[var(--text-faint)] w-4 shrink-0">
-                {idx + 1}.
-              </span>
-              <span className="flex-1 min-w-0 break-words">{item}</span>
-              {!disabled && (
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => move(idx, -1)}
-                    className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25"
-                    aria-label="Move item up"
-                  >
-                    <ArrowUp className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === items.length - 1}
-                    onClick={() => move(idx, 1)}
-                    className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25"
-                    aria-label="Move item down"
-                  >
-                    <ArrowDown className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => remove(idx)}
-                    className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--danger)]"
-                    aria-label="Remove item"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-            </li>
-          ))}
+          {items.map((item, idx) => {
+            const optColor = field?.options?.choiceColors?.[item];
+            const optStyle = getChoiceItemInlineStyle(field, item);
+            return (
+              <li
+                key={`${item}-${idx}`}
+                style={optStyle}
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)]"
+              >
+                <span className="font-mono text-[10.5px] text-[var(--text-faint)] w-4 shrink-0">
+                  {idx + 1}.
+                </span>
+                {optColor && (
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
+                )}
+                <span className="flex-1 min-w-0 break-words">{item}</span>
+                {!disabled && (
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => move(idx, -1)}
+                      className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25"
+                      aria-label="Move item up"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === items.length - 1}
+                      onClick={() => move(idx, 1)}
+                      className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25"
+                      aria-label="Move item down"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => remove(idx)}
+                      className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--danger)]"
+                      aria-label="Remove item"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

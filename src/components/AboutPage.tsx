@@ -61,7 +61,7 @@ export function AboutPage() {
     details.trim() || '(Add your details here)',
     '',
     '---',
-    `App: Fieldbase Database Manager v2.0`,
+    `App: Fieldbase Database Manager v3.0`,
     `Device: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     `Page: ${typeof window !== 'undefined' ? window.location.origin : ''}`,
   ].join('\n');
@@ -98,7 +98,7 @@ export function AboutPage() {
           </div>
           <div className="flex-1 min-w-0 space-y-1.5">
             <div className="text-[12px] font-mono text-[var(--accent)] font-medium">
-              Version 2.0 · Progressive Web App
+              Version 3.0 · Progressive Web App
             </div>
             <h1 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
               About Fieldbase
@@ -106,8 +106,8 @@ export function AboutPage() {
             <p className="text-[14px] text-[var(--text-secondary)] leading-relaxed">
               Fieldbase is a local-first database and library manager inspired by Ninox and
               Memento. Build custom libraries, structured forms, linked records, Markdown notes,
-              barcodes, attachments, Kanban boards, calendars, and charts—right in your browser on
-              desktop or mobile.
+              barcodes, attachments, Kanban boards, calendars, timelines, dashboards, and charts—right
+              in your browser on desktop or mobile.
             </p>
           </div>
         </header>

@@ -19,21 +19,25 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ChoiceDisplayAs,
   FIELD_PALETTE,
   FieldDef,
   FieldPaletteItem,
   LIBRARY_COLORS,
   LayoutContainerStyle,
   LibraryDef,
+  NumberValidationOp,
   ViewMode,
   VisibilityOp,
+  fieldStyleToCss,
   isContainerLayoutType,
   isLayoutFieldType,
   slugifyKey,
   uid,
 } from '../types/database';
-import { hashLibraryPassword, parseSafeInlineCss } from '../utils/security';
+import { hashLibraryPassword } from '../utils/security';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
+import { VisualStyleEditor } from './VisualStyleEditor';
 
 interface FieldDesignerModalProps {
   library: LibraryDef;
@@ -119,6 +123,7 @@ export function FieldDesignerModal({
   };
 
   const addFieldFromPalette = (item: FieldPaletteItem) => {
+    if (draftLib.lockStructure) return;
     const existingKeys = new Set(draftLib.fields.map((f) => f.key));
     let baseKey = slugifyKey(item.label);
     let candidate = baseKey;
@@ -147,6 +152,7 @@ export function FieldDesignerModal({
   };
 
   const moveField = (idx: number, delta: -1 | 1) => {
+    if (draftLib.lockStructure) return;
     const nextIdx = idx + delta;
     if (nextIdx < 0 || nextIdx >= draftLib.fields.length) return;
     setDraftLib((prev) => {
@@ -158,6 +164,7 @@ export function FieldDesignerModal({
   };
 
   const duplicateField = (field: FieldDef) => {
+    if (draftLib.lockStructure) return;
     const existingKeys = new Set(draftLib.fields.map((f) => f.key));
     let candidate = `${field.key}_copy`;
     let i = 2;
@@ -176,6 +183,7 @@ export function FieldDesignerModal({
   };
 
   const removeField = (id: string) => {
+    if (draftLib.lockStructure) return;
     if (draftLib.fields.length <= 1) return;
     setDraftLib((prev) => {
       const next = prev.fields
@@ -189,6 +197,7 @@ export function FieldDesignerModal({
   };
 
   const setTitleField = (id: string) => {
+    if (draftLib.lockStructure) return;
     setDraftLib((prev) => ({
       ...prev,
       fields: prev.fields.map((f) => ({ ...f, isTitle: f.id === id })),
@@ -325,7 +334,23 @@ export function FieldDesignerModal({
 
         {/* Body */}
         {tab === 'fields' ? (
-          <div className="flex-1 flex flex-col lg:grid lg:grid-cols-[260px_1fr_340px] lg:grid-rows-[minmax(0,1fr)] min-h-0 overflow-hidden">
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            {draftLib.lockStructure && (
+              <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/30 text-[12px] text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  Library structure is locked. Adding, duplicating, reordering, or deleting fields is disabled.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTab('settings')}
+                  className="text-[11.5px] font-semibold underline shrink-0"
+                >
+                  Unlock in Settings
+                </button>
+              </div>
+            )}
+            <div className="flex-1 flex flex-col lg:grid lg:grid-cols-[260px_1fr_340px] lg:grid-rows-[minmax(0,1fr)] min-h-0 overflow-hidden">
             {/* Mobile pane switcher */}
             <div className="lg:hidden flex items-center gap-1 p-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0">
               {(
@@ -630,6 +655,20 @@ export function FieldDesignerModal({
                     })()}
                     {!isLayoutFieldType(selectedField.type) && (
                       <>
+                        <div>
+                          <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                            Placeholder / hint
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.placeholder || ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { placeholder: e.target.value })
+                            }
+                            placeholder="Text shown inside empty field..."
+                            className={INPUT_SM}
+                          />
+                        </div>
                         <div>
                           <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
                             Help text
@@ -939,20 +978,55 @@ export function FieldDesignerModal({
                           )}
                         </div>
 
-                        <div>
-                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                            Custom CSS (safe inline properties)
-                          </label>
-                          <input
-                            type="text"
-                            value={selectedField.options?.customCss || ''}
-                            onChange={(e) =>
-                              updateFieldOptions(selectedField.id, { customCss: e.target.value })
-                            }
-                            placeholder="box-shadow: 0 2px 6px rgba(0,0,0,0.06);"
-                            className={`${INPUT_SM} font-mono`}
-                          />
-                        </div>
+                        {selectedField.type === 'layout_text' && (
+                          <div className="space-y-2.5">
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Text style
+                              </label>
+                              <select
+                                value={selectedField.options?.freeTextTag || 'p'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    freeTextTag: e.target.value as 'p' | 'h2' | 'h3' | 'callout',
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="p">Paragraph / note</option>
+                                <option value="h2">Large heading</option>
+                                <option value="h3">Section subheading</option>
+                                <option value="callout">Callout box</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Free text content
+                              </label>
+                              <textarea
+                                rows={4}
+                                value={selectedField.options?.freeTextContent || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    freeTextContent: e.target.value,
+                                  })
+                                }
+                                placeholder="Write heading, instructions, or notes to display in the form..."
+                                className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <VisualStyleEditor
+                          title="Styling"
+                          subtitle="Applies to this layout element relative to the form."
+                          value={selectedField.options?.fieldStyle}
+                          showPlaceholderColor={false}
+                          onChange={(next) =>
+                            updateFieldOptions(selectedField.id, { fieldStyle: next })
+                          }
+                        />
                       </div>
                     );
                   })()}
@@ -1057,27 +1131,39 @@ export function FieldDesignerModal({
                     selectedField.type === 'list') && (
                     <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                        {selectedField.type === 'list' ? 'Suggested List Items (Optional)' : 'Choices'}
+                        {selectedField.type === 'list' ? 'List Items & Display' : 'Choices & Display'}
                       </div>
-                      {selectedField.type === 'select' && (
-                        <div>
-                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                            Selector style
-                          </label>
-                          <select
-                            value={selectedField.options?.displayMode || 'dropdown'}
-                            onChange={(e) =>
-                              updateFieldOptions(selectedField.id, {
-                                displayMode: e.target.value as 'dropdown' | 'radio',
-                              })
-                            }
-                            className={INPUT_SM}
-                          >
-                            <option value="dropdown">Dropdown selector</option>
-                            <option value="radio">Radio buttons</option>
-                          </select>
-                        </div>
-                      )}
+                      <div>
+                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                          Show as
+                        </label>
+                        <select
+                          value={selectedField.options?.choiceDisplayAs || 'default'}
+                          onChange={(e) => {
+                            const val = e.target.value as ChoiceDisplayAs;
+                            updateFieldOptions(selectedField.id, {
+                              choiceDisplayAs: val,
+                              ...(selectedField.type === 'select'
+                                ? { displayMode: val === 'radio' ? 'radio' : 'dropdown' }
+                                : {}),
+                            });
+                          }}
+                          className={INPUT_SM}
+                        >
+                          <option value="default">Default</option>
+                          {selectedField.type === 'select' && (
+                            <>
+                              <option value="select">Dropdown selector</option>
+                              <option value="combobox">Combobox (searchable / custom)</option>
+                            </>
+                          )}
+                          <option value="radio">Radio buttons</option>
+                          <option value="checkbox">Checkboxes</option>
+                          <option value="switch">Switches / toggles</option>
+                          <option value="pills">Styled pills / chips</option>
+                          <option value="list">List items</option>
+                        </select>
+                      </div>
                       <div>
                         <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                           {selectedField.type === 'list'
@@ -1100,6 +1186,59 @@ export function FieldDesignerModal({
                           className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] font-mono"
                         />
                       </div>
+
+                      {/* Per-option styling */}
+                      {(selectedField.options?.choices || []).length > 0 && (
+                        <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                            Per-Item Styling
+                          </div>
+                          <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
+                            {(selectedField.options?.choices || []).map((opt) => {
+                              const itemStyle = selectedField.options?.choiceItemStyles?.[opt] || {};
+                              return (
+                                <details
+                                  key={opt}
+                                  className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/50 px-2.5 py-2"
+                                >
+                                  <summary className="cursor-pointer text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-2 truncate">
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/10"
+                                        style={{
+                                          backgroundColor:
+                                            itemStyle.bgColor ||
+                                            selectedField.options?.choiceColors?.[opt] ||
+                                            '#94a3b8',
+                                        }}
+                                      />
+                                      <span className="truncate">{opt}</span>
+                                    </span>
+                                    <span className="text-[10.5px] text-[var(--text-muted)]">Style</span>
+                                  </summary>
+                                  <div className="pt-2.5">
+                                    <VisualStyleEditor
+                                      title=""
+                                      compact
+                                      showDimensions={false}
+                                      showPlaceholderColor={false}
+                                      value={itemStyle}
+                                      onChange={(nextStyle) =>
+                                        updateFieldOptions(selectedField.id, {
+                                          choiceItemStyles: {
+                                            ...(selectedField.options?.choiceItemStyles || {}),
+                                            [opt]: nextStyle,
+                                          },
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                </details>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1361,9 +1500,83 @@ export function FieldDesignerModal({
                     </div>
                   )}
 
-                  {/* CHECKBOX */}
+                  {/* BOOLEAN (internal type: checkbox) */}
                   {selectedField.type === 'checkbox' && (
-                    <div className="pt-3 border-t border-[var(--border-subtle)]">
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Boolean Settings
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Format
+                          </label>
+                          <select
+                            value={selectedField.options?.booleanFormat || 'switch'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                booleanFormat: e.target.value as 'switch' | 'checkbox' | 'radio',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="switch">Switch</option>
+                            <option value="checkbox">Checkbox</option>
+                            <option value="radio">Radio button</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Default state
+                          </label>
+                          <select
+                            value={selectedField.options?.booleanDefault || 'off'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                booleanDefault: e.target.value as 'on' | 'off',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="off">Off ({selectedField.options?.booleanOffLabel || 'No'})</option>
+                            <option value="on">On ({selectedField.options?.booleanOnLabel || 'Yes'})</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            On label
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.booleanOnLabel ?? ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                booleanOnLabel: e.target.value,
+                              })
+                            }
+                            placeholder="Yes"
+                            className={INPUT_SM}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Off label
+                          </label>
+                          <input
+                            type="text"
+                            value={selectedField.options?.booleanOffLabel ?? ''}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                booleanOffLabel: e.target.value,
+                              })
+                            }
+                            placeholder="No"
+                            className={INPUT_SM}
+                          />
+                        </div>
+                      </div>
                       <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
                         <input
                           type="checkbox"
@@ -1375,6 +1588,9 @@ export function FieldDesignerModal({
                         />
                         Allow empty (unknown) third state
                       </label>
+                      <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+                        Tip: Enable <strong>Direct edit</strong> above to click and toggle this {selectedField.options?.booleanFormat || 'switch'} directly in Table, Board, and Card views.
+                      </p>
                     </div>
                   )}
 
@@ -1988,75 +2204,218 @@ export function FieldDesignerModal({
                             )}
                         </div>
                       )}
+                      {['integer', 'real', 'range'].includes(selectedField.type) && (
+                        <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                              Number Data Validation
+                            </span>
+                            {selectedField.options?.numberValidation && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateFieldOptions(selectedField.id, { numberValidation: undefined })
+                                }
+                                className="text-[11px] text-[var(--danger)] hover:underline"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                          <select
+                            value={selectedField.options?.numberValidation?.op || ''}
+                            onChange={(e) => {
+                              const op = e.target.value as NumberValidationOp | '';
+                              updateFieldOptions(selectedField.id, {
+                                numberValidation: op
+                                  ? {
+                                      ...(selectedField.options?.numberValidation || {}),
+                                      op,
+                                    }
+                                  : undefined,
+                              });
+                            }}
+                            className={INPUT_SM}
+                          >
+                            <option value="">No validation rule</option>
+                            <option value="gt">Greater than (&gt;)</option>
+                            <option value="gte">Greater than or equal (&gt;=)</option>
+                            <option value="lt">Less than (&lt;)</option>
+                            <option value="lte">Less than or equal (&lt;=)</option>
+                            <option value="eq">Equal to (=)</option>
+                            <option value="neq">Not equal to (!=)</option>
+                            <option value="between">Between (inclusive)</option>
+                            <option value="not_between">Not between</option>
+                            <option value="contains">Contains digits/text</option>
+                            <option value="not_contains">Does not contain</option>
+                          </select>
+                          {selectedField.options?.numberValidation?.op && (
+                            <>
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  value={selectedField.options.numberValidation.value || ''}
+                                  onChange={(e) =>
+                                    updateFieldOptions(selectedField.id, {
+                                      numberValidation: {
+                                        ...selectedField.options!.numberValidation!,
+                                        value: e.target.value,
+                                      },
+                                    })
+                                  }
+                                  placeholder={
+                                    selectedField.options.numberValidation.op === 'between' ||
+                                    selectedField.options.numberValidation.op === 'not_between'
+                                      ? 'Min value'
+                                      : 'Value'
+                                  }
+                                  className={`${INPUT_SM} font-mono`}
+                                />
+                                {(selectedField.options.numberValidation.op === 'between' ||
+                                  selectedField.options.numberValidation.op === 'not_between') && (
+                                  <input
+                                    type="text"
+                                    value={selectedField.options.numberValidation.value2 || ''}
+                                    onChange={(e) =>
+                                      updateFieldOptions(selectedField.id, {
+                                        numberValidation: {
+                                          ...selectedField.options!.numberValidation!,
+                                          value2: e.target.value,
+                                        },
+                                      })
+                                    }
+                                    placeholder="Max value"
+                                    className={`${INPUT_SM} font-mono`}
+                                  />
+                                )}
+                              </div>
+                              <input
+                                type="text"
+                                value={selectedField.options.numberValidation.message || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    numberValidation: {
+                                      ...selectedField.options!.numberValidation!,
+                                      message: e.target.value,
+                                    },
+                                  })
+                                }
+                                placeholder="Optional custom error message..."
+                                className={INPUT_SM}
+                              />
+                            </>
+                          )}
+                        </div>
+                      )}
+
                       {['text', 'email', 'tel', 'url'].includes(selectedField.type) && (
-                        <div className="space-y-2">
-                          <label className="block text-[11px] text-[var(--text-muted)]">
-                            Autocomplete from another library
-                          </label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <select
-                              value={selectedField.options?.autocompleteSource?.libraryId || ''}
+                        <div className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                            Autocomplete Suggestions
+                          </div>
+                          <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.autocompleteEnabled)}
                               onChange={(e) =>
                                 updateFieldOptions(selectedField.id, {
-                                  autocompleteSource: e.target.value
-                                    ? { libraryId: e.target.value, fieldKey: '' }
-                                    : undefined,
+                                  autocompleteEnabled: e.target.checked,
+                                  autocompleteSourceFieldKey:
+                                    e.target.checked && !selectedField.options?.autocompleteSourceFieldKey
+                                      ? selectedField.key
+                                      : selectedField.options?.autocompleteSourceFieldKey,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            Suggest values from this library
+                          </label>
+                          {selectedField.options?.autocompleteEnabled && (
+                            <select
+                              value={selectedField.options?.autocompleteSourceFieldKey || selectedField.key}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  autocompleteSourceFieldKey: e.target.value,
                                 })
                               }
                               className={INPUT_SM}
                             >
-                              <option value="">None</option>
-                              {otherLibraries.map((l) => (
-                                <option key={l.id} value={l.id}>
-                                  {l.name}
-                                </option>
-                              ))}
-                            </select>
-                            {selectedField.options?.autocompleteSource?.libraryId && (
-                              <select
-                                value={selectedField.options.autocompleteSource.fieldKey || ''}
-                                onChange={(e) =>
-                                  updateFieldOptions(selectedField.id, {
-                                    autocompleteSource: {
-                                      libraryId:
-                                        selectedField.options!.autocompleteSource!.libraryId,
-                                      fieldKey: e.target.value,
-                                    },
-                                  })
-                                }
-                                className={INPUT_SM}
-                              >
-                                <option value="">Column...</option>
-                                {(
-                                  otherLibraries.find(
-                                    (l) =>
-                                      l.id ===
-                                      selectedField.options?.autocompleteSource?.libraryId
-                                  )?.fields || []
-                                ).map((f) => (
+                              {draftLib.fields
+                                .filter((f) => !isLayoutFieldType(f.type))
+                                .map((f) => (
                                   <option key={f.id} value={f.key}>
                                     {f.label}
                                   </option>
                                 ))}
+                            </select>
+                          )}
+
+                          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                            <label className="block text-[11px] text-[var(--text-muted)]">
+                              Or suggest from another library
+                            </label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <select
+                                value={selectedField.options?.autocompleteSource?.libraryId || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    autocompleteSource: e.target.value
+                                      ? { libraryId: e.target.value, fieldKey: '' }
+                                      : undefined,
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="">None</option>
+                                {otherLibraries.map((l) => (
+                                  <option key={l.id} value={l.id}>
+                                    {l.name}
+                                  </option>
+                                ))}
                               </select>
-                            )}
+                              {selectedField.options?.autocompleteSource?.libraryId && (
+                                <select
+                                  value={selectedField.options.autocompleteSource.fieldKey || ''}
+                                  onChange={(e) =>
+                                    updateFieldOptions(selectedField.id, {
+                                      autocompleteSource: {
+                                        libraryId:
+                                          selectedField.options!.autocompleteSource!.libraryId,
+                                        fieldKey: e.target.value,
+                                      },
+                                    })
+                                  }
+                                  className={INPUT_SM}
+                                >
+                                  <option value="">Column...</option>
+                                  {(
+                                    otherLibraries.find(
+                                      (l) =>
+                                        l.id ===
+                                        selectedField.options?.autocompleteSource?.libraryId
+                                    )?.fields || []
+                                  )
+                                    .filter((f) => !isLayoutFieldType(f.type))
+                                    .map((f) => (
+                                      <option key={f.id} value={f.key}>
+                                        {f.label}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </div>
                           </div>
                         </div>
                       )}
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                          Custom CSS (safe inline properties)
-                        </label>
-                        <input
-                          type="text"
-                          value={selectedField.options?.customCss || ''}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, { customCss: e.target.value })
-                          }
-                          placeholder="color: #1d5ce0; font-weight: 600;"
-                          className={`${INPUT_SM} font-mono`}
-                        />
-                      </div>
+
+                      <VisualStyleEditor
+                        title="Styling"
+                        subtitle="Width, height, margin, and colors are relative to the form."
+                        value={selectedField.options?.fieldStyle}
+                        onChange={(next) =>
+                          updateFieldOptions(selectedField.id, { fieldStyle: next })
+                        }
+                      />
                     </div>
                   )}
 
@@ -2157,6 +2516,7 @@ export function FieldDesignerModal({
                   </div>
                 </>
               )}
+            </div>
             </div>
           </div>
         ) : (
@@ -2311,14 +2671,14 @@ export function FieldDesignerModal({
               </div>
             </div>
 
-            {/* Form Appearance & Custom CSS */}
+            {/* Form Styling */}
             <div className="p-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] space-y-3">
               <div>
                 <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                  Form Appearance &amp; Custom CSS
+                  Form Styling
                 </div>
                 <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                  Customize how this library&apos;s entry form looks when adding or editing records. Unsafe CSS properties are filtered automatically.
+                  Customize how this library&apos;s entry form looks using visual controls (no manual CSS needed).
                 </p>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -2422,24 +2782,20 @@ export function FieldDesignerModal({
                   />
                 </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                  Custom form CSS (safe inline declarations)
-                </label>
-                <textarea
-                  rows={3}
-                  value={draftLib.formCss || ''}
-                  onChange={(e) => setDraftLib((prev) => ({ ...prev, formCss: e.target.value }))}
-                  placeholder="font-family: Georgia, serif; letter-spacing: 0.01em; padding: 16px;"
-                  className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                />
-              </div>
+
+              <VisualStyleEditor
+                title="Form Container Styling"
+                subtitle="Applies across the entire record entry form."
+                value={draftLib.formStyle}
+                onChange={(next) => setDraftLib((prev) => ({ ...prev, formStyle: next }))}
+              />
+
               <div
-                className="p-3 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-surface)] space-y-1.5"
+                className="p-3 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-surface)] space-y-1.5 fb-styled-field"
                 style={{
                   backgroundColor: draftLib.formTheme?.bgColor || undefined,
                   borderRadius: draftLib.formTheme?.borderRadius || undefined,
-                  ...(parseSafeInlineCss(draftLib.formCss) || {}),
+                  ...fieldStyleToCss(draftLib.formStyle),
                 }}
               >
                 <div
@@ -2511,6 +2867,32 @@ export function FieldDesignerModal({
                 </button>
               </div>
               {pwNotice && <p className="text-[12px] text-[var(--success)]">{pwNotice}</p>}
+            </div>
+
+            {/* Lock / Unlock structure */}
+            <div className="p-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13.5px] font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                  {draftLib.lockStructure ? (
+                    <Lock className="w-4 h-4 text-amber-500" />
+                  ) : (
+                    <Unlock className="w-4 h-4 text-[var(--text-muted)]" />
+                  )}
+                  {draftLib.lockStructure ? 'Structure locked' : 'Structure unlocked'}
+                </div>
+                <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                  Prevent adding, reordering, duplicating, or deleting fields until unlocked.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftLib({ ...draftLib, lockStructure: !draftLib.lockStructure })
+                }
+                className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+              >
+                {draftLib.lockStructure ? 'Unlock' : 'Lock'}
+              </button>
             </div>
 
             {/* Lock / Unlock deletion */}

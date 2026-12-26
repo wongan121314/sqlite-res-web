@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Plus, Trash2 } from 'lucide-react';
+import { BarChart3, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
 import {
   LibraryDef,
   RecordRow,
@@ -13,6 +13,7 @@ import {
   uid,
 } from '../types/database';
 import {
+  BoxStat,
   COLOR_PALETTES,
   ChartAgg,
   ChartPoint,
@@ -32,6 +33,8 @@ export interface SavedChartDef {
   agg: ChartAgg;
   palette: string;
   showValues: boolean;
+  onDashboard?: boolean;
+  updatedAt?: string;
 }
 
 interface LibraryChartsPanelProps {
@@ -42,22 +45,40 @@ interface LibraryChartsPanelProps {
   savedCharts: SavedChartDef[];
   onSaveChart: (chart: SavedChartDef) => void;
   onDeleteChart: (chartId: string) => void;
+  onToggleDashboard?: (chartId: string) => void;
 }
 
-function aggregateChartData(
+function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  if (sorted[base + 1] !== undefined) {
+    return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
+  }
+  return sorted[base];
+}
+
+export function aggregateChartData(
   chart: SavedChartDef,
   lib: LibraryDef | undefined,
   allLibraries: LibraryDef[],
   allRecords: Record<string, RecordRow[]>
-): { points: ChartPoint[]; scatterPoints: ScatterPoint[]; seriesNames: string[] } {
-  if (!lib) return { points: [], scatterPoints: [], seriesNames: [] };
+): {
+  points: ChartPoint[];
+  scatterPoints: ScatterPoint[];
+  boxStats: BoxStat[];
+  seriesNames: string[];
+} {
+  if (!lib) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [] };
   const rows = allRecords[lib.id] || [];
-  const xField = lib.fields.find((f) => f.key === chart.xFieldKey) || lib.fields[0];
-  const yField = lib.fields.find((f) => f.key === chart.yFieldKey);
+  const dataFields = lib.fields.filter((f) => !isLayoutFieldType(f.type));
+  const xField = dataFields.find((f) => f.key === chart.xFieldKey) || dataFields[0];
+  const yField = dataFields.find((f) => f.key === chart.yFieldKey);
 
-  if (!xField) return { points: [], scatterPoints: [], seriesNames: [] };
+  if (!xField) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [] };
 
-  if (chart.chartType === 'scatter') {
+  if (chart.chartType === 'scatter' || chart.chartType === 'bubble') {
     const sp: ScatterPoint[] = [];
     rows.forEach((row) => {
       const xv = Number(resolveFieldDisplayValue(xField, row, allLibraries, allRecords));
@@ -65,10 +86,16 @@ function aggregateChartData(
         ? Number(resolveFieldDisplayValue(yField, row, allLibraries, allRecords))
         : 0;
       if (Number.isFinite(xv) && Number.isFinite(yv)) {
-        sp.push({ x: xv, y: yv, label: summarizeRecordTitle(lib, row), group: lib.name });
+        sp.push({
+          x: xv,
+          y: yv,
+          r: chart.chartType === 'bubble' ? Math.max(1, Math.abs(yv || xv || 1)) : undefined,
+          label: summarizeRecordTitle(lib, row),
+          group: lib.name,
+        });
       }
     });
-    return { points: [], scatterPoints: sp, seriesNames: [lib.name] };
+    return { points: [], scatterPoints: sp, boxStats: [], seriesNames: [lib.name] };
   }
 
   const buckets = new Map<string, number[]>();
@@ -87,16 +114,32 @@ function aggregateChartData(
     buckets.get(label)!.push(Number.isFinite(numY) ? numY : 0);
   });
 
+  if (chart.chartType === 'boxplot') {
+    const boxStats: BoxStat[] = Array.from(buckets.entries()).map(([label, vals]) => {
+      const sorted = [...vals].sort((a, b) => a - b);
+      return {
+        label,
+        min: sorted[0] ?? 0,
+        q1: quantile(sorted, 0.25),
+        median: quantile(sorted, 0.5),
+        q3: quantile(sorted, 0.75),
+        max: sorted[sorted.length - 1] ?? 0,
+        count: sorted.length,
+      };
+    });
+    return { points: [], scatterPoints: [], boxStats, seriesNames: [yField?.label || 'Value'] };
+  }
+
   const points: ChartPoint[] = Array.from(buckets.entries()).map(([label, vals]) => {
     let value = vals.length;
     if (chart.agg === 'sum') value = vals.reduce((a, b) => a + b, 0);
     else if (chart.agg === 'avg') value = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
     else if (chart.agg === 'min') value = vals.length ? Math.min(...vals) : 0;
     else if (chart.agg === 'max') value = vals.length ? Math.max(...vals) : 0;
-    return { label, value, group: 'Value' };
+    return { label, value, group: yField?.label || 'Value' };
   });
 
-  return { points, scatterPoints: [], seriesNames: ['Value'] };
+  return { points, scatterPoints: [], boxStats: [], seriesNames: [yField?.label || 'Value'] };
 }
 
 export function LibraryChartsPanel({
@@ -107,6 +150,7 @@ export function LibraryChartsPanel({
   savedCharts,
   onSaveChart,
   onDeleteChart,
+  onToggleDashboard,
 }: LibraryChartsPanelProps) {
   const defaultLib = library || allLibraries[0];
   const [selectedLibId, setSelectedLibId] = useState(defaultLib?.id || '');
@@ -173,6 +217,8 @@ export function LibraryChartsPanel({
     onSaveChart({
       ...previewChart,
       id: uid('chart'),
+      onDashboard: true,
+      updatedAt: new Date().toISOString(),
     });
     setTitle('');
   };
@@ -188,7 +234,7 @@ export function LibraryChartsPanel({
             {mode === 'library' && library ? `${library.name} Charts` : 'Charts & Analytics'}
           </h1>
           <p className="text-[13px] text-[var(--text-muted)]">
-            Build bar, line, area, pie, scatter, or radar/spider charts directly from your libraries.
+            Build bar, line, area, pie, doughnut, polar area, scatter, bubble, radar, heatmap, or box plot charts.
           </p>
         </div>
         <button
@@ -255,8 +301,13 @@ export function LibraryChartsPanel({
                   <option value="line">Line</option>
                   <option value="area">Area</option>
                   <option value="pie">Pie</option>
+                  <option value="doughnut">Doughnut</option>
+                  <option value="polar">Polar Area</option>
                   <option value="scatter">Scatter</option>
+                  <option value="bubble">Bubble</option>
                   <option value="radar">Radar / Spider</option>
+                  <option value="heatmap">Heatmap</option>
+                  <option value="boxplot">Box Plot</option>
                 </select>
               </div>
               <div>
@@ -265,7 +316,7 @@ export function LibraryChartsPanel({
                 </label>
                 <select
                   value={agg}
-                  disabled={chartType === 'scatter'}
+                  disabled={chartType === 'scatter' || chartType === 'bubble' || chartType === 'boxplot'}
                   onChange={(e) => setAgg(e.target.value as ChartAgg)}
                   className={INPUT_SM}
                 >
@@ -280,7 +331,7 @@ export function LibraryChartsPanel({
 
             <div>
               <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
-                {chartType === 'scatter' ? 'X-axis numeric field' : 'Group by (X-axis)'}
+                {chartType === 'scatter' || chartType === 'bubble' ? 'X-axis numeric field' : 'Group by (X-axis)'}
               </label>
               <select
                 value={currentXKey}
@@ -295,7 +346,7 @@ export function LibraryChartsPanel({
               </select>
             </div>
 
-            {(agg !== 'count' || chartType === 'scatter') && (
+            {(agg !== 'count' || chartType === 'scatter' || chartType === 'bubble' || chartType === 'boxplot') && (
               <div>
                 <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
                   Value field (Y-axis)
@@ -360,6 +411,7 @@ export function LibraryChartsPanel({
               chartType={previewChart.chartType}
               points={previewData.points}
               scatterPoints={previewData.scatterPoints}
+              boxStats={previewData.boxStats}
               seriesNames={previewData.seriesNames}
               palette={previewChart.palette}
               showValues={previewChart.showValues}
@@ -393,20 +445,37 @@ export function LibraryChartsPanel({
                         {lib?.name || 'Unknown'} · {c.chartType} · {c.agg}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteChart(c.id)}
-                      className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                      title="Delete chart"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onToggleDashboard && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleDashboard(c.id)}
+                          className={`p-1.5 rounded-md ${
+                            c.onDashboard !== false
+                              ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                          title={c.onDashboard !== false ? 'Pinned to Dashboard (click to unpin)' : 'Pin to Dashboard'}
+                        >
+                          {c.onDashboard !== false ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDeleteChart(c.id)}
+                        className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                        title="Delete chart"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   <div className="p-4 bg-white text-[#1f2937]">
                     <SvgChart
                       chartType={c.chartType}
                       points={data.points}
                       scatterPoints={data.scatterPoints}
+                      boxStats={data.boxStats}
                       seriesNames={data.seriesNames}
                       palette={c.palette}
                       showValues={c.showValues}

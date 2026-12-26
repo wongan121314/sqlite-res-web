@@ -5,7 +5,18 @@
 
 import React, { useMemo, useState } from 'react';
 
-export type ChartType = 'bar' | 'line' | 'pie' | 'area' | 'scatter' | 'radar';
+export type ChartType =
+  | 'bar'
+  | 'line'
+  | 'pie'
+  | 'doughnut'
+  | 'area'
+  | 'scatter'
+  | 'bubble'
+  | 'radar'
+  | 'polar'
+  | 'heatmap'
+  | 'boxplot';
 export type ChartAgg = 'count' | 'sum' | 'avg' | 'min' | 'max';
 
 export interface ChartPoint {
@@ -17,8 +28,19 @@ export interface ChartPoint {
 export interface ScatterPoint {
   x: number;
   y: number;
+  r?: number;
   label: string;
   group: string;
+}
+
+export interface BoxStat {
+  label: string;
+  min: number;
+  q1: number;
+  median: number;
+  q3: number;
+  max: number;
+  count: number;
 }
 
 export const COLOR_PALETTES: Record<string, string[]> = {
@@ -32,6 +54,7 @@ interface SvgChartProps {
   chartType: ChartType;
   points: ChartPoint[];
   scatterPoints: ScatterPoint[];
+  boxStats?: BoxStat[];
   seriesNames: string[];
   xLabel?: string;
   yLabel?: string;
@@ -65,6 +88,7 @@ export function SvgChart({
   chartType,
   points,
   scatterPoints,
+  boxStats = [],
   seriesNames,
   xLabel,
   yLabel,
@@ -94,7 +118,11 @@ export function SvgChart({
   const plotH = height - padT - padB;
 
   const isEmpty =
-    chartType === 'scatter' ? scatterPoints.length === 0 : points.length === 0;
+    chartType === 'scatter' || chartType === 'bubble'
+      ? scatterPoints.length === 0
+      : chartType === 'boxplot'
+      ? boxStats.length === 0
+      : points.length === 0;
 
   const categories = useMemo(() => {
     const seen = new Set<string>();
@@ -268,7 +296,7 @@ export function SvgChart({
                 </g>
               );
             })()
-          ) : chartType === 'pie' ? (
+          ) : chartType === 'pie' || chartType === 'doughnut' ? (
             (() => {
               const totals = new Map<string, number>();
               points.forEach((p) => {
@@ -280,6 +308,7 @@ export function SvgChart({
               const cy = height * 0.5;
               const r = Math.min(cx - 28, height * 0.41);
               let angle = -Math.PI / 2;
+              const isDoughnut = chartType === 'doughnut';
 
               return (
                 <g>
@@ -298,8 +327,8 @@ export function SvgChart({
                       entries.length === 1
                         ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
                         : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-                    const lx = cx + r * 0.65 * Math.cos(mid);
-                    const ly = cy + r * 0.65 * Math.sin(mid);
+                    const lx = cx + r * (isDoughnut ? 0.78 : 0.62) * Math.cos(mid);
+                    const ly = cy + r * (isDoughnut ? 0.78 : 0.62) * Math.sin(mid);
                     angle = end;
                     return (
                       <g key={`${lbl}-${idx}`}>
@@ -336,28 +365,24 @@ export function SvgChart({
                       </g>
                     );
                   })}
-                  {/* Inner donut ring for clarity */}
-                  <circle cx={cx} cy={cy} r={r * 0.4} fill="#ffffff" />
-                  <text
-                    x={cx}
-                    y={cy - 4}
-                    textAnchor="middle"
-                    fontSize="10"
-                    fill="#5b6270"
-                  >
-                    Total
-                  </text>
-                  <text
-                    x={cx}
-                    y={cy + 12}
-                    textAnchor="middle"
-                    fontSize="13"
-                    fontWeight="700"
-                    fill="#181c23"
-                  >
-                    {fmtNum(grand)}
-                  </text>
-                  {/* Side legend inside SVG for crisp export */}
+                  {isDoughnut && (
+                    <>
+                      <circle cx={cx} cy={cy} r={r * 0.56} fill="#ffffff" />
+                      <text x={cx} y={cy - 4} textAnchor="middle" fontSize="10" fill="#5b6270">
+                        Total
+                      </text>
+                      <text
+                        x={cx}
+                        y={cy + 13}
+                        textAnchor="middle"
+                        fontSize="14"
+                        fontWeight="700"
+                        fill="#181c23"
+                      >
+                        {fmtNum(grand)}
+                      </text>
+                    </>
+                  )}
                   {entries.slice(0, 9).map(([lbl, val], idx) => {
                     const frac = (val / grand) * 100;
                     const ly = 36 + idx * 24;
@@ -374,10 +399,317 @@ export function SvgChart({
                 </g>
               );
             })()
-          ) : chartType === 'scatter' ? (
+          ) : chartType === 'polar' ? (
+            (() => {
+              const totals = new Map<string, number>();
+              points.forEach((p) => {
+                totals.set(p.label, (totals.get(p.label) || 0) + Math.max(0, p.value));
+              });
+              const entries = Array.from(totals.entries());
+              const maxVal = Math.max(...entries.map((e) => e[1]), 1);
+              const niceRMax = niceMax(maxVal);
+              const cx = width * 0.36;
+              const cy = height * 0.5;
+              const maxR = Math.min(cx - 32, height * 0.42);
+              const sliceAngle = (Math.PI * 2) / Math.max(1, entries.length);
+              const rings = 4;
+
+              return (
+                <g>
+                  {Array.from({ length: rings }).map((_, i) => {
+                    const rr = ((i + 1) / rings) * maxR;
+                    return (
+                      <g key={`pr-${i}`}>
+                        <circle cx={cx} cy={cy} r={rr} fill="none" stroke="#ebe8e0" strokeWidth="1" />
+                        <text x={cx + 4} y={cy - rr + 11} fontSize="9" fill="#6b7280">
+                          {fmtNum(((i + 1) / rings) * niceRMax)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {entries.map(([lbl, val], idx) => {
+                    const start = -Math.PI / 2 + idx * sliceAngle;
+                    const end = start + sliceAngle;
+                    const r = Math.max(6, (val / niceRMax) * maxR);
+                    const x1 = cx + r * Math.cos(start);
+                    const y1 = cy + r * Math.sin(start);
+                    const x2 = cx + r * Math.cos(end);
+                    const y2 = cy + r * Math.sin(end);
+                    const largeArc = sliceAngle > Math.PI ? 1 : 0;
+                    const color = colors[idx % colors.length];
+                    const path =
+                      entries.length === 1
+                        ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
+                        : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+                    const mid = start + sliceAngle / 2;
+                    return (
+                      <g key={`${lbl}-${idx}`}>
+                        <path
+                          d={path}
+                          fill={color}
+                          fillOpacity={0.78}
+                          stroke="#ffffff"
+                          strokeWidth="1.8"
+                          className="cursor-pointer transition-opacity hover:opacity-100"
+                          onMouseMove={(e) => {
+                            const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                            if (!rect) return;
+                            setHoverInfo({
+                              text: `${lbl}: ${fmtNum(val)}`,
+                              x: e.clientX - rect.left,
+                              y: e.clientY - rect.top,
+                            });
+                          }}
+                        />
+                        {showValues && r > 28 && (
+                          <text
+                            x={cx + r * 0.65 * Math.cos(mid)}
+                            y={cy + r * 0.65 * Math.sin(mid)}
+                            textAnchor="middle"
+                            dominantBaseline="middle"
+                            fontSize="9"
+                            fontWeight="600"
+                            fill="#ffffff"
+                            pointerEvents="none"
+                          >
+                            {fmtNum(val)}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                  {entries.slice(0, 9).map(([lbl, val], idx) => {
+                    const ly = 36 + idx * 24;
+                    const lx = width * 0.66;
+                    return (
+                      <g key={`pleg-${lbl}-${idx}`}>
+                        <rect x={lx} y={ly - 7} width="10" height="10" rx="2" fill={colors[idx % colors.length]} />
+                        <text x={lx + 16} y={ly + 1} fontSize="11" fill="#181c23">
+                          {truncateLabel(lbl, 16)} ({fmtNum(val)})
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()
+          ) : chartType === 'heatmap' ? (
+            (() => {
+              const activeSeries = seriesNames.length ? seriesNames : ['Value'];
+              const lookup = new Map<string, number>();
+              let minVal = Infinity;
+              let maxVal = -Infinity;
+              points.forEach((p) => {
+                lookup.set(`${p.label}|||${p.group}`, p.value);
+                if (Number.isFinite(p.value)) {
+                  if (p.value < minVal) minVal = p.value;
+                  if (p.value > maxVal) maxVal = p.value;
+                }
+              });
+              if (!Number.isFinite(minVal)) minVal = 0;
+              if (!Number.isFinite(maxVal)) maxVal = 1;
+              const span = maxVal - minVal || 1;
+              const rows = activeSeries;
+              const cols = categories;
+              const hmPadL = Math.max(82, padL);
+              const hmW = width - hmPadL - padR;
+              const hmH = Math.max(80, height - padT - 48);
+              const cellW = hmW / Math.max(1, cols.length);
+              const cellH = hmH / Math.max(1, rows.length);
+              const baseColor = colors[0] || '#1d5ce0';
+
+              return (
+                <g>
+                  {rows.map((rowName, ri) => (
+                    <g key={`hm-r-${rowName}`}>
+                      <text
+                        x={hmPadL - 8}
+                        y={padT + ri * cellH + cellH / 2 + 3}
+                        textAnchor="end"
+                        fontSize="10"
+                        fill="#374151"
+                      >
+                        {truncateLabel(rowName, 12)}
+                      </text>
+                      {cols.map((colName, ci) => {
+                        const val = lookup.get(`${colName}|||${rowName}`) ?? 0;
+                        const norm = Math.max(0.08, Math.min(1, (val - minVal) / span));
+                        const x = hmPadL + ci * cellW;
+                        const y = padT + ri * cellH;
+                        return (
+                          <g key={`hm-c-${ri}-${ci}`}>
+                            <rect
+                              x={x + 1}
+                              y={y + 1}
+                              width={Math.max(4, cellW - 2)}
+                              height={Math.max(4, cellH - 2)}
+                              rx="3"
+                              fill={baseColor}
+                              fillOpacity={norm}
+                              className="cursor-pointer transition-opacity hover:stroke-[#111827] hover:stroke-1"
+                              onMouseMove={(e) => {
+                                const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                                if (!rect) return;
+                                setHoverInfo({
+                                  text: `${colName} · ${rowName}: ${fmtNum(val)}`,
+                                  x: e.clientX - rect.left,
+                                  y: e.clientY - rect.top,
+                                });
+                              }}
+                            />
+                            {showValues && cellW > 26 && cellH > 18 && (
+                              <text
+                                x={x + cellW / 2}
+                                y={y + cellH / 2 + 3}
+                                textAnchor="middle"
+                                fontSize="9.5"
+                                fontWeight="600"
+                                fill={norm > 0.58 ? '#ffffff' : '#111827'}
+                                pointerEvents="none"
+                              >
+                                {fmtNum(val)}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  ))}
+                  {cols.map((colName, ci) => (
+                    <text
+                      key={`hm-x-${ci}`}
+                      x={hmPadL + ci * cellW + cellW / 2}
+                      y={padT + hmH + 16}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fill="#5b6270"
+                    >
+                      {truncateLabel(colName, 10)}
+                    </text>
+                  ))}
+                  {/* Color scale legend */}
+                  <g>
+                    <text x={hmPadL} y={height - 10} fontSize="9.5" fill="#6b7280">
+                      Low ({fmtNum(minVal)})
+                    </text>
+                    {[0.12, 0.3, 0.5, 0.72, 0.95].map((op, i) => (
+                      <rect
+                        key={i}
+                        x={hmPadL + 74 + i * 18}
+                        y={height - 19}
+                        width="16"
+                        height="10"
+                        rx="1.5"
+                        fill={baseColor}
+                        fillOpacity={op}
+                      />
+                    ))}
+                    <text x={hmPadL + 170} y={height - 10} fontSize="9.5" fill="#6b7280">
+                      High ({fmtNum(maxVal)})
+                    </text>
+                  </g>
+                </g>
+              );
+            })()
+          ) : chartType === 'boxplot' ? (
+            (() => {
+              const allMin = Math.min(...boxStats.map((b) => b.min));
+              const allMax = Math.max(...boxStats.map((b) => b.max));
+              const yMin = allMin >= 0 ? 0 : allMin * 1.08;
+              const yMax = niceMax(allMax > yMin ? allMax : yMin + 10);
+              const span = yMax - yMin || 1;
+              const ticks = 4;
+              const slotW = plotW / Math.max(1, boxStats.length);
+              const boxW = Math.min(48, slotW * 0.54);
+              const toY = (v: number) => padT + plotH - ((v - yMin) / span) * plotH;
+
+              return (
+                <g>
+                  {Array.from({ length: ticks + 1 }).map((_, i) => {
+                    const v = yMin + (i / ticks) * span;
+                    const y = toY(v);
+                    return (
+                      <g key={`bp-t-${i}`}>
+                        <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="#ebe8e0" strokeWidth="1" />
+                        <text x={padL - 8} y={y + 3} textAnchor="end" fontSize="10" fill="#5b6270">
+                          {fmtNum(v)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#cbc6bc" />
+                  <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#cbc6bc" />
+                  {boxStats.map((b, idx) => {
+                    const cx = padL + idx * slotW + slotW / 2;
+                    const yMinPx = toY(b.min);
+                    const yQ1Px = toY(b.q1);
+                    const yMedPx = toY(b.median);
+                    const yQ3Px = toY(b.q3);
+                    const yMaxPx = toY(b.max);
+                    const color = colors[idx % colors.length];
+                    const boxH = Math.max(2, yQ1Px - yQ3Px);
+                    return (
+                      <g
+                        key={`bp-${b.label}-${idx}`}
+                        className="cursor-pointer"
+                        onMouseMove={(e) => {
+                          const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                          if (!rect) return;
+                          setHoverInfo({
+                            text: `${b.label} (n=${b.count}) · min ${fmtNum(b.min)} | Q1 ${fmtNum(b.q1)} | med ${fmtNum(b.median)} | Q3 ${fmtNum(b.q3)} | max ${fmtNum(b.max)}`,
+                            x: e.clientX - rect.left,
+                            y: e.clientY - rect.top,
+                          });
+                        }}
+                      >
+                        {/* Whisker vertical line */}
+                        <line x1={cx} y1={yMaxPx} x2={cx} y2={yMinPx} stroke={color} strokeWidth="2" />
+                        {/* Caps */}
+                        <line x1={cx - boxW * 0.35} y1={yMaxPx} x2={cx + boxW * 0.35} y2={yMaxPx} stroke={color} strokeWidth="2" />
+                        <line x1={cx - boxW * 0.35} y1={yMinPx} x2={cx + boxW * 0.35} y2={yMinPx} stroke={color} strokeWidth="2" />
+                        {/* IQR Box */}
+                        <rect
+                          x={cx - boxW / 2}
+                          y={yQ3Px}
+                          width={boxW}
+                          height={boxH}
+                          rx="3"
+                          fill={color}
+                          fillOpacity={0.28}
+                          stroke={color}
+                          strokeWidth="2"
+                        />
+                        {/* Median line */}
+                        <line
+                          x1={cx - boxW / 2}
+                          y1={yMedPx}
+                          x2={cx + boxW / 2}
+                          y2={yMedPx}
+                          stroke={color}
+                          strokeWidth="2.8"
+                        />
+                        {showValues && (
+                          <text x={cx} y={yMaxPx - 6} textAnchor="middle" fontSize="9" fontWeight="600" fill="#181c23">
+                            med {fmtNum(b.median)}
+                          </text>
+                        )}
+                        <text x={cx} y={padT + plotH + 16} textAnchor="middle" fontSize="10" fill="#5b6270">
+                          {truncateLabel(b.label, 11)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()
+          ) : chartType === 'scatter' || chartType === 'bubble' ? (
             (() => {
               const xs = scatterPoints.map((p) => p.x);
               const ys = scatterPoints.map((p) => p.y);
+              const rs = scatterPoints.map((p) => (p.r !== undefined && Number.isFinite(p.r) ? Math.abs(p.r) : 1));
+              const minR = Math.min(...rs, 0);
+              const maxR = Math.max(...rs, 1);
+              const spanR = maxR - minR || 1;
               const minX = Math.min(...xs);
               const maxX = Math.max(...xs);
               const minY = Math.min(...ys);
@@ -413,27 +745,40 @@ export function SvgChart({
                     const cx = padL + ((pt.x - minX) / spanX) * plotW;
                     const cy = padT + plotH - ((pt.y - minY) / spanY) * plotH;
                     const color = colors[sIdx % colors.length];
+                    const bubbleRadius =
+                      chartType === 'bubble'
+                        ? 7 + (((Math.abs(pt.r ?? pt.y) - minR) / spanR) * 20)
+                        : 5;
                     return (
-                      <circle
-                        key={idx}
-                        cx={cx}
-                        cy={cy}
-                        r={5}
-                        fill={color}
-                        fillOpacity={0.82}
-                        stroke="#ffffff"
-                        strokeWidth={1.2}
-                        className="cursor-pointer"
-                        onMouseMove={(e) => {
-                          const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
-                          if (!rect) return;
-                          setHoverInfo({
-                            text: `${pt.group} · (${fmtNum(pt.x)}, ${fmtNum(pt.y)})`,
-                            x: e.clientX - rect.left,
-                            y: e.clientY - rect.top,
-                          });
-                        }}
-                      />
+                      <g key={idx}>
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={bubbleRadius}
+                          fill={color}
+                          fillOpacity={chartType === 'bubble' ? 0.56 : 0.82}
+                          stroke={chartType === 'bubble' ? color : '#ffffff'}
+                          strokeWidth={1.4}
+                          className="cursor-pointer"
+                          onMouseMove={(e) => {
+                            const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                            if (!rect) return;
+                            setHoverInfo({
+                              text:
+                                chartType === 'bubble'
+                                  ? `${pt.label || pt.group} · (${fmtNum(pt.x)}, ${fmtNum(pt.y)}${pt.r !== undefined ? `, size ${fmtNum(pt.r)}` : ''})`
+                                  : `${pt.group} · (${fmtNum(pt.x)}, ${fmtNum(pt.y)})`,
+                              x: e.clientX - rect.left,
+                              y: e.clientY - rect.top,
+                            });
+                          }}
+                        />
+                        {showValues && chartType === 'bubble' && bubbleRadius >= 11 && (
+                          <text x={cx} y={cy + 3} textAnchor="middle" fontSize="8.5" fontWeight="600" fill="#181c23" pointerEvents="none">
+                            {truncateLabel(pt.label, 8)}
+                          </text>
+                        )}
+                      </g>
                     );
                   })}
                   {yLabel && (
@@ -659,7 +1004,7 @@ export function SvgChart({
         </div>
       )}
 
-      {showLegend && chartType !== 'pie' && seriesNames.length > 0 && (
+      {showLegend && !['pie', 'doughnut', 'polar', 'heatmap', 'boxplot'].includes(chartType) && seriesNames.length > 0 && (
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-[#5b6270]">
           {seriesNames.map((sn, idx) => (
             <span key={sn} className="inline-flex items-center gap-1.5">

@@ -46,7 +46,9 @@ import {
   RecordRow,
   SortRule,
   applyPrefixSuffix,
+  fieldStyleToCss,
   formatNumberDisplay,
+  getBooleanLabels,
   getChoicesForField,
   getTitleField,
   isIsoDateLike,
@@ -427,28 +429,80 @@ function CompactCell({
 }) {
   const raw = row[field.key];
   const display = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
-  const customStyle = parseSafeInlineCss(field.options?.customCss);
+  const customStyle = {
+    ...(parseSafeInlineCss(field.options?.customCss) || {}),
+    ...fieldStyleToCss(field.options?.fieldStyle),
+  } as React.CSSProperties;
 
-  if (field.type === 'checkbox' && field.options?.directEdit && onUpdateRecordField) {
+  if (field.type === 'checkbox') {
     const checked = Number(raw) === 1 || raw === '1' || raw === 'true';
-    return (
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onUpdateRecordField(row.__id, field.key, checked ? 0 : 1);
-        }}
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[var(--accent-soft)] text-[12.5px] font-medium transition-colors"
-        title="Click to toggle directly"
-      >
-        {checked ? (
-          <span className="inline-flex items-center gap-1 text-[var(--success)]">
-            <Check className="w-3.5 h-3.5" /> Yes
+    const labels = getBooleanLabels(field);
+    const fmt = field.options?.booleanFormat || 'switch';
+    const canDirectEdit = Boolean(field.options?.directEdit && onUpdateRecordField);
+    const indicator =
+      fmt === 'checkbox' ? (
+        <span
+          className={`w-4 h-4 rounded border inline-flex items-center justify-center shrink-0 transition-colors ${
+            checked
+              ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+              : 'bg-[var(--bg-surface)] border-[var(--border-strong)]'
+          }`}
+        >
+          {checked && <Check className="w-3 h-3 stroke-[3]" />}
+        </span>
+      ) : fmt === 'radio' ? (
+        <span
+          className={`w-4 h-4 rounded-full border inline-flex items-center justify-center shrink-0 transition-colors ${
+            checked ? 'border-[var(--accent)]' : 'border-[var(--border-strong)]'
+          }`}
+        >
+          {checked && <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />}
+        </span>
+      ) : (
+        <span
+          className={`relative w-8 h-4 rounded-full inline-block shrink-0 transition-colors ${
+            checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+          }`}
+        >
+          <span
+            className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-transform ${
+              checked ? 'left-4' : 'left-0.5'
+            }`}
+          />
+        </span>
+      );
+
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onUpdateRecordField?.(row.__id, field.key, checked ? 0 : 1);
+          }}
+          style={customStyle}
+          className="inline-flex items-center gap-2 px-1.5 py-0.5 rounded-md hover:bg-[var(--accent-soft)] text-[12.5px] font-medium transition-colors cursor-pointer"
+          title={`Click to toggle (${checked ? labels.on : labels.off})`}
+          aria-label={`Toggle ${field.label}`}
+        >
+          {indicator}
+          <span className={checked ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
+            {checked ? labels.on : labels.off}
           </span>
-        ) : (
-          <span className="text-[var(--text-muted)]">No</span>
-        )}
-      </button>
+        </button>
+      );
+    }
+
+    return (
+      <span
+        style={customStyle}
+        className="inline-flex items-center gap-2 text-[12.5px] font-medium"
+      >
+        {indicator}
+        <span className={checked ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
+          {checked ? labels.on : labels.off}
+        </span>
+      </span>
     );
   }
 
@@ -456,6 +510,9 @@ function CompactCell({
     const choices = getChoicesForField(field);
     const text = String(raw);
     const dot = getChoiceDotColor(field, text);
+    const itemStyle = field.options?.choiceItemStyles?.[text]
+      ? (fieldStyleToCss(field.options.choiceItemStyles[text]) as React.CSSProperties)
+      : undefined;
     return (
       <button
         type="button"
@@ -466,7 +523,7 @@ function CompactCell({
           const next = choices[(idx + 1) % choices.length];
           onUpdateRecordField(row.__id, field.key, next);
         }}
-        style={customStyle}
+        style={{ ...customStyle, ...(itemStyle || {}) }}
         className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--accent-soft)] px-2 py-1 rounded transition-colors whitespace-nowrap"
         title="Click to cycle choice directly"
       >
@@ -535,22 +592,17 @@ function CompactCell({
     );
   }
 
-  if (field.type === 'checkbox') {
-    const checked = Number(raw) === 1 || raw === '1' || raw === 'true';
-    return checked ? (
-      <span className="inline-flex items-center gap-1 text-[var(--success)] font-medium text-[12.5px]">
-        <Check className="w-3.5 h-3.5" /> Yes
-      </span>
-    ) : (
-      <span className="text-[var(--text-muted)] text-[12.5px]">No</span>
-    );
-  }
-
   if (field.type === 'select' || field.type === 'radio') {
     const text = String(raw);
     const dot = getChoiceDotColor(field, text);
+    const itemStyle = field.options?.choiceItemStyles?.[text]
+      ? (fieldStyleToCss(field.options.choiceItemStyles[text]) as React.CSSProperties)
+      : undefined;
     return (
-      <span style={customStyle} className="inline-flex items-center gap-2 text-[13px] text-[var(--text-primary)] whitespace-nowrap">
+      <span
+        style={{ ...customStyle, ...(itemStyle || {}) }}
+        className="inline-flex items-center gap-2 text-[13px] text-[var(--text-primary)] whitespace-nowrap rounded px-1.5 py-0.5"
+      >
         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dot }} />
         <span className="truncate">{applyPrefixSuffix(text, field.options)}</span>
       </span>
@@ -560,6 +612,23 @@ function CompactCell({
   if (field.type === 'multiselect' || field.type === 'checkbox_group' || field.type === 'list') {
     const items = parseMultiValues(raw);
     if (items.length === 0) return <span className="text-[var(--text-faint)]">—</span>;
+    const hasCustomItemStyles =
+      field.options?.choiceItemStyles && Object.keys(field.options.choiceItemStyles).length > 0;
+    if (hasCustomItemStyles) {
+      return (
+        <div className="flex flex-wrap gap-1 max-w-[260px]">
+          {items.map((item, idx) => (
+            <span
+              key={`${item}-${idx}`}
+              style={fieldStyleToCss(field.options?.choiceItemStyles?.[item]) as React.CSSProperties}
+              className="px-1.5 py-0.5 rounded text-[11.5px] bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"
+            >
+              {item}
+            </span>
+          ))}
+        </div>
+      );
+    }
     return (
       <span className="text-[12.5px] text-[var(--text-secondary)] truncate block max-w-[240px]">
         {items.join(' · ')}

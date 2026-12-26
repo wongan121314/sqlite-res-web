@@ -46,6 +46,7 @@ import { TimelineGanttView } from './components/TimelineGanttView';
 import { FieldDesignerModal } from './components/FieldDesignerModal';
 import { NewLibraryModal } from './components/NewLibraryModal';
 import { LibraryChartsPanel, SavedChartDef } from './components/LibraryChartsPanel';
+import { DashboardView } from './components/DashboardView';
 import {
   ActivityEntry,
   WorkspaceBackup,
@@ -92,7 +93,14 @@ function getInitialPageFromUrl(): WorkspacePage {
   try {
     const params = new URLSearchParams(window.location.search);
     const p = params.get('page');
-    if (p === 'about' || p === 'calendar' || p === 'charts' || p === 'settings' || p === 'home') {
+    if (
+      p === 'dashboard' ||
+      p === 'about' ||
+      p === 'calendar' ||
+      p === 'charts' ||
+      p === 'settings' ||
+      p === 'home'
+    ) {
       return p;
     }
   } catch {
@@ -442,6 +450,8 @@ export default function App() {
     const base = 'Fieldbase — Personal & Team Database Manager';
     if (activePage === 'about') {
       document.title = 'About & Support — Fieldbase Database Manager';
+    } else if (activePage === 'dashboard') {
+      document.title = 'Dashboard — Fieldbase';
     } else if (activePage === 'library' && activeLibrary) {
       document.title = `${activeLibrary.name} — Fieldbase`;
     } else if (activePage === 'calendar') {
@@ -1274,6 +1284,50 @@ export default function App() {
           </div>
         )}
 
+        {/* DASHBOARD */}
+        {activePage === 'dashboard' && (
+          <DashboardView
+            allLibraries={libraries}
+            allRecords={recordsByLibrary}
+            savedCharts={savedCharts}
+            onToggleDashboard={(id) =>
+              setSavedCharts((prev) =>
+                prev.map((x) =>
+                  x.id === id ? { ...x, onDashboard: x.onDashboard === false } : x
+                )
+              )
+            }
+            onRemoveManyFromDashboard={(ids) => {
+              const set = new Set(ids);
+              setSavedCharts((prev) =>
+                prev.map((x) => (set.has(x.id) ? { ...x, onDashboard: false } : x))
+              );
+              showToast(`Removed ${ids.length} chart(s) from dashboard`);
+            }}
+            onDeleteChart={(id) => {
+              persistTombstones({
+                ...driveTombstones,
+                charts: { ...driveTombstones.charts, [id]: new Date().toISOString() },
+              });
+              setSavedCharts((prev) => prev.filter((x) => x.id !== id));
+              showToast('Deleted chart');
+            }}
+            onDeleteManyCharts={(ids) => {
+              const now = new Date().toISOString();
+              const nextChartsTomb = { ...driveTombstones.charts };
+              ids.forEach((id) => {
+                nextChartsTomb[id] = now;
+              });
+              persistTombstones({ ...driveTombstones, charts: nextChartsTomb });
+              const set = new Set(ids);
+              setSavedCharts((prev) => prev.filter((x) => !set.has(x.id)));
+              showToast(`Deleted ${ids.length} chart(s)`);
+            }}
+            onOpenCharts={() => handleNavigate('charts')}
+            onNotify={showToast}
+          />
+        )}
+
         {/* HOME LAUNCHER */}
         {activePage === 'home' && (
           <LibrariesHome
@@ -1581,6 +1635,13 @@ export default function App() {
                     allRecords={recordsByLibrary}
                     savedCharts={savedCharts}
                     onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
+                    onToggleDashboard={(id) =>
+                      setSavedCharts((prev) =>
+                        prev.map((x) =>
+                          x.id === id ? { ...x, onDashboard: x.onDashboard === false } : x
+                        )
+                      )
+                    }
                     onDeleteChart={(id) => {
                       persistTombstones({
                         ...driveTombstones,
@@ -1613,6 +1674,13 @@ export default function App() {
             allRecords={recordsByLibrary}
             savedCharts={savedCharts}
             onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
+            onToggleDashboard={(id) =>
+              setSavedCharts((prev) =>
+                prev.map((x) =>
+                  x.id === id ? { ...x, onDashboard: x.onDashboard === false } : x
+                )
+              )
+            }
             onDeleteChart={(id) => {
               persistTombstones({
                 ...driveTombstones,

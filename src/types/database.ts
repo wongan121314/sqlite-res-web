@@ -58,7 +58,8 @@ export type FieldType =
   | 'layout_column'
   | 'layout_page'
   | 'layout_collapse'
-  | 'layout_spacer';
+  | 'layout_spacer'
+  | 'layout_text';
 
 export const LAYOUT_FIELD_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
   'layout_row',
@@ -66,6 +67,7 @@ export const LAYOUT_FIELD_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
   'layout_page',
   'layout_collapse',
   'layout_spacer',
+  'layout_text',
 ]);
 
 export function isLayoutFieldType(type: FieldType): boolean {
@@ -109,6 +111,51 @@ export interface LayoutContainerStyle {
   justify?: 'start' | 'center' | 'end' | 'between';
 }
 
+export interface FieldVisualStyle {
+  width?: string; // percentage or px relative to form container, e.g. '100%' or '50%'
+  height?: string; // percentage or px relative to form container, e.g. 'auto' or '80px'
+  textColor?: string;
+  bgColor?: string;
+  fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold' | '';
+  fontSize?: string; // e.g. '14px'
+  borderStyle?: 'none' | 'solid' | 'dashed' | 'dotted' | '';
+  borderWidth?: string; // e.g. '1px'
+  borderColor?: string;
+  borderRadius?: string; // e.g. '8px'
+  padding?: string; // e.g. '10px'
+  margin?: string; // e.g. '4px 0'
+  placeholderColor?: string;
+}
+
+export type NumberValidationOp =
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'eq'
+  | 'neq'
+  | 'between'
+  | 'not_between'
+  | 'contains'
+  | 'not_contains';
+
+export interface NumberValidationRule {
+  op: NumberValidationOp;
+  value?: string;
+  value2?: string;
+  message?: string;
+}
+
+export type ChoiceDisplayAs =
+  | 'default'
+  | 'select'
+  | 'combobox'
+  | 'radio'
+  | 'checkbox'
+  | 'switch'
+  | 'pills'
+  | 'list';
+
 export interface FieldOptions {
   // Range & Rating
   min?: number;
@@ -122,21 +169,28 @@ export interface FieldOptions {
   // Choice & Multi-choice
   choices?: string[];
   displayMode?: 'dropdown' | 'radio';
+  choiceDisplayAs?: ChoiceDisplayAs;
   choiceColors?: Record<string, string>;
-  choiceStyles?: Record<string, string>; // e.g. background/color CSS per choice
+  choiceStyles?: Record<string, string>; // legacy per-choice style string
+  choiceItemStyles?: Record<string, FieldVisualStyle>; // structured per-choice styling
   directEdit?: boolean; // allow inline editing directly in table/card/list views
 
-  // Number formatting
+  // Number formatting & validation
   displayFormat?: 'plain' | 'currency' | 'percent';
   currencySymbol?: string;
+  numberValidation?: NumberValidationRule;
 
   // Text validation
   minLength?: number;
   maxLength?: number;
   placeholder?: string;
 
-  // Checkbox
+  // Boolean (internal type: 'checkbox')
   allowNull?: boolean;
+  booleanFormat?: 'switch' | 'checkbox' | 'radio';
+  booleanOnLabel?: string;
+  booleanOffLabel?: string;
+  booleanDefault?: 'on' | 'off';
 
   // Files & Media
   multiple?: boolean;
@@ -163,9 +217,12 @@ export interface FieldOptions {
   prefix?: string;
   suffix?: string;
   autocompleteSource?: { libraryId: string; fieldKey: string };
+  autocompleteEnabled?: boolean;
+  autocompleteSourceFieldKey?: string; // column in current library for autocomplete suggestions
   autoIncrement?: boolean;
   usePreviousValue?: boolean;
-  customCss?: string;
+  customCss?: string; // deprecated; kept optional for reading older records safely
+  fieldStyle?: FieldVisualStyle;
 
   // Optional input tiles
   enableVoiceInput?: boolean;
@@ -202,6 +259,8 @@ export interface FieldOptions {
   spacerHeight?: number; // for layout_spacer (px)
   showDivider?: boolean; // for layout_spacer
   pageTitle?: string; // for layout_page
+  freeTextContent?: string; // for layout_text
+  freeTextTag?: 'p' | 'h2' | 'h3' | 'callout'; // for layout_text
 
   // Drawing canvas options
   drawBgColor?: string;
@@ -252,6 +311,7 @@ export interface LibraryDef {
   description: string;
   isStarter?: boolean;
   locked?: boolean;
+  lockStructure?: boolean;
   passwordHash?: string;
   defaultView: ViewMode;
   kanbanFieldKey?: string;
@@ -260,7 +320,8 @@ export interface LibraryDef {
   timelineEndFieldKey?: string;
   timelineGroupFieldKey?: string;
   fields: FieldDef[];
-  formCss?: string;
+  formCss?: string; // deprecated; kept optional for backward compatibility
+  formStyle?: FieldVisualStyle;
   formTheme?: {
     bgColor?: string;
     accentColor?: string;
@@ -325,7 +386,20 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'textarea', label: 'Long text / notes', category: 'Basic', defaultSection: 'Details', defaultWidth: 'full', description: 'Multi-line descriptions and field notes' },
   { type: 'integer', label: 'Integer number', category: 'Basic', defaultSection: 'Details', defaultWidth: 'half', description: 'Whole numbers with calculator helper' },
   { type: 'real', label: 'Decimal / currency', category: 'Basic', defaultSection: 'Details', defaultWidth: 'half', description: 'Decimals, currency, or percentages', defaultOptions: { displayFormat: 'plain' } },
-  { type: 'checkbox', label: 'Yes / No switch', category: 'Basic', defaultSection: 'Details', defaultWidth: 'half', description: 'Toggle boolean or optional unknown state' },
+  {
+    type: 'checkbox',
+    label: 'Boolean',
+    category: 'Basic',
+    defaultSection: 'Details',
+    defaultWidth: 'half',
+    description: 'Switch, checkbox, or radio with custom on/off labels',
+    defaultOptions: {
+      booleanFormat: 'switch',
+      booleanOnLabel: 'Yes',
+      booleanOffLabel: 'No',
+      booleanDefault: 'off',
+    },
+  },
 
   // Choice & Scale
   { type: 'select', label: 'Single choice', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'half', description: 'Dropdown selector or radio buttons', defaultOptions: { choices: ['Option A', 'Option B', 'Option C'], displayMode: 'dropdown' } },
@@ -376,6 +450,7 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'layout_page', label: 'Page / tab layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Organize fields into tabbed pages with Next/Prev', defaultOptions: { pageTitle: 'Page', layoutStyle: { gap: '14px', padding: '14px', borderRadius: '12px' } } },
   { type: 'layout_collapse', label: 'Expand / collapse', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Collapsible accordion section to hide/show fields', defaultOptions: { defaultCollapsed: false, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
   { type: 'layout_spacer', label: 'Spacer / divider', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Add vertical space and optional styled divider line', defaultOptions: { spacerHeight: 24, showDivider: true, layoutStyle: { borderColor: '#e2e8f0' } } },
+  { type: 'layout_text', label: 'Free text', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Display styled headings, instructions, notes, or callouts in the form', defaultOptions: { freeTextContent: 'Add heading, instructions, or notes here.', freeTextTag: 'p' } },
 ];
 
 export const LIBRARY_COLORS = [
@@ -644,3 +719,131 @@ export function findUniqueConflict(
     ) || null
   );
 }
+
+/**
+ * Converts structured FieldVisualStyle into safe React CSSProperties.
+ * Never parses raw user CSS strings.
+ */
+export function fieldStyleToCss(style?: FieldVisualStyle): Record<string, string | number> {
+  if (!style) return {};
+  const out: Record<string, string | number> = {};
+  if (style.width && style.width.trim()) out.width = style.width.trim();
+  if (style.height && style.height.trim()) out.height = style.height.trim();
+  if (style.textColor && style.textColor.trim()) out.color = style.textColor.trim();
+  if (style.bgColor && style.bgColor.trim()) out.backgroundColor = style.bgColor.trim();
+  if (style.fontSize && style.fontSize.trim()) out.fontSize = style.fontSize.trim();
+  if (style.fontWeight) {
+    const map: Record<string, number> = { normal: 400, medium: 500, semibold: 600, bold: 700 };
+    if (map[style.fontWeight]) out.fontWeight = map[style.fontWeight];
+  }
+  if (style.borderStyle) {
+    out.borderStyle = style.borderStyle;
+    if (style.borderStyle === 'none') {
+      out.borderWidth = '0px';
+    }
+  }
+  if (style.borderWidth && style.borderWidth.trim() && style.borderStyle !== 'none') {
+    out.borderWidth = style.borderWidth.trim();
+    if (!style.borderStyle) out.borderStyle = 'solid';
+  }
+  if (style.borderColor && style.borderColor.trim() && style.borderStyle !== 'none') {
+    out.borderColor = style.borderColor.trim();
+    if (!style.borderStyle) out.borderStyle = 'solid';
+    if (!style.borderWidth) out.borderWidth = '1px';
+  }
+  if (style.borderRadius && style.borderRadius.trim()) out.borderRadius = style.borderRadius.trim();
+  if (style.padding && style.padding.trim()) out.padding = style.padding.trim();
+  if (style.margin && style.margin.trim()) out.margin = style.margin.trim();
+  if (style.placeholderColor && style.placeholderColor.trim()) {
+    out['--fb-placeholder-color'] = style.placeholderColor.trim();
+  }
+  return out;
+}
+
+/**
+ * Validates a numeric field value against its optional numberValidation rule.
+ * Returns an error string when invalid, or null when valid.
+ */
+export function validateNumberField(
+  field: FieldDef,
+  raw: CellValue | undefined
+): string | null {
+  const rule = field.options?.numberValidation;
+  if (!rule || !rule.op) return null;
+  if (raw === null || raw === undefined || raw === '') return null;
+
+  const str = String(raw).trim();
+  if (!str) return null;
+  const num = Number(str);
+  const v1Str = (rule.value ?? '').trim();
+  const v2Str = (rule.value2 ?? '').trim();
+  const v1 = Number(v1Str);
+  const v2 = Number(v2Str);
+
+  const fallback = (msg: string) => (rule.message?.trim() ? rule.message.trim() : `${field.label}: ${msg}`);
+
+  switch (rule.op) {
+    case 'gt':
+      if (!v1Str || !Number.isFinite(v1)) return null;
+      return Number.isFinite(num) && num > v1 ? null : fallback(`must be greater than ${v1Str}.`);
+    case 'gte':
+      if (!v1Str || !Number.isFinite(v1)) return null;
+      return Number.isFinite(num) && num >= v1 ? null : fallback(`must be at least ${v1Str}.`);
+    case 'lt':
+      if (!v1Str || !Number.isFinite(v1)) return null;
+      return Number.isFinite(num) && num < v1 ? null : fallback(`must be less than ${v1Str}.`);
+    case 'lte':
+      if (!v1Str || !Number.isFinite(v1)) return null;
+      return Number.isFinite(num) && num <= v1 ? null : fallback(`must be at most ${v1Str}.`);
+    case 'eq':
+      if (!v1Str) return null;
+      return Number.isFinite(num) && Number.isFinite(v1)
+        ? num === v1
+          ? null
+          : fallback(`must equal ${v1Str}.`)
+        : str === v1Str
+        ? null
+        : fallback(`must equal ${v1Str}.`);
+    case 'neq':
+      if (!v1Str) return null;
+      return Number.isFinite(num) && Number.isFinite(v1)
+        ? num !== v1
+          ? null
+          : fallback(`must not equal ${v1Str}.`)
+        : str !== v1Str
+        ? null
+        : fallback(`must not equal ${v1Str}.`);
+    case 'between': {
+      if (!v1Str || !v2Str || !Number.isFinite(v1) || !Number.isFinite(v2)) return null;
+      const lo = Math.min(v1, v2);
+      const hi = Math.max(v1, v2);
+      return Number.isFinite(num) && num >= lo && num <= hi
+        ? null
+        : fallback(`must be between ${lo} and ${hi}.`);
+    }
+    case 'not_between': {
+      if (!v1Str || !v2Str || !Number.isFinite(v1) || !Number.isFinite(v2)) return null;
+      const lo = Math.min(v1, v2);
+      const hi = Math.max(v1, v2);
+      return Number.isFinite(num) && (num < lo || num > hi)
+        ? null
+        : fallback(`must not be between ${lo} and ${hi}.`);
+    }
+    case 'contains':
+      if (!v1Str) return null;
+      return str.includes(v1Str) ? null : fallback(`must contain "${v1Str}".`);
+    case 'not_contains':
+      if (!v1Str) return null;
+      return !str.includes(v1Str) ? null : fallback(`must not contain "${v1Str}".`);
+    default:
+      return null;
+  }
+}
+
+export function getBooleanLabels(field: FieldDef): { on: string; off: string } {
+  return {
+    on: (field.options?.booleanOnLabel || 'Yes').trim() || 'Yes',
+    off: (field.options?.booleanOffLabel || 'No').trim() || 'No',
+  };
+}
+

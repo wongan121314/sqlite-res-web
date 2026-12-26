@@ -11,6 +11,11 @@ import {
   AreaChart,
   ScatterChart,
   Compass,
+  CircleDot,
+  Grid3x3,
+  BarChart2,
+  Disc,
+  Radar,
   Plus,
   Trash2,
   Pin,
@@ -25,6 +30,7 @@ import {
 } from 'lucide-react';
 import { CellValue, TableObj } from './RecordModals';
 import {
+  BoxStat,
   ChartAgg,
   ChartPoint,
   ChartType,
@@ -171,28 +177,39 @@ function rowMatchesFilters(row: Record<string, CellValue>, filters: ChartFilterR
   return true;
 }
 
+function calcQuantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  return sorted[base + 1] !== undefined
+    ? sorted[base] + rest * (sorted[base + 1] - sorted[base])
+    : sorted[base];
+}
+
 function computeChartData(
   cfg: Omit<SavedChartConfig, 'id' | 'updatedAt'>,
   tables: TableObj[]
-): { points: ChartPoint[]; scatterPoints: ScatterPoint[]; seriesNames: string[]; error: string | null } {
+): { points: ChartPoint[]; scatterPoints: ScatterPoint[]; boxStats: BoxStat[]; seriesNames: string[]; error: string | null } {
   if (cfg.mode === 'sql') {
     const raw = cfg.sqlQuery.trim();
-    if (!raw) return { points: [], scatterPoints: [], seriesNames: [], error: 'Enter a read-only SELECT query.' };
+    if (!raw) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Enter a read-only SELECT query.' };
     if (/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|LOAD_EXTENSION|VACUUM)\b/i.test(raw)) {
-      return { points: [], scatterPoints: [], seriesNames: [], error: 'Custom chart SQL must be strictly read-only (SELECT only).' };
+      return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Custom chart SQL must be strictly read-only (SELECT only).' };
     }
     const m = raw.match(/SELECT\s+(.+?)\s+FROM\s+["'`]?([A-Za-z0-9_]+)["'`]?(?:\s+LIMIT\s+(\d+))?/i);
     if (!m) {
       return {
         points: [],
         scatterPoints: [],
+        boxStats: [],
         seriesNames: [],
         error: 'Use a read-only query like: SELECT status, hours FROM tasks LIMIT 50 (full SQL runs in Python Flask server).',
       };
     }
     const tbl = tables.find((t) => t.name.toLowerCase() === m[2].toLowerCase());
     if (!tbl) {
-      return { points: [], scatterPoints: [], seriesNames: [], error: `Table or view "${m[2]}" not found.` };
+      return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: `Table or view "${m[2]}" not found.` };
     }
     const limit = Math.min(250, m[3] ? Math.max(1, Number(m[3])) : 100);
     const cols = m[1]
@@ -200,7 +217,7 @@ function computeChartData(
       .map((s) => s.trim().replace(/^["'`]|["'`]$/g, ''))
       .filter(Boolean);
     if (cols.length < 2) {
-      return { points: [], scatterPoints: [], seriesNames: [], error: 'Return at least 2 columns: label, value [, group].' };
+      return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Return at least 2 columns: label, value [, group].' };
     }
     const lblCol = cols[0];
     const valCol = cols[1];
@@ -211,19 +228,19 @@ function computeChartData(
       group: grpCol && r[grpCol] !== null && r[grpCol] !== undefined ? String(r[grpCol]) : valCol,
     }));
     const tx = applySafeTransformScript(rawPts, cfg.transformScript);
-    if (tx.error) return { points: [], scatterPoints: [], seriesNames: [], error: tx.error };
+    if (tx.error) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: tx.error };
     const sn = Array.from(new Set(tx.points.map((p) => p.group))).sort();
-    return { points: tx.points, scatterPoints: [], seriesNames: sn.length ? sn : [valCol], error: null };
+    return { points: tx.points, scatterPoints: [], boxStats: [], seriesNames: sn.length ? sn : [valCol], error: null };
   }
 
   const tbl = tables.find((t) => t.name === cfg.sourceTable);
-  if (!tbl) return { points: [], scatterPoints: [], seriesNames: [], error: 'Select a valid table or view.' };
-  if (!cfg.xField) return { points: [], scatterPoints: [], seriesNames: [], error: 'Select an X-axis field.' };
+  if (!tbl) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Select a valid table or view.' };
+  if (!cfg.xField) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Select an X-axis field.' };
 
   const filtered = tbl.rows.filter((r) => rowMatchesFilters(r, cfg.filters));
 
-  if (cfg.chartType === 'scatter') {
-    if (!cfg.yField) return { points: [], scatterPoints: [], seriesNames: [], error: 'Select a Y-axis value field for scatter plots.' };
+  if (cfg.chartType === 'scatter' || cfg.chartType === 'bubble') {
+    if (!cfg.yField) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Select a Y-axis value field.' };
     const scatter: ScatterPoint[] = [];
     filtered.slice(0, 250).forEach((r) => {
       const xv = Number(r[cfg.xField]);
@@ -232,14 +249,40 @@ function computeChartData(
       const grp = cfg.groupField && r[cfg.groupField] !== null && r[cfg.groupField] !== undefined
         ? String(r[cfg.groupField])
         : cfg.yField;
-      scatter.push({ x: xv, y: yv, label: `${xv}, ${yv}`, group: grp });
+      scatter.push({ x: xv, y: yv, r: cfg.chartType === 'bubble' ? Math.max(1, Math.abs(yv || xv || 1)) : undefined, label: `${xv}, ${yv}`, group: grp });
     });
     const sn = Array.from(new Set(scatter.map((p) => p.group))).sort();
-    return { points: [], scatterPoints: scatter, seriesNames: sn.length ? sn : [cfg.yField], error: null };
+    return { points: [], scatterPoints: scatter, boxStats: [], seriesNames: sn.length ? sn : [cfg.yField], error: null };
+  }
+
+  if (cfg.chartType === 'boxplot') {
+    if (!cfg.yField) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: 'Select a numeric value column for Box Plot.' };
+    const groups = new Map<string, number[]>();
+    filtered.forEach((r) => {
+      const xRaw = r[cfg.xField];
+      const lbl = xRaw === null || xRaw === undefined || String(xRaw) === '' ? '(NULL)' : String(xRaw);
+      const num = Number(r[cfg.yField]);
+      if (!Number.isFinite(num)) return;
+      if (!groups.has(lbl)) groups.set(lbl, []);
+      groups.get(lbl)!.push(num);
+    });
+    const boxStats: BoxStat[] = Array.from(groups.entries()).map(([label, vals]) => {
+      const sorted = [...vals].sort((a, b) => a - b);
+      return {
+        label,
+        min: sorted[0] ?? 0,
+        q1: calcQuantile(sorted, 0.25),
+        median: calcQuantile(sorted, 0.5),
+        q3: calcQuantile(sorted, 0.75),
+        max: sorted[sorted.length - 1] ?? 0,
+        count: sorted.length,
+      };
+    });
+    return { points: [], scatterPoints: [], boxStats, seriesNames: [cfg.yField], error: null };
   }
 
   if (cfg.aggregation !== 'count' && !cfg.yField) {
-    return { points: [], scatterPoints: [], seriesNames: [], error: `Select a numeric value column for ${cfg.aggregation.toUpperCase()}.` };
+    return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: `Select a numeric value column for ${cfg.aggregation.toUpperCase()}.` };
   }
 
   const buckets = new Map<string, { label: string; group: string; values: number[]; count: number }>();
@@ -273,9 +316,9 @@ function computeChartData(
 
   points.sort((a, b) => a.label.localeCompare(b.label));
   const tx = applySafeTransformScript(points, cfg.transformScript);
-  if (tx.error) return { points: [], scatterPoints: [], seriesNames: [], error: tx.error };
+  if (tx.error) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: tx.error };
   const sn = Array.from(new Set(tx.points.map((p) => p.group))).sort();
-  return { points: tx.points, scatterPoints: [], seriesNames: sn.length ? sn : ['Count'], error: null };
+  return { points: tx.points, scatterPoints: [], boxStats: [], seriesNames: sn.length ? sn : ['Count'], error: null };
 }
 
 function downloadSvgElement(svgId: string, title: string) {
@@ -294,10 +337,15 @@ function downloadSvgElement(svgId: string, title: string) {
 const CHART_TYPE_OPTIONS: Array<{ key: ChartType; label: string; Icon: React.ComponentType<{ className?: string }> }> = [
   { key: 'bar', label: 'Bar', Icon: BarChart3 },
   { key: 'line', label: 'Line', Icon: LineChart },
-  { key: 'pie', label: 'Pie', Icon: PieChart },
   { key: 'area', label: 'Area', Icon: AreaChart },
+  { key: 'pie', label: 'Pie', Icon: PieChart },
+  { key: 'doughnut', label: 'Doughnut', Icon: Disc },
+  { key: 'polar', label: 'Polar', Icon: Radar },
   { key: 'scatter', label: 'Scatter', Icon: ScatterChart },
-  { key: 'radar', label: 'Radar / Spider', Icon: Compass },
+  { key: 'bubble', label: 'Bubble', Icon: CircleDot },
+  { key: 'radar', label: 'Radar', Icon: Compass },
+  { key: 'heatmap', label: 'Heatmap', Icon: Grid3x3 },
+  { key: 'boxplot', label: 'Box Plot', Icon: BarChart2 },
 ];
 
 export function ChartsView({
@@ -396,6 +444,7 @@ export function ChartsView({
       return {
         points: [],
         scatterPoints: [],
+        boxStats: [],
         seriesNames: [],
         error: 'Enable "Authorized Staff Mode" to preview Custom SQL charts.',
       };
@@ -861,6 +910,7 @@ export function ChartsView({
                 chartType={chartType}
                 points={preview.points}
                 scatterPoints={preview.scatterPoints}
+                boxStats={preview.boxStats}
                 seriesNames={preview.seriesNames}
                 xLabel={draftConfig.xLabel}
                 yLabel={draftConfig.yLabel}
@@ -939,6 +989,7 @@ export function ChartsView({
                       chartType={ch.chartType}
                       points={data.points}
                       scatterPoints={data.scatterPoints}
+                      boxStats={data.boxStats}
                       seriesNames={data.seriesNames}
                       xLabel={ch.xLabel}
                       yLabel={ch.yLabel}
