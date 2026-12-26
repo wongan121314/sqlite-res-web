@@ -427,18 +427,54 @@ function CompactCell({
   onUpdateRecordField?: (rowId: string, fieldKey: string, value: CellValue) => void;
   isTitle?: boolean;
 }) {
+  const [isEditingInline, setIsEditingInline] = useState(false);
+  const [inlineDraft, setInlineDraft] = useState('');
   const raw = row[field.key];
   const display = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
   const customStyle = {
     ...(parseSafeInlineCss(field.options?.customCss) || {}),
     ...fieldStyleToCss(field.options?.fieldStyle),
   } as React.CSSProperties;
+  const canDirectEdit = Boolean(field.options?.directEdit && !field.readonly && onUpdateRecordField);
+  const stopBubble = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const startInlineEdit = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const initial = raw === null || raw === undefined ? '' : typeof raw === 'object' ? '' : String(raw);
+    setInlineDraft(initial);
+    setIsEditingInline(true);
+  };
+
+  const commitInlineEdit = (nextVal?: string) => {
+    const valStr = nextVal !== undefined ? nextVal : inlineDraft;
+    setIsEditingInline(false);
+    if (!onUpdateRecordField) return;
+    if (field.type === 'integer' || field.type === 'real') {
+      const trimmed = valStr.trim();
+      if (trimmed === '') {
+        onUpdateRecordField(row.__id, field.key, '');
+      } else {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          onUpdateRecordField(
+            row.__id,
+            field.key,
+            field.type === 'integer' ? Math.trunc(parsed) : parsed
+          );
+        }
+      }
+      return;
+    }
+    onUpdateRecordField(row.__id, field.key, valStr);
+  };
 
   if (field.type === 'checkbox') {
     const checked = Number(raw) === 1 || raw === '1' || raw === 'true';
     const labels = getBooleanLabels(field);
     const fmt = field.options?.booleanFormat || 'switch';
-    const canDirectEdit = Boolean(field.options?.directEdit && onUpdateRecordField);
     const indicator =
       fmt === 'checkbox' ? (
         <span
@@ -476,8 +512,11 @@ function CompactCell({
       return (
         <button
           type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
           onClick={(e) => {
             e.stopPropagation();
+            e.preventDefault();
             onUpdateRecordField?.(row.__id, field.key, checked ? 0 : 1);
           }}
           style={customStyle}
@@ -506,30 +545,175 @@ function CompactCell({
     );
   }
 
-  if ((field.type === 'select' || field.type === 'radio') && field.options?.directEdit && onUpdateRecordField && raw !== null && raw !== undefined && raw !== '') {
+  if ((field.type === 'select' || field.type === 'radio') && canDirectEdit) {
     const choices = getChoicesForField(field);
-    const text = String(raw);
-    const dot = getChoiceDotColor(field, text);
-    const itemStyle = field.options?.choiceItemStyles?.[text]
-      ? (fieldStyleToCss(field.options.choiceItemStyles[text]) as React.CSSProperties)
-      : undefined;
+    const hasVal = raw !== null && raw !== undefined && raw !== '';
+    const text = hasVal ? String(raw) : '';
+    const dot = hasVal ? getChoiceDotColor(field, text) : '#94a3b8';
+    const itemStyle =
+      hasVal && field.options?.choiceItemStyles?.[text]
+        ? (fieldStyleToCss(field.options.choiceItemStyles[text]) as React.CSSProperties)
+        : undefined;
     return (
       <button
         type="button"
+        onPointerDown={stopBubble}
+        onMouseDown={stopBubble}
         onClick={(e) => {
           e.stopPropagation();
+          e.preventDefault();
           if (choices.length === 0) return;
-          const idx = choices.indexOf(text);
+          const idx = hasVal ? choices.indexOf(text) : -1;
           const next = choices[(idx + 1) % choices.length];
-          onUpdateRecordField(row.__id, field.key, next);
+          onUpdateRecordField?.(row.__id, field.key, next);
         }}
         style={{ ...customStyle, ...(itemStyle || {}) }}
-        className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--accent-soft)] px-2 py-1 rounded transition-colors whitespace-nowrap"
+        className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--accent-soft)] px-2 py-1 rounded transition-colors whitespace-nowrap cursor-pointer border border-transparent hover:border-[var(--accent)]/30"
         title="Click to cycle choice directly"
       >
         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dot }} />
-        <span className="truncate">{applyPrefixSuffix(text, field.options)}</span>
+        <span className={hasVal ? 'truncate' : 'truncate text-[var(--text-faint)]'}>
+          {hasVal ? applyPrefixSuffix(text, field.options) : 'Select…'}
+        </span>
       </button>
+    );
+  }
+
+  if (field.type === 'rating' && canDirectEdit) {
+    const num = Math.max(0, Math.round(Number(raw) || 0));
+    const max = field.options?.max ?? 5;
+    return (
+      <span
+        onPointerDown={stopBubble}
+        onMouseDown={stopBubble}
+        onClick={stopBubble}
+        className="inline-flex items-center gap-0.5 text-[12.5px]"
+        title={`Click a star to rate (${num} / ${max})`}
+      >
+        {Array.from({ length: Math.min(max, 5) }).map((_, i) => (
+          <button
+            key={i}
+            type="button"
+            onPointerDown={stopBubble}
+            onMouseDown={stopBubble}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              const target = i + 1;
+              onUpdateRecordField?.(row.__id, field.key, target === num ? 0 : target);
+            }}
+            className="p-0.5 cursor-pointer hover:scale-110 transition-transform"
+            aria-label={`Set ${field.label} to ${i + 1}`}
+          >
+            <Star
+              className={`w-3.5 h-3.5 ${
+                i < num ? 'fill-amber-400 text-amber-400' : 'text-[var(--border-strong)]'
+              }`}
+            />
+          </button>
+        ))}
+      </span>
+    );
+  }
+
+  if (field.type === 'range' && canDirectEdit) {
+    const min = field.options?.min ?? 0;
+    const max = field.options?.max ?? 100;
+    const step = field.options?.step ?? 1;
+    const unit = field.options?.unit ?? '';
+    const num = Number.isFinite(Number(raw)) ? Number(raw) : min;
+    return (
+      <div
+        onPointerDown={stopBubble}
+        onMouseDown={stopBubble}
+        onClick={stopBubble}
+        className="inline-flex items-center gap-2 min-w-[130px] max-w-[180px]"
+      >
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={num}
+          onChange={(e) => onUpdateRecordField?.(row.__id, field.key, Number(e.target.value))}
+          className="flex-1 accent-[var(--accent)] cursor-pointer h-1.5"
+        />
+        <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-primary)] w-12 text-right shrink-0">
+          {applyPrefixSuffix(`${num}${unit}`, field.options)}
+        </span>
+      </div>
+    );
+  }
+
+  if (field.type === 'color' && canDirectEdit) {
+    const hex = typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : '#2563eb';
+    return (
+      <label
+        onPointerDown={stopBubble}
+        onMouseDown={stopBubble}
+        onClick={stopBubble}
+        className="inline-flex items-center gap-2 font-mono text-[12px] text-[var(--text-secondary)] cursor-pointer hover:text-[var(--text-primary)]"
+      >
+        <input
+          type="color"
+          value={hex}
+          onChange={(e) => onUpdateRecordField?.(row.__id, field.key, e.target.value)}
+          className="w-5 h-5 rounded border border-[var(--border-default)] cursor-pointer bg-transparent p-0"
+        />
+        <span>{raw ? String(raw) : 'Pick'}</span>
+      </label>
+    );
+  }
+
+  if (
+    canDirectEdit &&
+    isEditingInline &&
+    [
+      'text',
+      'textarea',
+      'integer',
+      'real',
+      'email',
+      'tel',
+      'url',
+      'date',
+      'datetime',
+      'time',
+      'month',
+      'week',
+    ].includes(field.type)
+  ) {
+    const inputType =
+      field.type === 'integer' || field.type === 'real'
+        ? 'number'
+        : field.type === 'datetime'
+          ? 'datetime-local'
+          : field.type === 'textarea'
+            ? 'text'
+            : field.type;
+    return (
+      <input
+        type={inputType}
+        step={field.type === 'real' ? 'any' : undefined}
+        autoFocus
+        value={inlineDraft}
+        onPointerDown={stopBubble}
+        onMouseDown={stopBubble}
+        onClick={stopBubble}
+        onChange={(e) => setInlineDraft(e.target.value)}
+        onBlur={() => commitInlineEdit()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitInlineEdit();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setIsEditingInline(false);
+          }
+        }}
+        className="h-7 w-full min-w-[100px] max-w-[220px] px-2 rounded border border-[var(--accent)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] outline-none shadow-xs"
+      />
     );
   }
 
@@ -570,12 +754,56 @@ function CompactCell({
   }
 
   if (raw === null || raw === undefined || raw === '') {
+    if (
+      canDirectEdit &&
+      [
+        'text',
+        'textarea',
+        'integer',
+        'real',
+        'email',
+        'tel',
+        'url',
+        'date',
+        'datetime',
+        'time',
+        'month',
+        'week',
+      ].includes(field.type)
+    ) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="px-1.5 py-0.5 rounded text-[12px] text-[var(--text-faint)] hover:text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer transition-colors"
+        >
+          Click to edit
+        </button>
+      );
+    }
     return <span className="text-[var(--text-faint)]">—</span>;
   }
 
   if (field.type === 'textarea') {
     const text = String(raw);
     const mdOn = field.options?.markdown !== false;
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="inline-flex items-center gap-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--accent-soft)] rounded px-1.5 py-0.5 -mx-1.5 -my-0.5 max-w-[240px] cursor-text"
+        >
+          <span className="truncate">{text.replace(/\s+/g, ' ')}</span>
+        </button>
+      );
+    }
     return (
       <button
         type="button"
@@ -686,11 +914,26 @@ function CompactCell({
   }
 
   if (field.type === 'integer' || field.type === 'real') {
-    return (
+    const content = (
       <span style={customStyle} className="font-mono text-[12.5px] tabular-nums text-[var(--text-primary)]">
         {formatNumberDisplay(raw, field.options)}
       </span>
     );
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="px-1.5 py-0.5 -mx-1.5 -my-0.5 rounded hover:bg-[var(--accent-soft)] cursor-text transition-colors"
+        >
+          {content}
+        </button>
+      );
+    }
+    return content;
   }
 
   if (field.type === 'color') {
@@ -708,6 +951,21 @@ function CompactCell({
 
   if (field.type === 'email') {
     const email = String(raw).trim();
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="inline-flex items-center gap-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] rounded px-1.5 py-0.5 -mx-1.5 -my-0.5 truncate max-w-[220px] cursor-text"
+        >
+          <Mail className="w-3.5 h-3.5 shrink-0 opacity-75" />
+          <span className="truncate">{email}</span>
+        </button>
+      );
+    }
     return (
       <a
         href={`mailto:${encodeURIComponent(email)}`}
@@ -723,6 +981,21 @@ function CompactCell({
   if (field.type === 'tel') {
     const tel = String(raw).trim();
     const cleaned = tel.replace(/[^\d+]/g, '');
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-[var(--accent)] hover:bg-[var(--accent-soft)] rounded px-1.5 py-0.5 -mx-1.5 -my-0.5 whitespace-nowrap cursor-text"
+        >
+          <Phone className="w-3.5 h-3.5 shrink-0 opacity-75" />
+          <span>{tel}</span>
+        </button>
+      );
+    }
     return (
       <a
         href={`tel:${cleaned}`}
@@ -737,6 +1010,21 @@ function CompactCell({
 
   if (field.type === 'url') {
     const href = String(raw).trim();
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="inline-flex items-center gap-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)] rounded px-1.5 py-0.5 -mx-1.5 -my-0.5 truncate max-w-[220px] cursor-text"
+        >
+          <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-75" />
+          <span className="truncate">{href.replace(/^https?:\/\//i, '').replace(/\/$/, '')}</span>
+        </button>
+      );
+    }
     if (isSafeHttpUrl(href)) {
       const label = href.replace(/^https?:\/\//i, '').replace(/\/$/, '');
       return (
@@ -835,11 +1123,26 @@ function CompactCell({
         </span>
       );
     }
-    return (
+    const dtDisplay = (
       <span className="font-mono text-[12.5px] tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
         {formatDateTimeDisplay(String(raw), field)}
       </span>
     );
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={startInlineEdit}
+          title="Click to edit inline"
+          className="px-1.5 py-0.5 -mx-1.5 -my-0.5 rounded hover:bg-[var(--accent-soft)] cursor-text transition-colors"
+        >
+          {dtDisplay}
+        </button>
+      );
+    }
+    return dtDisplay;
   }
 
   if (field.type === 'location' && typeof raw === 'string' && raw.startsWith('{')) {
@@ -857,7 +1160,7 @@ function CompactCell({
     }
   }
 
-  return (
+  const renderedText = (
     <span
       style={customStyle}
       className={`block truncate max-w-[260px] ${
@@ -867,6 +1170,39 @@ function CompactCell({
       {applyPrefixSuffix(String(raw), field.options)}
     </span>
   );
+
+  if (
+    canDirectEdit &&
+    [
+      'text',
+      'textarea',
+      'integer',
+      'real',
+      'email',
+      'tel',
+      'url',
+      'date',
+      'datetime',
+      'time',
+      'month',
+      'week',
+    ].includes(field.type)
+  ) {
+    return (
+      <button
+        type="button"
+        onPointerDown={stopBubble}
+        onMouseDown={stopBubble}
+        onClick={startInlineEdit}
+        title="Click to edit inline"
+        className="text-left px-1.5 py-0.5 -mx-1.5 -my-0.5 rounded hover:bg-[var(--accent-soft)] cursor-text transition-colors max-w-[260px]"
+      >
+        {renderedText}
+      </button>
+    );
+  }
+
+  return renderedText;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1373,6 +1709,7 @@ export function LibraryTableView({
   activeRecordId,
   onSelectRecord,
   onNewRecord,
+  onUpdateRecordField,
   onJumpToRecord,
   onBulkDelete,
   onBulkDuplicate,
@@ -1619,9 +1956,11 @@ export function LibraryTableView({
                     </td>
                     {visibleFields.map((field) => {
                       const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
+                      const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly && !selectionMode);
                       return (
                         <td
                           key={field.id}
+                          onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
                           className={`px-3.5 py-2.5 border-l border-[var(--border-subtle)] ${
                             isNum ? 'text-right' : 'text-left'
                           }`}
@@ -1634,6 +1973,7 @@ export function LibraryTableView({
                             onJumpToRecord={onJumpToRecord}
                             onPreviewAttachment={(asset, label) => setPreviewAsset({ asset, label })}
                             onPreviewMarkdown={(title, content, r) => setPreviewMd({ title, content, row: r })}
+                            onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
                             isTitle={field.key === titleField?.key}
                           />
                         </td>
@@ -1857,11 +2197,15 @@ export function LibraryKanbanView({
                         <div className="space-y-1.5">
                           {cardFields.map((field) => {
                             const raw = row[field.key];
-                            if (raw === null || raw === undefined || raw === '') return null;
+                            const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly);
+                            if (!isDirectEditable && (raw === null || raw === undefined || raw === '')) return null;
                             return (
                               <div key={field.id} className="flex items-center justify-between gap-2 text-[12px]">
                                 <span className="text-[var(--text-muted)] shrink-0">{field.label}</span>
-                                <div className="min-w-0 truncate text-right">
+                                <div
+                                  onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
+                                  className="min-w-0 truncate text-right"
+                                >
                                   <CompactCell
                                     field={field}
                                     row={row}
@@ -1869,6 +2213,7 @@ export function LibraryKanbanView({
                                     allRecords={allRecords}
                                     onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
                                     onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
+                                    onUpdateRecordField={onUpdateRecordField}
                                   />
                                 </div>
                               </div>
@@ -1944,6 +2289,7 @@ export function LibraryGalleryView({
   activeRecordId,
   onSelectRecord,
   onNewRecord,
+  onUpdateRecordField,
   onJumpToRecord,
   onBulkDelete,
   onBulkDuplicate,
@@ -2103,14 +2449,22 @@ export function LibraryGalleryView({
                         <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] leading-snug truncate">
                           {title}
                         </h3>
-                        {subtitleField && row[subtitleField.key] ? (
-                          <div className="mt-0.5 text-[12px]">
+                        {subtitleField && (row[subtitleField.key] || (subtitleField.options?.directEdit && !subtitleField.readonly)) ? (
+                          <div
+                            onClick={
+                              subtitleField.options?.directEdit && !subtitleField.readonly && !selectionMode
+                                ? (e) => e.stopPropagation()
+                                : undefined
+                            }
+                            className="mt-0.5 text-[12px]"
+                          >
                             <CompactCell
                               field={subtitleField}
                               row={row}
                               allLibraries={allLibraries}
                               allRecords={allRecords}
                               onJumpToRecord={onJumpToRecord}
+                              onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
                             />
                           </div>
                         ) : (
@@ -2124,7 +2478,9 @@ export function LibraryGalleryView({
                     <dl className="space-y-2 mt-auto pt-3 border-t border-[var(--border-subtle)] text-[12.5px]">
                       {bodyFields.map((field) => {
                         const raw = row[field.key];
+                        const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly && !selectionMode);
                         if (
+                          !isDirectEditable &&
                           !['formula', 'lookup', 'rollup'].includes(field.type) &&
                           (raw === null || raw === undefined || raw === '')
                         ) {
@@ -2133,7 +2489,10 @@ export function LibraryGalleryView({
                         return (
                           <div key={field.id} className="flex items-center justify-between gap-3">
                             <dt className="text-[var(--text-muted)] shrink-0">{field.label}</dt>
-                            <dd className="min-w-0 truncate text-right">
+                            <dd
+                              onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
+                              className="min-w-0 truncate text-right"
+                            >
                               <CompactCell
                                 field={field}
                                 row={row}
@@ -2142,6 +2501,7 @@ export function LibraryGalleryView({
                                 onJumpToRecord={onJumpToRecord}
                                 onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
                                 onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
+                                onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
                               />
                             </dd>
                           </div>

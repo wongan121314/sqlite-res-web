@@ -75,6 +75,7 @@ interface WorkspaceSettingsProps {
   isOnline: boolean;
   initialTab?: SettingsTab;
   onConnectDrive: () => Promise<void>;
+  onSwitchDriveAccount?: () => Promise<void>;
   onDisconnectDrive: () => Promise<void>;
   onPushDrive: () => Promise<void>;
   onPullDrive: () => Promise<void>;
@@ -201,6 +202,7 @@ export function WorkspaceSettings({
   isOnline,
   initialTab,
   onConnectDrive,
+  onSwitchDriveAccount,
   onDisconnectDrive,
   onPushDrive,
   onPullDrive,
@@ -561,7 +563,7 @@ export function WorkspaceSettings({
                 </div>
               )}
 
-              {!driveConnected ? (
+              {!driveConnected && !driveUserEmail ? (
                 <div className="space-y-4">
                   <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 sm:p-4 text-[12.5px] text-[var(--text-secondary)] space-y-2">
                     <div className="font-semibold text-[var(--text-primary)]">
@@ -575,7 +577,7 @@ export function WorkspaceSettings({
                         Stored strictly in <strong>your own Google Drive</strong> — never on a developer-owned Drive, shared account, or third-party server.
                       </li>
                       <li>
-                        Nothing is uploaded until you click <strong>Connect Google Drive</strong> below. If the file already exists in your Drive, it will load automatically (after saving a local safety backup).
+                        Nothing is uploaded until you click <strong>Connect Google Drive</strong> below. If the file already exists in your Drive, it merges safely with your local libraries (and saves a local safety backup).
                       </li>
                     </ul>
                   </div>
@@ -621,7 +623,7 @@ export function WorkspaceSettings({
                   <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
-                        Connected account: {driveUserEmail || 'Google account'}
+                        Saved account: {driveUserEmail || 'Google account'}
                       </div>
                       <div className="text-[12px] text-[var(--text-muted)] font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                         <span>
@@ -631,10 +633,12 @@ export function WorkspaceSettings({
                             : driveSyncStatus === 'synced'
                               ? 'Up to date'
                               : driveSyncStatus === 'expired'
-                                ? 'Authorization expired'
+                                ? 'Session paused (will reuse account)'
                                 : driveSyncStatus === 'error'
                                   ? 'Sync failed'
-                                  : 'Connected (manual sync)'}
+                                  : driveConnected
+                                    ? 'Connected (manual sync)'
+                                    : 'Saved (tap Sync to continue)'}
                         </span>
                         <span>·</span>
                         <span>
@@ -644,18 +648,34 @@ export function WorkspaceSettings({
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={driveSyncing}
-                      onClick={async () => {
-                        setConfirmPush(false);
-                        setConfirmPull(false);
-                        await onDisconnectDrive();
-                      }}
-                      className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] shrink-0"
-                    >
-                      Disconnect
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onSwitchDriveAccount && (
+                        <button
+                          type="button"
+                          disabled={driveSyncing || !isOnline}
+                          onClick={async () => {
+                            setConfirmPush(false);
+                            setConfirmPull(false);
+                            await onSwitchDriveAccount();
+                          }}
+                          className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                        >
+                          Switch account
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={driveSyncing}
+                        onClick={async () => {
+                          setConfirmPush(false);
+                          setConfirmPull(false);
+                          await onDisconnectDrive();
+                        }}
+                        className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
                   </div>
 
                   {/* Manual Sync actions */}

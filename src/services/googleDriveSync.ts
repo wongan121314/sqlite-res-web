@@ -21,10 +21,52 @@ export const SYNC_FILE_NAME = 'fieldbase-database.json';
 
 const DRIVE_APP_PROP_KEY = 'fieldbaseApp';
 const DRIVE_APP_PROP_VAL = 'true';
+const DRIVE_AUTH_STORAGE_KEY = 'fb_v2_drive_auth_session';
+// Google OAuth access tokens typically last 60 min; treat as expired slightly early.
+const DEFAULT_TOKEN_TTL_MS = 55 * 60 * 1000;
+const EXPIRY_BUFFER_MS = 60 * 1000;
+
+interface StoredDriveSession {
+  accessToken: string;
+  expiresAt: number;
+  email: string | null;
+}
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedExpiresAt = 0;
 let cachedFileId: string | null = null;
+
+function readStoredSession(): StoredDriveSession | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(DRIVE_AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDriveSession>;
+    if (!parsed.accessToken || typeof parsed.expiresAt !== 'number') return null;
+    if (Date.now() >= parsed.expiresAt - EXPIRY_BUFFER_MS) {
+      localStorage.removeItem(DRIVE_AUTH_STORAGE_KEY);
+      return null;
+    }
+    return {
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+      email: typeof parsed.email === 'string' ? parsed.email : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session: StoredDriveSession | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (session) localStorage.setItem(DRIVE_AUTH_STORAGE_KEY, JSON.stringify(session));
+    else localStorage.removeItem(DRIVE_AUTH_STORAGE_KEY);
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface SyncEnvelope {
   version: number;
@@ -72,17 +114,38 @@ export function getCachedDriveFileId(): string | null {
 }
 
 export function getCachedDriveToken(): string | null {
-  return cachedAccessToken;
+  if (cachedAccessToken && Date.now() < cachedExpiresAt - EXPIRY_BUFFER_MS) {
+    return cachedAccessToken;
+  }
+  const stored = readStoredSession();
+  if (stored) {
+    cachedAccessToken = stored.accessToken;
+    cachedExpiresAt = stored.expiresAt;
+    return cachedAccessToken;
+  }
+  cachedAccessToken = null;
+  cachedExpiresAt = 0;
+  return null;
 }
 
 export function clearCachedDriveToken(): void {
   cachedAccessToken = null;
+  cachedExpiresAt = 0;
+  writeStoredSession(null);
+}
+
+export interface DriveSignInOptions {
+  /** Remembered account email to avoid forcing the account picker on every sync. */
+  loginHint?: string | null;
+  /** Explicitly show Google's account chooser (used when user clicks "Switch account"). */
+  forceSelectAccount?: boolean;
 }
 
 /**
  * Signs the user in with their own Google account and requests only `drive.file`.
+ * Reuses the remembered account via `login_hint` unless `forceSelectAccount` is true.
  */
-export async function signInForDriveSync(): Promise<{
+export async function signInForDriveSync(options?: DriveSignInOptions): Promise<{
   email: string | null;
   accessToken: string;
 }> {
@@ -91,15 +154,31 @@ export async function signInForDriveSync(): Promise<{
     const { auth, authMod } = await loadFirebaseAuth();
     const provider = new authMod.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
-    provider.setCustomParameters({ prompt: 'select_account' });
+
+    const customParams: Record<string, string> = {};
+    if (options?.forceSelectAccount) {
+      customParams.prompt = 'select_account';
+    } else if (options?.loginHint) {
+      customParams.login_hint = options.loginHint;
+    }
+    if (Object.keys(customParams).length > 0) {
+      provider.setCustomParameters(customParams);
+    }
 
     const result = await authMod.signInWithPopup(auth, provider);
     const credential = authMod.GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Google did not return a Drive access token. Please try connecting again.');
     }
+    const email = result.user.email || options?.loginHint || null;
     cachedAccessToken = credential.accessToken;
-    return { email: result.user.email || null, accessToken: cachedAccessToken };
+    cachedExpiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
+    writeStoredSession({
+      accessToken: cachedAccessToken,
+      expiresAt: cachedExpiresAt,
+      email,
+    });
+    return { email, accessToken: cachedAccessToken };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/popup-blocked/i.test(msg)) {
@@ -121,7 +200,7 @@ export async function signInForDriveSync(): Promise<{
 }
 
 export async function disconnectDriveSync(): Promise<void> {
-  cachedAccessToken = null;
+  clearCachedDriveToken();
   cachedFileId = null;
   if (!firebaseCtxPromise) return;
   try {
@@ -136,7 +215,7 @@ export async function disconnectDriveSync(): Promise<void> {
 
 async function handleDriveResponseError(res: Response, action: string): Promise<never> {
   if (res.status === 401) {
-    cachedAccessToken = null;
+    clearCachedDriveToken();
     throw new Error('AUTH_EXPIRED');
   }
   if (res.status === 403) {
@@ -160,7 +239,7 @@ async function findSyncFile(
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (check.status === 401) {
-      cachedAccessToken = null;
+      clearCachedDriveToken();
       throw new Error('AUTH_EXPIRED');
     }
     if (check.ok) {

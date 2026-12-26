@@ -181,7 +181,7 @@ export default function App() {
     includeAttachments: boolean;
   } | null>(null);
 
-  // Online status & optional manual Google Drive Sync (token kept strictly in memory)
+  // Online status & optional manual Google Drive Sync (token persisted until expiry so account settings stay saved)
   const isOnline = useOnlineStatus();
   const [driveUserEmail, setDriveUserEmail] = useState<string | null>(() => {
     try {
@@ -190,7 +190,7 @@ export default function App() {
       return null;
     }
   });
-  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getCachedDriveToken()));
   const [driveSyncing, setDriveSyncing] = useState(false);
   const [driveSyncStatus, setDriveSyncStatus] = useState<
     'idle' | 'syncing' | 'synced' | 'expired' | 'error'
@@ -226,14 +226,17 @@ export default function App() {
   const savedChartsRef = useRef(savedCharts);
   const backupsRef = useRef(backups);
   const activityRef = useRef(activity);
+  const driveTombstonesRef = useRef(driveTombstones);
 
   librariesRef.current = libraries;
   recordsByLibraryRef.current = recordsByLibrary;
   savedChartsRef.current = savedCharts;
   backupsRef.current = backups;
   activityRef.current = activity;
+  driveTombstonesRef.current = driveTombstones;
 
   const persistTombstones = useCallback((next: SyncTombstones) => {
+    driveTombstonesRef.current = next;
     setDriveTombstones(next);
     saveLocalJson(STORAGE_KEYS.driveTombstones, next);
   }, []);
@@ -498,32 +501,28 @@ export default function App() {
     setMobileMenuOpen(false);
   }, []);
 
-  const handlePushDrive = useCallback(async () => {
-    const token = getCachedDriveToken();
-    if (!token) {
-      setDriveConnected(false);
-      setDriveSyncStatus('expired');
-      setDriveError('Google Drive authorization expired. Please reconnect your Google account to sync.');
-      showToast('Reconnect Google Drive to sync');
-      return;
-    }
-    if (!isOnline) {
-      setDriveSyncStatus('error');
-      setDriveError('You are offline. Reconnect to the internet and tap Sync again.');
-      showToast('Offline — cannot sync right now');
-      return;
-    }
-    setDriveSyncing(true);
-    setDriveSyncStatus('syncing');
-    setDriveError(null);
-    try {
-      // 1. Check what is currently in Drive first (true two-way sync: pull -> merge -> push)
-      const remote = await pullFromGoogleDrive(token, driveFileId);
-      let nextLibs = libraries;
-      let nextRecs = recordsByLibrary;
-      let nextCharts = savedCharts;
-      let nextTombstones = driveTombstones;
-      let summaryMsg = 'Synced to your Google Drive';
+  const mergeAndPushWorkspace = useCallback(
+    async (
+      token: string,
+      opts?: { email?: string | null; knownFileId?: string | null; isConnect?: boolean }
+    ) => {
+      const fileHint = opts?.knownFileId ?? driveFileId;
+      // 1. Pull what is currently in Drive first (true two-way sync: pull -> merge -> push)
+      const remote = await pullFromGoogleDrive(token, fileHint);
+
+      // Always read the LATEST local refs after awaiting network I/O so newly created libraries/records are never lost.
+      const localLibs = librariesRef.current;
+      const localRecs = recordsByLibraryRef.current;
+      const localCharts = savedChartsRef.current;
+      const localTombstones = driveTombstonesRef.current;
+
+      let nextLibs = localLibs;
+      let nextRecs = localRecs;
+      let nextCharts = localCharts;
+      let nextTombstones = localTombstones;
+      let summaryMsg = opts?.isConnect
+        ? `Connected & created ${SYNC_FILE_NAME} in your Drive`
+        : 'Synced to your Google Drive';
 
       if (
         remote &&
@@ -533,10 +532,10 @@ export default function App() {
       ) {
         const merged = mergeWorkspaces(
           {
-            libraries,
-            recordsByLibrary,
-            savedCharts,
-            tombstones: driveTombstones,
+            libraries: localLibs,
+            recordsByLibrary: localRecs,
+            savedCharts: localCharts,
+            tombstones: localTombstones,
           },
           {
             libraries: remote.envelope.libraries as LibraryDef[],
@@ -553,19 +552,26 @@ export default function App() {
 
         if (merged.stats.localChanged) {
           // Save a local safety snapshot before applying remote changes
-          const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
-          const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
+          const payload = JSON.stringify({
+            libraries: localLibs,
+            recordsByLibrary: localRecs,
+            savedCharts: localCharts,
+          });
+          const totalRecs = Object.values(localRecs).reduce((s, arr) => s + arr.length, 0);
           const safety: WorkspaceBackup = {
             id: uid('bkp'),
-            label: 'Pre-sync merge safety backup',
+            label: opts?.isConnect ? 'Pre-connect merge safety backup' : 'Pre-sync merge safety backup',
             createdAt: new Date().toISOString(),
             checksum: computeChecksum(payload),
-            libraryCount: libraries.length,
+            libraryCount: localLibs.length,
             recordCount: totalRecs,
             payload,
           };
           setBackups((prev) => [safety, ...prev].slice(0, 15));
 
+          librariesRef.current = nextLibs;
+          recordsByLibraryRef.current = nextRecs;
+          savedChartsRef.current = nextCharts;
           setLibraries(nextLibs);
           setRecordsByLibrary(nextRecs);
           setSavedCharts(nextCharts);
@@ -577,22 +583,26 @@ export default function App() {
         persistTombstones(nextTombstones);
 
         const parts: string[] = [];
-        const pulledTotal = merged.stats.pulledLibraries + merged.stats.pulledRecords + merged.stats.updatedRecords;
-        if (pulledTotal > 0) parts.push(`+${pulledTotal} from Drive`);
+        if (merged.stats.pulledLibraries > 0) parts.push(`+${merged.stats.pulledLibraries} lib from Drive`);
+        if (merged.stats.pushedLibraries > 0) parts.push(`+${merged.stats.pushedLibraries} lib uploaded`);
+        const pulledRecs = merged.stats.pulledRecords + merged.stats.updatedRecords;
+        if (pulledRecs > 0) parts.push(`+${pulledRecs} rec from Drive`);
         if (merged.stats.deletedRecords > 0) parts.push(`${merged.stats.deletedRecords} deleted`);
-        if (merged.stats.remoteChanged) parts.push('local changes uploaded');
+        if (merged.stats.remoteChanged && merged.stats.pushedLibraries === 0) {
+          parts.push('local changes uploaded');
+        }
         summaryMsg =
           parts.length > 0
-            ? `Synced (${parts.join(', ')})`
-            : 'Synced — already up to date with Drive';
+            ? `${opts?.isConnect ? 'Connected & synced' : 'Synced'} (${parts.join(', ')})`
+            : `${opts?.isConnect ? 'Connected' : 'Synced'} — already up to date with Drive`;
 
-        // If remote already matches merged state byte-for-byte, skip unnecessary overwrite
+        // If remote already matches merged state, skip unnecessary overwrite
         if (!merged.stats.remoteChanged && remote.fileId) {
           const stamp = remote.modifiedTime || remote.envelope.updatedAt || new Date().toISOString();
           setDriveFileId(remote.fileId);
           setDriveLastSynced(stamp);
           setDriveSyncStatus('synced');
-          persistDriveMeta(remote.fileId, stamp);
+          persistDriveMeta(remote.fileId, stamp, opts?.email);
           showToast(summaryMsg);
           logActivity('backup', summaryMsg);
           return;
@@ -608,19 +618,53 @@ export default function App() {
         savedCharts: nextCharts,
         tombstones: nextTombstones,
       };
-      const res = await pushToGoogleDrive(token, envelope, remote?.fileId || driveFileId);
+      const res = await pushToGoogleDrive(token, envelope, remote?.fileId || fileHint);
       setDriveFileId(res.fileId);
       setDriveLastSynced(res.modifiedTime);
       setDriveSyncStatus('synced');
-      persistDriveMeta(res.fileId, res.modifiedTime);
+      persistDriveMeta(res.fileId, res.modifiedTime, opts?.email);
       showToast(summaryMsg);
       logActivity('backup', `${summaryMsg} (${SYNC_FILE_NAME})`);
+    },
+    [driveFileId, activeLibraryId, persistTombstones, logActivity, showToast]
+  );
+
+  const handlePushDrive = useCallback(async () => {
+    if (!isOnline) {
+      setDriveSyncStatus('error');
+      setDriveError('You are offline. Reconnect to the internet and tap Sync again.');
+      showToast('Offline — cannot sync right now');
+      return;
+    }
+    setDriveSyncing(true);
+    setDriveSyncStatus('syncing');
+    setDriveError(null);
+    try {
+      let token = getCachedDriveToken();
+      let email = driveUserEmail;
+      if (!token) {
+        // Reuse remembered Google account without forcing account chooser every time
+        const authRes = await signInForDriveSync({ loginHint: driveUserEmail || undefined });
+        token = authRes.accessToken;
+        email = authRes.email || driveUserEmail;
+        setDriveConnected(true);
+        setDriveUserEmail(email);
+        try {
+          localStorage.setItem(STORAGE_KEYS.driveEnabled, 'true');
+          if (email) localStorage.setItem(STORAGE_KEYS.driveUserEmail, email);
+        } catch {
+          // ignore
+        }
+      }
+      await mergeAndPushWorkspace(token, { email: email || undefined });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync failed.';
-      if (msg === 'AUTH_EXPIRED') {
+      if (/popup-closed-by-user/i.test(msg)) {
+        setDriveSyncStatus('idle');
+      } else if (msg === 'AUTH_EXPIRED') {
         setDriveConnected(false);
         setDriveSyncStatus('expired');
-        setDriveError('Google Drive session expired. Click Reconnect to authorize again.');
+        setDriveError('Google Drive session expired. Tap Sync or Reconnect to refresh.');
         showToast('Google Drive session expired — reconnect to sync');
       } else {
         setDriveSyncStatus('error');
@@ -630,27 +674,9 @@ export default function App() {
     } finally {
       setDriveSyncing(false);
     }
-  }, [
-    isOnline,
-    libraries,
-    recordsByLibrary,
-    savedCharts,
-    driveTombstones,
-    driveFileId,
-    activeLibraryId,
-    persistTombstones,
-    logActivity,
-    showToast,
-  ]);
+  }, [isOnline, driveUserEmail, mergeAndPushWorkspace, showToast]);
 
   const handlePullDrive = useCallback(async () => {
-    const token = getCachedDriveToken();
-    if (!token) {
-      setDriveConnected(false);
-      setDriveSyncStatus('expired');
-      setDriveError('Google Drive authorization expired. Please reconnect your Google account to load your data.');
-      return;
-    }
     if (!isOnline) {
       setDriveSyncStatus('error');
       setDriveError('You are offline. Connect to the internet to load from Google Drive.');
@@ -660,6 +686,21 @@ export default function App() {
     setDriveSyncStatus('syncing');
     setDriveError(null);
     try {
+      let token = getCachedDriveToken();
+      if (!token) {
+        const authRes = await signInForDriveSync({ loginHint: driveUserEmail || undefined });
+        token = authRes.accessToken;
+        const email = authRes.email || driveUserEmail;
+        setDriveConnected(true);
+        setDriveUserEmail(email);
+        if (email) {
+          try {
+            localStorage.setItem(STORAGE_KEYS.driveUserEmail, email);
+          } catch {
+            // ignore
+          }
+        }
+      }
       const pulled = await pullFromGoogleDrive(token, driveFileId);
       if (!pulled || !pulled.envelope || !Array.isArray(pulled.envelope.libraries) || !pulled.envelope.recordsByLibrary) {
         setDriveSyncStatus('idle');
@@ -667,22 +708,38 @@ export default function App() {
         return;
       }
       // Always save a local safety backup before replacing local workspace
-      const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
-      const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
+      const localLibs = librariesRef.current;
+      const localRecs = recordsByLibraryRef.current;
+      const localCharts = savedChartsRef.current;
+      const payload = JSON.stringify({
+        libraries: localLibs,
+        recordsByLibrary: localRecs,
+        savedCharts: localCharts,
+      });
+      const totalRecs = Object.values(localRecs).reduce((s, arr) => s + arr.length, 0);
       const safety: WorkspaceBackup = {
         id: uid('bkp'),
         label: 'Pre-Drive-load safety backup',
         createdAt: new Date().toISOString(),
         checksum: computeChecksum(payload),
-        libraryCount: libraries.length,
+        libraryCount: localLibs.length,
         recordCount: totalRecs,
         payload,
       };
       setBackups((prev) => [safety, ...prev].slice(0, 15));
 
-      setLibraries(pulled.envelope.libraries as LibraryDef[]);
-      setRecordsByLibrary(pulled.envelope.recordsByLibrary as Record<string, RecordRow[]>);
-      setSavedCharts((pulled.envelope.savedCharts as SavedChartDef[]) || []);
+      const remoteLibs = pulled.envelope.libraries as LibraryDef[];
+      const remoteRecs = pulled.envelope.recordsByLibrary as Record<string, RecordRow[]>;
+      const remoteCharts = (pulled.envelope.savedCharts as SavedChartDef[]) || [];
+      librariesRef.current = remoteLibs;
+      recordsByLibraryRef.current = remoteRecs;
+      savedChartsRef.current = remoteCharts;
+      setLibraries(remoteLibs);
+      setRecordsByLibrary(remoteRecs);
+      setSavedCharts(remoteCharts);
+      if (pulled.envelope.tombstones) {
+        persistTombstones(normalizeTombstones(pulled.envelope.tombstones));
+      }
       setActiveLibraryId(null);
       setActivePage('home');
       setDrawerState(null);
@@ -696,7 +753,9 @@ export default function App() {
       logActivity('backup', `Loaded ${SYNC_FILE_NAME} from Google Drive`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Load from Drive failed.';
-      if (msg === 'AUTH_EXPIRED') {
+      if (/popup-closed-by-user/i.test(msg)) {
+        setDriveSyncStatus('idle');
+      } else if (msg === 'AUTH_EXPIRED') {
         setDriveConnected(false);
         setDriveSyncStatus('expired');
         setDriveError('Google Drive session expired. Click Reconnect to authorize again.');
@@ -708,82 +767,61 @@ export default function App() {
     } finally {
       setDriveSyncing(false);
     }
-  }, [isOnline, libraries, recordsByLibrary, savedCharts, driveFileId, logActivity, showToast]);
+  }, [isOnline, driveUserEmail, driveFileId, persistTombstones, logActivity, showToast]);
 
-  const handleConnectDrive = useCallback(async () => {
-    setDriveSyncing(true);
-    setDriveSyncStatus('syncing');
-    setDriveError(null);
-    try {
-      const { email, accessToken } = await signInForDriveSync();
-      setDriveConnected(true);
-      setDriveUserEmail(email);
+  const handleConnectDrive = useCallback(
+    async (options?: { forceSelectAccount?: boolean }) => {
+      setDriveSyncing(true);
+      setDriveSyncStatus('syncing');
+      setDriveError(null);
       try {
-        localStorage.setItem(STORAGE_KEYS.driveEnabled, 'true');
-        if (email) localStorage.setItem(STORAGE_KEYS.driveUserEmail, email);
-      } catch {
-        // ignore
-      }
+        const { email, accessToken } = await signInForDriveSync({
+          loginHint: options?.forceSelectAccount ? undefined : driveUserEmail || undefined,
+          forceSelectAccount: options?.forceSelectAccount,
+        });
+        setDriveConnected(true);
+        setDriveUserEmail(email);
+        try {
+          localStorage.setItem(STORAGE_KEYS.driveEnabled, 'true');
+          if (email) localStorage.setItem(STORAGE_KEYS.driveUserEmail, email);
+        } catch {
+          // ignore
+        }
 
-      // Per spec: on connect, load the file if it exists; otherwise create it from current local data.
-      const existing = await pullFromGoogleDrive(accessToken, driveFileId);
-      if (existing && existing.envelope && Array.isArray(existing.envelope.libraries) && existing.envelope.recordsByLibrary) {
-        const payload = JSON.stringify({ libraries, recordsByLibrary, savedCharts });
-        const totalRecs = Object.values(recordsByLibrary).reduce((s, arr) => s + arr.length, 0);
-        const safety: WorkspaceBackup = {
-          id: uid('bkp'),
-          label: 'Pre-connect safety backup',
-          createdAt: new Date().toISOString(),
-          checksum: computeChecksum(payload),
-          libraryCount: libraries.length,
-          recordCount: totalRecs,
-          payload,
-        };
-        setBackups((prev) => [safety, ...prev].slice(0, 15));
+        // If switching accounts, don't reuse the previous account's file ID
+        const knownFileId =
+          options?.forceSelectAccount && email && driveUserEmail && email !== driveUserEmail
+            ? null
+            : driveFileId;
 
-        setLibraries(existing.envelope.libraries as LibraryDef[]);
-        setRecordsByLibrary(existing.envelope.recordsByLibrary as Record<string, RecordRow[]>);
-        setSavedCharts((existing.envelope.savedCharts as SavedChartDef[]) || []);
+        // Always perform a true two-way merge on connect so newly created local libraries are NEVER overwritten.
+        await mergeAndPushWorkspace(accessToken, {
+          email,
+          knownFileId,
+          isConnect: true,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not connect Google Drive.';
+        if (/popup-closed-by-user/i.test(msg)) {
+          setDriveSyncStatus('idle');
+        } else if (msg === 'AUTH_EXPIRED') {
+          setDriveConnected(false);
+          setDriveSyncStatus('expired');
+          setDriveError('Google Drive authorization expired. Please connect again.');
+        } else {
+          setDriveSyncStatus('error');
+          setDriveError(msg);
+        }
+      } finally {
+        setDriveSyncing(false);
+      }
+    },
+    [driveUserEmail, driveFileId, mergeAndPushWorkspace]
+  );
 
-        const stamp = existing.modifiedTime || existing.envelope.updatedAt || new Date().toISOString();
-        setDriveFileId(existing.fileId);
-        setDriveLastSynced(stamp);
-        setDriveSyncStatus('synced');
-        persistDriveMeta(existing.fileId, stamp, email);
-        showToast(`Connected & loaded ${SYNC_FILE_NAME} (${email || 'Google'})`);
-        logActivity('backup', `Connected Google Drive & loaded ${SYNC_FILE_NAME}`);
-      } else {
-        const envelope: SyncEnvelope = {
-          version: 2,
-          updatedAt: new Date().toISOString(),
-          libraries,
-          recordsByLibrary,
-          savedCharts,
-        };
-        const created = await pushToGoogleDrive(accessToken, envelope, null);
-        setDriveFileId(created.fileId);
-        setDriveLastSynced(created.modifiedTime);
-        setDriveSyncStatus('synced');
-        persistDriveMeta(created.fileId, created.modifiedTime, email);
-        showToast(`Connected & created ${SYNC_FILE_NAME} in your Drive`);
-        logActivity('backup', `Created ${SYNC_FILE_NAME} in Google Drive`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not connect Google Drive.';
-      if (/popup-closed-by-user/i.test(msg)) {
-        setDriveSyncStatus('idle');
-      } else if (msg === 'AUTH_EXPIRED') {
-        setDriveConnected(false);
-        setDriveSyncStatus('expired');
-        setDriveError('Google Drive authorization expired. Please connect again.');
-      } else {
-        setDriveSyncStatus('error');
-        setDriveError(msg);
-      }
-    } finally {
-      setDriveSyncing(false);
-    }
-  }, [libraries, recordsByLibrary, savedCharts, driveFileId, logActivity, showToast]);
+  const handleSwitchDriveAccount = useCallback(async () => {
+    await handleConnectDrive({ forceSelectAccount: true });
+  }, [handleConnectDrive]);
 
   const handleDisconnectDrive = useCallback(async () => {
     try {
@@ -805,7 +843,8 @@ export default function App() {
   }, [showToast]);
 
   const handleLibraryManualSync = useCallback(() => {
-    if (!driveConnected) {
+    const hasSavedAccount = Boolean(driveUserEmail);
+    if (!driveConnected && !hasSavedAccount) {
       openSyncSettings();
       showToast(
         driveSyncStatus === 'expired'
@@ -815,7 +854,7 @@ export default function App() {
       return;
     }
     void handlePushDrive();
-  }, [driveConnected, driveSyncStatus, openSyncSettings, handlePushDrive, showToast]);
+  }, [driveConnected, driveUserEmail, driveSyncStatus, openSyncSettings, handlePushDrive, showToast]);
 
   /* ---- Navigation ---- */
 
@@ -1100,14 +1139,27 @@ export default function App() {
   /* ---- Library CRUD ---- */
 
   const handleCreateLibrary = (newLib: LibraryDef) => {
-    setLibraries((prev) => [...prev, newLib]);
-    setRecordsByLibrary((prev) => ({ ...prev, [newLib.id]: [] }));
+    const now = new Date().toISOString();
+    const stamped: LibraryDef = {
+      ...newLib,
+      createdAt: newLib.createdAt || now,
+      updatedAt: now,
+    };
+    if (driveTombstonesRef.current.libraries[stamped.id]) {
+      const nextLibTombstones = { ...driveTombstonesRef.current.libraries };
+      delete nextLibTombstones[stamped.id];
+      persistTombstones({ ...driveTombstonesRef.current, libraries: nextLibTombstones });
+    }
+    librariesRef.current = [...librariesRef.current, stamped];
+    recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: [] };
+    setLibraries((prev) => [...prev, stamped]);
+    setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: [] }));
     setNewLibOpen(false);
     setNewLibTemplateId(null);
-    setActiveLibraryId(newLib.id);
-    setActiveView(newLib.defaultView);
+    setActiveLibraryId(stamped.id);
+    setActiveView(stamped.defaultView);
     setActivePage('library');
-    logActivity('library', `Created library "${newLib.name}"`);
+    logActivity('library', `Created library "${stamped.name}"`);
   };
 
   const handleSaveLibraryDesign = (updated: LibraryDef) => {
@@ -1718,7 +1770,8 @@ export default function App() {
             driveError={driveError}
             driveFileName={SYNC_FILE_NAME}
             isOnline={isOnline}
-            onConnectDrive={handleConnectDrive}
+            onConnectDrive={() => handleConnectDrive()}
+            onSwitchDriveAccount={handleSwitchDriveAccount}
             onDisconnectDrive={handleDisconnectDrive}
             onPushDrive={handlePushDrive}
             onPullDrive={handlePullDrive}
