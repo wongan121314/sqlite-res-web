@@ -5,7 +5,8 @@
 2. `/sharedLibraries/{libraryId}` — Master library document owned by `ownerUid`. Defines schema (`fields` bounded to 120 items), name, icon, color, and lock state.
 3. `/sharedLibraries/{libraryId}/members/{memberKey}` — Source of truth for invited accounts and granular permissions (`canView`, `canAdd`, `canEdit`, `canDelete`). `memberKey` is a bijective URL/ID-safe encoding of the lowercase email (`_` -> `__`, `@` -> `_a_`, `.` -> `_d_`, `+` -> `_p_`, `%` -> `_c_`).
 4. `/sharedLibraries/{libraryId}/records/{recordId}` — Individual record documents. Access is strictly derived from the parent `/sharedLibraries/{libraryId}` owner OR an active `/members/{myEmailKey()}` document (instant revocation on delete).
-5. `/userSharedIndex/{memberKey}/libraries/{libraryId}` — Atomically synced index enabling invited users to list libraries shared with their verified email without `collectionGroup` queries.
+5. `/sharedLibraries/{libraryId}/attachments/{attachmentId}` and `/chunks/{chunkId}` — Shared binary file payloads (inline up to ~500 KB or chunked up to 15 MB) gated by the same parent library ownership/member permissions (`canView` to read, `canAdd`/`canEdit` to upload, `canDelete`/owner to delete).
+6. `/userSharedIndex/{memberKey}/libraries/{libraryId}` — Atomically synced index enabling invited users to list libraries shared with their verified email without `collectionGroup` queries.
 
 ## Phase 0: Core Data Invariants
 - No unauthenticated reads or writes anywhere (`default-deny` catch-all).

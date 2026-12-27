@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { loadAttachmentBlob, saveAttachmentBlobDetailed } from '../utils/persistence';
+import { resolveOrDownloadAttachmentBlob } from '../utils/attachmentFetcher';
 
 export interface MediaAsset {
   __media__: true;
@@ -30,6 +31,7 @@ export interface MediaAsset {
   driveFileId?: string;
   driveFileName?: string;
   driveFolderId?: string;
+  sharedLibraryId?: string;
 }
 
 export function isMediaAsset(val: unknown): val is MediaAsset {
@@ -134,26 +136,33 @@ function useResolvedAssetUrl(asset: MediaAsset | null | undefined): string | nul
       };
     }
     if (asset.id) {
-      loadAttachmentBlob(asset.id)
-        .then((blob) => {
+      const resolveRemoteIfNeeded = async () => {
+        const localBlob = await loadAttachmentBlob(asset.id!).catch(() => null);
+        if (!active) return;
+        if (localBlob) {
+          createdUrl = URL.createObjectURL(localBlob);
+          setUrl(createdUrl);
+          return;
+        }
+        if (asset.sharedLibraryId || asset.driveFileId) {
+          const remoteRes = await resolveOrDownloadAttachmentBlob(asset, { interactiveAuth: false });
           if (!active) return;
-          if (blob) {
-            createdUrl = URL.createObjectURL(blob);
+          if (remoteRes.ok) {
+            createdUrl = URL.createObjectURL(remoteRes.blob);
             setUrl(createdUrl);
-          } else {
-            setUrl(asset.dataUrl || null);
+            return;
           }
-        })
-        .catch(() => {
-          if (active) setUrl(asset.dataUrl || null);
-        });
+        }
+        setUrl(asset.dataUrl || null);
+      };
+      void resolveRemoteIfNeeded();
       return () => {
         active = false;
         if (createdUrl) URL.revokeObjectURL(createdUrl);
       };
     }
     setUrl(asset.dataUrl || null);
-  }, [asset?.id, asset?.blob, asset?.dataUrl]);
+  }, [asset, asset?.id, asset?.blob, asset?.dataUrl, asset?.sharedLibraryId, asset?.driveFileId]);
 
   return url;
 }

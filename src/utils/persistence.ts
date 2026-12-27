@@ -86,6 +86,7 @@ interface MediaLike {
   driveFileId?: string;
   driveFileName?: string;
   driveFolderId?: string;
+  sharedLibraryId?: string;
 }
 
 function isMediaLike(val: unknown): val is MediaLike {
@@ -485,6 +486,7 @@ function stripMediaAsset<T>(val: T): T {
   if (val.driveFileId) clean.driveFileId = val.driveFileId;
   if (val.driveFileName) clean.driveFileName = val.driveFileName;
   if (val.driveFolderId) clean.driveFolderId = val.driveFolderId;
+  if (val.sharedLibraryId) clean.sharedLibraryId = val.sharedLibraryId;
   if (val.truncated && !val.id) clean.truncated = true;
   return clean as unknown as T;
 }

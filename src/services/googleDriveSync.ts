@@ -631,17 +631,55 @@ export async function uploadAttachmentToDrive(
 
 /**
  * Lazily downloads a single binary attachment Blob from Google Drive on demand.
+ * If the direct `driveFileId` returns 404, searches the user's Drive by
+ * `fieldbaseAttachmentId` appProperty or filename before reporting NOT_FOUND.
  */
 export async function downloadAttachmentFromDrive(
   token: string,
   driveFileId: string,
   fallbackName?: string,
-  fallbackMime?: string
+  fallbackMime?: string,
+  opts?: { attachmentId?: string; driveFileName?: string }
 ): Promise<Blob> {
-  const res = await fetch(
+  let res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
+
+  if (res.status === 404 && (opts?.attachmentId || opts?.driveFileName)) {
+    const queries: string[] = [];
+    if (opts.attachmentId) {
+      const safeId = opts.attachmentId.replace(/'/g, '');
+      queries.push(
+        `trashed=false and appProperties has { key='${DRIVE_ATT_PROP_KEY}' and value='${safeId}' }`
+      );
+    }
+    if (opts.driveFileName) {
+      const safeName = opts.driveFileName.replace(/'/g, "\\'");
+      queries.push(`trashed=false and name='${safeName}'`);
+    }
+    for (const q of queries) {
+      const searchRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=1&fields=files(id,name)`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (searchRes.ok) {
+        const data = (await searchRes.json()) as { files?: Array<{ id: string }> };
+        const altId = data.files?.[0]?.id;
+        if (altId) {
+          const retryRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(altId)}?alt=media`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (retryRes.ok) {
+            res = retryRes;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   if (!res.ok) {
     await handleDriveResponseError(res, 'download this attachment from Google Drive');
   }

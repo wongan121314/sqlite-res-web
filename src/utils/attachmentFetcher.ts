@@ -4,6 +4,7 @@
  */
 
 import type { MediaAsset } from '../components/MediaPickers';
+import { downloadSharedAttachmentFromFirestore } from '../services/firestoreSharing';
 import {
   downloadAttachmentFromDrive,
   getCachedDriveToken,
@@ -88,9 +89,9 @@ export function getDisplayAttachmentName(
 }
 
 /**
- * Resolves an attachment Blob locally from IndexedDB first, and only downloads
- * it lazily from Google Drive when missing locally (then caches it in IndexedDB
- * for instant offline access on future opens).
+ * Resolves an attachment Blob locally from IndexedDB first, then checks Firestore
+ * cloud sharing (when part of a shared library), and falls back to Google Drive
+ * (caching fetched bytes into IndexedDB for instant offline access on future opens).
  */
 export async function resolveOrDownloadAttachmentBlob(
   asset: MediaAsset,
@@ -98,9 +99,11 @@ export async function resolveOrDownloadAttachmentBlob(
     manifest?: Record<string, SyncedFileEntry>;
     interactiveAuth?: boolean;
     loginHint?: string | null;
+    sharedLibraryId?: string;
   }
 ): Promise<AttachmentFetchResult> {
   const effectiveMime = inferMimeFromFilename(asset.name, asset.mime);
+  const sharedLibId = asset.sharedLibraryId || opts?.sharedLibraryId;
 
   // 1. In-memory Blob (newly picked / not yet saved)
   if (asset.blob instanceof Blob) {
@@ -124,22 +127,66 @@ export async function resolveOrDownloadAttachmentBlob(
         return { ok: true, blob: typed, mime, fromDrive: false };
       }
     } catch {
-      // fall through to Drive check
+      // fall through to Firestore / Drive check
     }
   }
 
-  // 3. Lazy on-demand download from Google Drive if mapped
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  // 3. Shared library attachment in Firestore (works for all collaborators without Drive access)
+  let firestoreError: string | null = null;
+  if (sharedLibId && asset.id) {
+    if (isOffline) {
+      return {
+        ok: false,
+        reason: 'offline',
+        error: 'You are offline. Reconnect to the internet to download this shared file.',
+      };
+    }
+    try {
+      const sharedRes = await downloadSharedAttachmentFromFirestore(
+        sharedLibId,
+        asset.id,
+        asset.name,
+        effectiveMime
+      );
+      if (sharedRes) {
+        await saveAttachmentBlob(asset.id, sharedRes.blob).catch(() => {});
+        return {
+          ok: true,
+          blob: sharedRes.blob,
+          mime: sharedRes.mime,
+          fromDrive: false,
+        };
+      }
+    } catch (err) {
+      firestoreError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // 4. Lazy on-demand download from Google Drive if mapped
+  const manifestEntry = asset.id
+    ? opts?.manifest?.[asset.id] || readSavedManifestEntry(asset.id)
+    : null;
   const driveFileId = resolveDriveFileId(asset, opts?.manifest);
   if (!driveFileId) {
+    if (firestoreError) {
+      return {
+        ok: false,
+        reason: 'error',
+        error: firestoreError,
+      };
+    }
     return {
       ok: false,
       reason: 'missing',
-      error:
-        'This file is not stored on this device and has not been uploaded to Google Drive yet. Run Sync on the device where you added it.',
+      error: sharedLibId
+        ? 'This shared file has not been synced to cloud sharing yet. Ask the library owner to open Share → Sync local changes.'
+        : 'This file is not stored on this device and has not been uploaded to Google Drive yet. Run Sync on the device where you added it.',
     };
   }
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (isOffline) {
     return {
       ok: false,
       reason: 'offline',
@@ -152,8 +199,10 @@ export async function resolveOrDownloadAttachmentBlob(
     if (!opts?.interactiveAuth) {
       return {
         ok: false,
-        reason: 'auth_needed',
-        error: 'Sign in to Google Drive to download this file onto this device.',
+        reason: sharedLibId ? 'missing' : 'auth_needed',
+        error: sharedLibId
+          ? 'This shared file has not been synced to cloud sharing yet. Ask the owner to open Share → Sync local changes.'
+          : 'Sign in to Google Drive to download this file onto this device.',
       };
     }
     try {
@@ -171,10 +220,13 @@ export async function resolveOrDownloadAttachmentBlob(
   }
 
   try {
-    const blob = await downloadAttachmentFromDrive(token, driveFileId, asset.name, effectiveMime);
+    const blob = await downloadAttachmentFromDrive(token, driveFileId, asset.name, effectiveMime, {
+      attachmentId: asset.id,
+      driveFileName: asset.driveFileName || manifestEntry?.driveFileName,
+    });
     // Cache raw binary Blob locally in IndexedDB for offline access & instant reopening
     if (asset.id) {
-      await saveAttachmentBlob(asset.id, blob);
+      await saveAttachmentBlob(asset.id, blob).catch(() => {});
     }
     return {
       ok: true,
@@ -195,7 +247,9 @@ export async function resolveOrDownloadAttachmentBlob(
       return {
         ok: false,
         reason: 'not_found',
-        error: 'This file could not be found in your Google Drive "Fieldbase Files" folder.',
+        error: sharedLibId
+          ? 'This shared file is not synced to cloud sharing yet and was not found in your Google Drive. Ask the owner to open Share → Sync local changes.'
+          : 'This file could not be found in your Google Drive "Fieldbase Files" folder.',
       };
     }
     return {

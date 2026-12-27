@@ -38,6 +38,7 @@ import {
   syncUserProfile,
   toSafeFirestoreId,
   updateSharedRecord,
+  uploadRecordAttachmentsToFirestore,
   publishLibraryToCloud,
 } from './services/firestoreSharing';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
@@ -293,6 +294,8 @@ export default function App() {
   const driveTombstonesRef = useRef(driveTombstones);
   const driveFilesFolderIdRef = useRef(driveFilesFolderId);
   const driveFileManifestRef = useRef(driveFileManifest);
+  const fbUserRef = useRef(fbUser);
+  const ownedSharedIdsRef = useRef(ownedSharedIds);
 
   librariesRef.current = libraries;
   recordsByLibraryRef.current = recordsByLibrary;
@@ -302,6 +305,8 @@ export default function App() {
   driveTombstonesRef.current = driveTombstones;
   driveFilesFolderIdRef.current = driveFilesFolderId;
   driveFileManifestRef.current = driveFileManifest;
+  fbUserRef.current = fbUser;
+  ownedSharedIdsRef.current = ownedSharedIds;
 
   const persistDriveFileManifest = useCallback((next: Record<string, SyncedFileEntry>) => {
     driveFileManifestRef.current = next;
@@ -1011,9 +1016,36 @@ export default function App() {
         nextLocalRecs = patchedLocalRecs;
         recordsByLibraryRef.current = nextLocalRecs;
         setRecordsByLibrary(nextLocalRecs);
+        saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(nextLocalRecs));
       }
       if (activeFolderId) persistDriveFilesFolderId(activeFolderId);
       persistDriveFileManifest(mergedManifest);
+
+      // Propagate Drive-synced attachments & records into Firestore for owned shared libraries
+      const currentFbUser = fbUserRef.current;
+      const currentOwnedShared = ownedSharedIdsRef.current;
+      if (currentFbUser && currentOwnedShared.size > 0) {
+        for (const libId of libIdsToScan) {
+          const safeLibId = toSafeFirestoreId(libId);
+          if (!currentOwnedShared.has(safeLibId)) continue;
+          const sharedRows = patchedLocalRecs[libId] || [];
+          for (const sRow of sharedRows) {
+            try {
+              await uploadRecordAttachmentsToFirestore(
+                currentFbUser,
+                safeLibId,
+                currentFbUser.uid,
+                sRow as Record<string, unknown>
+              );
+              if (recordsDirtyFromManifest) {
+                await updateSharedRecord(currentFbUser, safeLibId, sRow).catch(() => {});
+              }
+            } catch {
+              // Do not fail Google Drive sync if an optional Firestore mirror fails
+            }
+          }
+        }
+      }
 
       const shouldPush =
         !remote ||
@@ -1362,12 +1394,25 @@ export default function App() {
         showToast('You do not have permission to edit records.');
         return { ok: false, error: 'Missing Edit permission.' };
       }
+      const attResult = await persistRecordAttachments(draft as Record<string, unknown>);
+      if (!attResult.ok) {
+        setPersistenceError(attResult.error);
+        showToast('Save failed — attachment could not be stored');
+        return { ok: false, error: attResult.error };
+      }
+      const cleanDraft = attResult.draft as Record<string, CellValue>;
+      for (const k of Object.keys(cleanDraft)) {
+        const val = cleanDraft[k];
+        if (isMediaAsset(val)) {
+          cleanDraft[k] = { ...val, sharedLibraryId: libraryId };
+        }
+      }
       const now = new Date().toISOString();
       const row: RecordRow = {
         __id: isNew || !existingId ? uid('rec') : existingId,
         __createdAt: now,
         __updatedAt: now,
-        ...draft,
+        ...cleanDraft,
       };
       try {
         if (isNew || !existingId) {
@@ -1580,12 +1625,25 @@ export default function App() {
       }
       const existingRow = sharedLibRecords.find((r) => r.__id === rowId);
       if (!existingRow) return;
-      const updatedRow: RecordRow = {
-        ...existingRow,
-        [fieldKey]: value,
-        __updatedAt: new Date().toISOString(),
+      const pushFieldUpdate = async () => {
+        let finalVal = value;
+        if (isMediaAsset(value)) {
+          const attRes = await persistRecordAttachments({ [fieldKey]: value } as Record<string, unknown>);
+          if (!attRes.ok) {
+            showToast('Could not save attachment');
+            return;
+          }
+          const cleaned = (attRes.draft as Record<string, CellValue>)[fieldKey];
+          finalVal = isMediaAsset(cleaned) ? { ...cleaned, sharedLibraryId: libraryId } : cleaned;
+        }
+        const updatedRow: RecordRow = {
+          ...existingRow,
+          [fieldKey]: finalVal,
+          __updatedAt: new Date().toISOString(),
+        };
+        await updateSharedRecord(fbUser, libraryId, updatedRow);
       };
-      void updateSharedRecord(fbUser, libraryId, updatedRow).catch(() => {
+      void pushFieldUpdate().catch(() => {
         showToast('Could not update shared record.');
       });
       return;
@@ -1872,6 +1930,12 @@ export default function App() {
       if (missingCount > 0) {
         showToast('Preparing attachments for PDF export…');
       }
+      const sharedLibForPrint =
+        activeSharedEntry && library.id === activeSharedEntry.libraryId
+          ? activeSharedEntry.libraryId
+          : ownedSharedIds.has(toSafeFirestoreId(library.id))
+            ? toSafeFirestoreId(library.id)
+            : undefined;
       hydratedRows = await Promise.all(
         rows.map(async (row) => {
           const nextRow: RecordRow = { ...row };
@@ -1881,6 +1945,7 @@ export default function App() {
             const res = await resolveOrDownloadAttachmentBlob(v, {
               manifest: driveFileManifestRef.current,
               interactiveAuth: false,
+              sharedLibraryId: sharedLibForPrint,
             });
             if (res.ok && res.mime.startsWith('image/')) {
               const url = URL.createObjectURL(res.blob);
@@ -2516,6 +2581,13 @@ export default function App() {
                     }}
                     onNotify={showToast}
                     fileManifest={driveFileManifest}
+                    sharedLibraryId={
+                      isViewingShared
+                        ? activeSharedEntry?.libraryId
+                        : ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id))
+                          ? toSafeFirestoreId(activeLibrary.id)
+                          : undefined
+                    }
                   />
                 )}
 
@@ -2537,6 +2609,13 @@ export default function App() {
                     }
                     onNotify={showToast}
                     fileManifest={driveFileManifest}
+                    sharedLibraryId={
+                      isViewingShared
+                        ? activeSharedEntry?.libraryId
+                        : ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id))
+                          ? toSafeFirestoreId(activeLibrary.id)
+                          : undefined
+                    }
                   />
                 )}
 
@@ -2579,6 +2658,13 @@ export default function App() {
                     }}
                     onNotify={showToast}
                     fileManifest={driveFileManifest}
+                    sharedLibraryId={
+                      isViewingShared
+                        ? activeSharedEntry?.libraryId
+                        : ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id))
+                          ? toSafeFirestoreId(activeLibrary.id)
+                          : undefined
+                    }
                   />
                 )}
 

@@ -22,7 +22,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { CellValue, LibraryDef, LibraryIconName, RecordRow, isMediaAsset } from '../types/database';
+import type { MediaAsset } from '../components/MediaPickers';
 import { OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase/config';
+import { loadAttachmentBlob, saveAttachmentBlob } from '../utils/persistence';
+import {
+  downloadAttachmentFromDrive,
+  getCachedDriveToken,
+  inferMimeFromFilename,
+} from './googleDriveSync';
 
 export type SharedMemberRole = 'viewer' | 'editor' | 'contributor' | 'custom';
 
@@ -133,7 +140,7 @@ export function sharedLibraryMetaToLibraryDef(meta: SharedLibraryMeta): LibraryD
  * Strip transient local-only keys, undefined values, and raw binary/base64 payloads
  * so Firestore documents remain compact (attachments stay metadata / Drive references).
  */
-export function sanitizeValueForFirestore(value: unknown): unknown {
+export function sanitizeValueForFirestore(value: unknown, sharedLibraryId?: string): unknown {
   if (value === undefined) return null;
   if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
     if (typeof value === 'string' && value.length > 100_000) {
@@ -154,11 +161,14 @@ export function sanitizeValueForFirestore(value: unknown): unknown {
     if (value.driveFileId) cleanAsset.driveFileId = String(value.driveFileId).slice(0, 200);
     if (value.driveFileName) cleanAsset.driveFileName = String(value.driveFileName).slice(0, 240);
     if (value.driveFolderId) cleanAsset.driveFolderId = String(value.driveFolderId).slice(0, 200);
+    if (value.sharedLibraryId || sharedLibraryId) {
+      cleanAsset.sharedLibraryId = String(value.sharedLibraryId || sharedLibraryId).slice(0, 128);
+    }
     if (value.storageMode) cleanAsset.storageMode = value.storageMode;
     return cleanAsset;
   }
   if (Array.isArray(value)) {
-    return value.slice(0, 200).map((item) => sanitizeValueForFirestore(item));
+    return value.slice(0, 200).map((item) => sanitizeValueForFirestore(item, sharedLibraryId));
   }
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -166,20 +176,20 @@ export function sanitizeValueForFirestore(value: unknown): unknown {
       if (v === undefined) continue;
       if (k === 'blob' || k === 'dataUrl') continue;
       if (k === '__media__') {
-        out._fbMedia = sanitizeValueForFirestore(v);
+        out._fbMedia = sanitizeValueForFirestore(v, sharedLibraryId);
         continue;
       }
       if (k === '__blob__') {
-        out._fbBlob = sanitizeValueForFirestore(v);
+        out._fbBlob = sanitizeValueForFirestore(v, sharedLibraryId);
         continue;
       }
       if (/^__.*__$/.test(k)) {
         // Rename any other reserved __key__ to _fb_key_
         const safeKey = `_fb_${k.slice(2, -2)}_`;
-        out[safeKey] = sanitizeValueForFirestore(v);
+        out[safeKey] = sanitizeValueForFirestore(v, sharedLibraryId);
         continue;
       }
-      out[k] = sanitizeValueForFirestore(v);
+      out[k] = sanitizeValueForFirestore(v, sharedLibraryId);
     }
     return out;
   }
@@ -190,12 +200,12 @@ export function sanitizeValueForFirestore(value: unknown): unknown {
  * Restore Firestore-safe marker keys (_fbMedia, _fbBlob, _fb_*_) back to
  * in-app conventions (__media__, __blob__, __*__) after reading from Firestore.
  */
-export function restoreValueFromFirestore(value: unknown): unknown {
+export function restoreValueFromFirestore(value: unknown, sharedLibraryId?: string): unknown {
   if (value === null || value === undefined || typeof value !== 'object') {
     return value;
   }
   if (Array.isArray(value)) {
-    return value.map((item) => restoreValueFromFirestore(item));
+    return value.map((item) => restoreValueFromFirestore(item, sharedLibraryId));
   }
   const obj = value as Record<string, unknown>;
   const out: Record<string, unknown> = {};
@@ -205,15 +215,21 @@ export function restoreValueFromFirestore(value: unknown): unknown {
     } else if (k === '_fbBlob') {
       out.__blob__ = v;
     } else if (/^_fb_.+_$/.test(k)) {
-      out[`__${k.slice(4, -1)}__`] = restoreValueFromFirestore(v);
+      out[`__${k.slice(4, -1)}__`] = restoreValueFromFirestore(v, sharedLibraryId);
     } else {
-      out[k] = restoreValueFromFirestore(v);
+      out[k] = restoreValueFromFirestore(v, sharedLibraryId);
     }
+  }
+  if (out.__media__ && sharedLibraryId && !out.sharedLibraryId) {
+    out.sharedLibraryId = sharedLibraryId;
   }
   return out;
 }
 
-export function sanitizeRecordDataForFirestore(row: RecordRow): Record<string, unknown> {
+export function sanitizeRecordDataForFirestore(
+  row: RecordRow,
+  sharedLibraryId?: string
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   let count = 0;
   for (const [k, v] of Object.entries(row)) {
@@ -221,7 +237,7 @@ export function sanitizeRecordDataForFirestore(row: RecordRow): Record<string, u
     if (v === undefined) continue;
     if (count >= 150) break;
     const safeKey = /^__.*__$/.test(k) ? `_fb_${k.slice(2, -2)}_` : k;
-    out[safeKey] = sanitizeValueForFirestore(v);
+    out[safeKey] = sanitizeValueForFirestore(v, sharedLibraryId);
     count += 1;
   }
   return out;
@@ -276,6 +292,287 @@ export async function syncUserProfile(user: User): Promise<void> {
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Library Binary Attachments (Inline <= 500 KB or Chunked <= 15 MB)
+// ---------------------------------------------------------------------------
+const MAX_SHARED_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+const INLINE_BASE64_THRESHOLD = 650_000; // ~480 KB raw binary fits in 1 Firestore doc
+const CHUNK_BASE64_SIZE = 550_000;
+
+async function blobToBase64Payload(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const blockSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += blockSize) {
+    const slice = bytes.subarray(i, i + blockSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64PayloadToBlob(base64: string, mime: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime || 'application/octet-stream' });
+}
+
+function dataUrlToBlobQuick(dataUrl: string, fallbackMime: string): Blob | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : fallbackMime || 'application/octet-stream';
+    if (!/;base64/i.test(header)) {
+      return new Blob([decodeURIComponent(body)], { type: mime });
+    }
+    return base64PayloadToBlob(body, mime);
+  } catch {
+    return null;
+  }
+}
+
+function collectMediaAssetsRecursive(val: unknown, out: MediaAsset[] = []): MediaAsset[] {
+  if (!val || typeof val !== 'object') return out;
+  if (isMediaAsset(val)) {
+    out.push(val);
+    return out;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) collectMediaAssetsRecursive(item, out);
+    return out;
+  }
+  for (const v of Object.values(val as Record<string, unknown>)) {
+    collectMediaAssetsRecursive(v, out);
+  }
+  return out;
+}
+
+export async function uploadSharedAttachmentToFirestore(
+  user: User,
+  libraryIdRaw: string,
+  ownerUid: string,
+  attachmentIdRaw: string,
+  blob: Blob,
+  name: string,
+  mime: string
+): Promise<void> {
+  if (!user.email) throw new Error('Signed-in email required.');
+  if (blob.size > MAX_SHARED_ATTACHMENT_BYTES) {
+    throw new Error(
+      `Attachment "${name}" (${(blob.size / (1024 * 1024)).toFixed(1)} MB) exceeds the 15 MB cloud-sharing limit.`
+    );
+  }
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const attachmentId = toSafeFirestoreId(attachmentIdRaw);
+  const attPath = `sharedLibraries/${libraryId}/attachments/${attachmentId}`;
+  const attRef = doc(db, 'sharedLibraries', libraryId, 'attachments', attachmentId);
+  const email = user.email.toLowerCase().slice(0, 254);
+  const cleanName = (name || 'attachment').slice(0, 240);
+  const cleanMime = inferMimeFromFilename(cleanName, mime || blob.type).slice(0, 120);
+
+  try {
+    // Skip re-uploading if identical attachment already exists in Firestore
+    const existing = await getDoc(attRef).catch(() => null);
+    if (existing && existing.exists()) {
+      const exData = existing.data() as { size?: number; chunkCount?: number; inlineData?: string };
+      if (
+        exData.size === blob.size &&
+        ((exData.chunkCount === 0 && typeof exData.inlineData === 'string' && exData.inlineData.length > 0) ||
+          (typeof exData.chunkCount === 'number' && exData.chunkCount > 0))
+      ) {
+        return;
+      }
+    }
+
+    const base64 = await blobToBase64Payload(blob);
+
+    if (base64.length <= INLINE_BASE64_THRESHOLD) {
+      await setDoc(attRef, {
+        attachmentId,
+        libraryId,
+        ownerUid,
+        name: cleanName,
+        mime: cleanMime,
+        size: Math.max(0, Math.round(blob.size)),
+        chunkCount: 0,
+        inlineData: base64,
+        uploadedByUid: user.uid,
+        uploadedByEmail: email,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    const chunks: string[] = [];
+    for (let i = 0; i < base64.length; i += CHUNK_BASE64_SIZE) {
+      chunks.push(base64.slice(i, i + CHUNK_BASE64_SIZE));
+    }
+    if (chunks.length > 64) {
+      throw new Error(`Attachment "${cleanName}" is too large for cloud sharing (max 64 chunks).`);
+    }
+
+    // Write parent attachment doc + chunks atomically (or in batches <= 20 ops)
+    const firstBatch = writeBatch(db);
+    firstBatch.set(attRef, {
+      attachmentId,
+      libraryId,
+      ownerUid,
+      name: cleanName,
+      mime: cleanMime,
+      size: Math.max(0, Math.round(blob.size)),
+      chunkCount: chunks.length,
+      uploadedByUid: user.uid,
+      uploadedByEmail: email,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const firstSliceEnd = Math.min(chunks.length, 10);
+    for (let idx = 0; idx < firstSliceEnd; idx += 1) {
+      const chunkId = `c_${String(idx).padStart(4, '0')}`;
+      const chunkRef = doc(db, 'sharedLibraries', libraryId, 'attachments', attachmentId, 'chunks', chunkId);
+      firstBatch.set(chunkRef, {
+        chunkIndex: idx,
+        libraryId,
+        attachmentId,
+        data: chunks[idx],
+        createdAt: serverTimestamp(),
+      });
+    }
+    await firstBatch.commit();
+
+    for (let start = firstSliceEnd; start < chunks.length; start += 10) {
+      const b = writeBatch(db);
+      const end = Math.min(chunks.length, start + 10);
+      for (let idx = start; idx < end; idx += 1) {
+        const chunkId = `c_${String(idx).padStart(4, '0')}`;
+        const chunkRef = doc(db, 'sharedLibraries', libraryId, 'attachments', attachmentId, 'chunks', chunkId);
+        b.set(chunkRef, {
+          chunkIndex: idx,
+          libraryId,
+          attachmentId,
+          data: chunks[idx],
+          createdAt: serverTimestamp(),
+        });
+      }
+      await b.commit();
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('cloud-sharing limit')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, attPath);
+  }
+}
+
+export async function downloadSharedAttachmentFromFirestore(
+  libraryIdRaw: string,
+  attachmentIdRaw: string,
+  fallbackName?: string,
+  fallbackMime?: string
+): Promise<{ blob: Blob; mime: string } | null> {
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const attachmentId = toSafeFirestoreId(attachmentIdRaw);
+  const path = `sharedLibraries/${libraryId}/attachments/${attachmentId}`;
+  try {
+    const snap = await getDoc(doc(db, 'sharedLibraries', libraryId, 'attachments', attachmentId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      name?: string;
+      mime?: string;
+      chunkCount?: number;
+      inlineData?: string;
+    };
+    const resolvedMime = inferMimeFromFilename(
+      fallbackName || data.name,
+      data.mime || fallbackMime
+    );
+
+    if ((data.chunkCount ?? 0) === 0 && typeof data.inlineData === 'string' && data.inlineData.length > 0) {
+      return {
+        blob: base64PayloadToBlob(data.inlineData, resolvedMime),
+        mime: resolvedMime,
+      };
+    }
+
+    const chunksSnap = await getDocs(
+      query(
+        collection(db, 'sharedLibraries', libraryId, 'attachments', attachmentId, 'chunks'),
+        limit(64)
+      )
+    );
+    if (chunksSnap.empty) return null;
+    const ordered = chunksSnap.docs
+      .map((d) => d.data() as { chunkIndex: number; data: string })
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+    const fullBase64 = ordered.map((c) => c.data).join('');
+    if (!fullBase64) return null;
+    return {
+      blob: base64PayloadToBlob(fullBase64, resolvedMime),
+      mime: resolvedMime,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function uploadRecordAttachmentsToFirestore(
+  user: User,
+  libraryIdRaw: string,
+  ownerUid: string,
+  rowOrDraft: Record<string, unknown>
+): Promise<void> {
+  const assets = collectMediaAssetsRecursive(rowOrDraft);
+  if (assets.length === 0) return;
+
+  const seenIds = new Set<string>();
+  const driveToken = getCachedDriveToken();
+
+  for (const asset of assets) {
+    if (!asset.id) continue;
+    const attId = toSafeFirestoreId(asset.id);
+    if (seenIds.has(attId)) continue;
+    seenIds.add(attId);
+
+    let blob: Blob | null = asset.blob instanceof Blob ? asset.blob : null;
+    if (!blob && asset.dataUrl && asset.dataUrl.startsWith('data:')) {
+      blob = dataUrlToBlobQuick(asset.dataUrl, asset.mime);
+    }
+    if (!blob) {
+      blob = await loadAttachmentBlob(asset.id).catch(() => null);
+    }
+    if (!blob && asset.driveFileId && driveToken) {
+      try {
+        blob = await downloadAttachmentFromDrive(driveToken, asset.driveFileId, asset.name, asset.mime, {
+          attachmentId: asset.id,
+          driveFileName: asset.driveFileName,
+        });
+        await saveAttachmentBlob(asset.id, blob).catch(() => {});
+      } catch {
+        // Drive file unavailable locally/session-wise; continue without blocking record metadata sync
+      }
+    }
+    if (!blob) continue;
+
+    await uploadSharedAttachmentToFirestore(
+      user,
+      libraryIdRaw,
+      ownerUid,
+      attId,
+      blob,
+      asset.name || 'attachment',
+      asset.mime || blob.type
+    );
   }
 }
 
@@ -335,6 +632,11 @@ export async function publishLibraryToCloud(
     handleFirestoreError(err, OperationType.WRITE, libPath);
   }
 
+  // Upload any local / Drive-backed attachment binaries into Firestore so all collaborators can view & download files
+  for (const row of records) {
+    await uploadRecordAttachmentsToFirestore(user, libraryId, user.uid, row as Record<string, unknown>);
+  }
+
   // Push records in batches (safe under 500-op Firestore batch limit)
   const chunkSize = 200;
   for (let i = 0; i < records.length; i += chunkSize) {
@@ -347,7 +649,7 @@ export async function publishLibraryToCloud(
         recordId,
         libraryId,
         ownerUid: user.uid,
-        data: sanitizeRecordDataForFirestore(row),
+        data: sanitizeRecordDataForFirestore(row, libraryId),
         createdByUid: user.uid,
         createdByEmail: ownerEmail,
         updatedByUid: user.uid,
@@ -539,7 +841,21 @@ export async function unshareLibrary(libraryIdRaw: string): Promise<void> {
       await rBatch.commit();
     }
 
-    // 3. Delete the parent sharedLibrary doc
+    // 3. Delete shared attachment docs & their chunk subcollections
+    const attsSnap = await getDocs(query(collection(db, 'sharedLibraries', libraryId, 'attachments'), limit(200)));
+    for (const attDoc of attsSnap.docs) {
+      const chunksSnap = await getDocs(
+        query(collection(db, 'sharedLibraries', libraryId, 'attachments', attDoc.id, 'chunks'), limit(100))
+      );
+      if (!chunksSnap.empty) {
+        const cBatch = writeBatch(db);
+        chunksSnap.docs.forEach((c) => cBatch.delete(c.ref));
+        await cBatch.commit();
+      }
+      await deleteDoc(attDoc.ref);
+    }
+
+    // 4. Delete the parent sharedLibrary doc
     await deleteDoc(doc(db, 'sharedLibraries', libraryId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, libPath);
@@ -639,7 +955,7 @@ export function subscribeSharedLibraryRecords(
         const createdIso = raw.createdAt ? raw.createdAt.toDate().toISOString() : new Date().toISOString();
         const updatedIso = raw.updatedAt ? raw.updatedAt.toDate().toISOString() : createdIso;
         const restoredData = raw.data
-          ? (restoreValueFromFirestore(raw.data) as Record<string, CellValue>)
+          ? (restoreValueFromFirestore(raw.data, libraryId) as Record<string, CellValue>)
           : {};
         return {
           ...restoredData,
@@ -673,11 +989,12 @@ export async function createSharedRecord(
   const email = user.email.toLowerCase().slice(0, 254);
 
   try {
+    await uploadRecordAttachmentsToFirestore(user, libraryId, ownerUid, row as Record<string, unknown>);
     await setDoc(doc(db, 'sharedLibraries', libraryId, 'records', recordId), {
       recordId,
       libraryId,
       ownerUid,
-      data: sanitizeRecordDataForFirestore(row),
+      data: sanitizeRecordDataForFirestore(row, libraryId),
       createdByUid: user.uid,
       createdByEmail: email,
       updatedByUid: user.uid,
@@ -702,8 +1019,13 @@ export async function updateSharedRecord(
   const email = user.email.toLowerCase().slice(0, 254);
 
   try {
+    const libSnap = await getDoc(doc(db, 'sharedLibraries', libraryId)).catch(() => null);
+    const ownerUid =
+      (libSnap && libSnap.exists() ? (libSnap.data() as { ownerUid?: string }).ownerUid : undefined) ||
+      user.uid;
+    await uploadRecordAttachmentsToFirestore(user, libraryId, ownerUid, row as Record<string, unknown>);
     await updateDoc(doc(db, 'sharedLibraries', libraryId, 'records', recordId), {
-      data: sanitizeRecordDataForFirestore(row),
+      data: sanitizeRecordDataForFirestore(row, libraryId),
       updatedByUid: user.uid,
       updatedByEmail: email,
       updatedAt: serverTimestamp(),

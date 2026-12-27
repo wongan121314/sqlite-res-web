@@ -95,11 +95,13 @@ export function AttachmentPreviewModal({
   asset,
   fieldLabel,
   fileManifest,
+  sharedLibraryId,
   onClose,
 }: {
   asset: MediaAsset;
   fieldLabel?: string;
   fileManifest?: Record<string, SyncedFileEntry>;
+  sharedLibraryId?: string;
   onClose: () => void;
 }) {
   const [sizeMode, setSizeMode] = useState<'compact' | 'fullscreen'>('compact');
@@ -144,6 +146,7 @@ export function AttachmentPreviewModal({
       const res = await resolveOrDownloadAttachmentBlob(asset, {
         manifest: fileManifest,
         interactiveAuth,
+        sharedLibraryId,
       });
 
       if (!res.ok) {
@@ -204,7 +207,7 @@ export function AttachmentPreviewModal({
         setDecodedBlobText(null);
       }
     },
-    [asset, dataUrl, displayName, fileManifest, hasDriveRef, inferredMime, nameLower]
+    [asset, dataUrl, displayName, fileManifest, hasDriveRef, inferredMime, nameLower, sharedLibraryId]
   );
 
   useEffect(() => {

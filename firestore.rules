@@ -81,6 +81,10 @@ service cloud.firestore {
       return /databases/$(database)/documents/userSharedIndex/$(memberKey)/libraries/$(libraryId);
     }
 
+    function attachmentPath(libraryId, attachmentId) {
+      return /databases/$(database)/documents/sharedLibraries/$(libraryId)/attachments/$(attachmentId);
+    }
+
     function libraryExists(libraryId) {
       return exists(libraryPath(libraryId));
     }
@@ -231,6 +235,49 @@ service cloud.firestore {
         && isValidEmail(data.updatedByEmail)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedAttachment(data, libraryId, attachmentId) {
+      return data.keys().hasAll([
+          'attachmentId', 'libraryId', 'ownerUid',
+          'name', 'mime', 'size', 'chunkCount',
+          'uploadedByUid', 'uploadedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'attachmentId', 'libraryId', 'ownerUid',
+          'name', 'mime', 'size', 'chunkCount', 'inlineData',
+          'uploadedByUid', 'uploadedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.attachmentId)
+        && data.attachmentId == attachmentId
+        && isValidId(data.libraryId)
+        && data.libraryId == libraryId
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.mime is string && data.mime.size() >= 1 && data.mime.size() <= 120
+        && data.size is int && data.size >= 0 && data.size <= 15000000
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 64
+        && (!('inlineData' in data) || (data.inlineData is string && data.inlineData.size() <= 750000))
+        && isValidId(data.uploadedByUid)
+        && isValidEmail(data.uploadedByEmail)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedAttachmentChunk(data, libraryId, attachmentId) {
+      return data.keys().hasAll([
+          'chunkIndex', 'libraryId', 'attachmentId', 'data', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'chunkIndex', 'libraryId', 'attachmentId', 'data', 'createdAt'
+        ])
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 64
+        && isValidId(data.libraryId) && data.libraryId == libraryId
+        && isValidId(data.attachmentId) && data.attachmentId == attachmentId
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 750000
+        && data.createdAt is timestamp;
     }
 
     function isValidUserSharedIndex(data, memberKey, libraryId) {
@@ -424,6 +471,79 @@ service cloud.firestore {
           && isValidId(libraryId)
           && isValidId(recordId)
           && canDeleteRecord(libraryId);
+      }
+
+      // Subcollection: /sharedLibraries/{libraryId}/attachments/{attachmentId}
+      match /attachments/{attachmentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(attachmentId)
+          && canViewLibrary(libraryId);
+
+        allow list: if isVerifiedUser()
+          && canViewLibrary(libraryId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(attachmentId)
+          && isValidSharedAttachment(incoming(), libraryId, attachmentId)
+          && (canAddRecord(libraryId) || canEditRecord(libraryId))
+          && incoming().ownerUid == libraryDoc(libraryId).data.ownerUid
+          && incoming().uploadedByUid == request.auth.uid
+          && incoming().uploadedByEmail.lower() == request.auth.token.email.lower()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(attachmentId)
+          && isValidSharedAttachment(incoming(), libraryId, attachmentId)
+          && (isLibraryOwner(libraryId) || canEditRecord(libraryId))
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().libraryId == existing().libraryId
+          && incoming().attachmentId == existing().attachmentId
+          && incoming().createdAt == existing().createdAt
+          && incoming().uploadedByUid == request.auth.uid
+          && incoming().uploadedByEmail.lower() == request.auth.token.email.lower()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'mime', 'size', 'chunkCount', 'inlineData',
+            'uploadedByUid', 'uploadedByEmail', 'updatedAt'
+          ])
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(attachmentId)
+          && (isLibraryOwner(libraryId) || canDeleteRecord(libraryId));
+
+        // Subcollection: /sharedLibraries/{libraryId}/attachments/{attachmentId}/chunks/{chunkId}
+        match /chunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isValidId(libraryId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && canViewLibrary(libraryId);
+
+          allow list: if isVerifiedUser()
+            && canViewLibrary(libraryId);
+
+          allow create: if isVerifiedUser()
+            && isValidId(libraryId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isValidSharedAttachmentChunk(incoming(), libraryId, attachmentId)
+            && (canAddRecord(libraryId) || canEditRecord(libraryId))
+            && existsAfter(attachmentPath(libraryId, attachmentId))
+            && incoming().createdAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if isVerifiedUser()
+            && isValidId(libraryId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && (isLibraryOwner(libraryId) || canDeleteRecord(libraryId));
+        }
       }
     }
 

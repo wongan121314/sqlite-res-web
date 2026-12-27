@@ -241,7 +241,7 @@ export function ShareLibraryModal({
                 Share &quot;{library.name}&quot;
               </h2>
               <p className="text-[11.5px] text-[var(--text-muted)]">
-                Cloud permissions powered by Firestore · Files stay linked via Google Drive
+                Cloud permissions &amp; shared files powered by Firestore
               </p>
             </div>
           </div>
@@ -380,7 +380,7 @@ export function ShareLibraryModal({
                     className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
                   >
                     <Cloud className="w-4 h-4" />
-                    {busy ? 'Enabling sharing…' : 'Enable Cloud Sharing'}
+                    {busy ? 'Syncing records & files…' : 'Enable Cloud Sharing'}
                   </button>
                 </div>
               ) : (
@@ -433,7 +433,7 @@ export function ShareLibraryModal({
                         title="Push latest local schema & records to Firestore"
                       >
                         <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
-                        Sync local changes
+                        {busy ? 'Syncing…' : 'Sync local changes'}
                       </button>
                     </div>
 

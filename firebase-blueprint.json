@@ -350,6 +350,115 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SharedAttachment": {
+      "title": "Shared Attachment",
+      "description": "Attachment file metadata and inline base64 payload (or chunk count for larger files) stored under a shared library.",
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "mime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "size": {
+          "type": "integer"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "inlineData": {
+          "type": "string",
+          "maxLength": 750000
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploadedByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "libraryId",
+        "ownerUid",
+        "name",
+        "mime",
+        "size",
+        "chunkCount",
+        "uploadedByUid",
+        "uploadedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedAttachmentChunk": {
+      "title": "Shared Attachment Chunk",
+      "description": "Base64 slice for shared attachments exceeding single-document size.",
+      "type": "object",
+      "properties": {
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "attachmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 750000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["chunkIndex", "libraryId", "attachmentId", "data", "createdAt"]
     }
   },
   "firestore": {
@@ -368,6 +477,14 @@
     "/sharedLibraries/{libraryId}/records/{recordId}": {
       "schema": { "$ref": "#/entities/SharedRecord" },
       "description": "Records belonging to a shared library, gated by parent library ownership or active member permissions."
+    },
+    "/sharedLibraries/{libraryId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/SharedAttachment" },
+      "description": "Shared attachment metadata and inline data for files in a shared library."
+    },
+    "/sharedLibraries/{libraryId}/attachments/{attachmentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SharedAttachmentChunk" },
+      "description": "Chunked base64 slices for larger shared attachments."
     },
     "/userSharedIndex/{memberKey}/libraries/{libraryId}": {
       "schema": { "$ref": "#/entities/UserSharedLibraryIndex" },

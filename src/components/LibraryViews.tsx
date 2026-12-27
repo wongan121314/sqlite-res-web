@@ -70,7 +70,7 @@ import {
 } from './ListCheckboxRadioEditors';
 import { parseSubformEntries } from './WorkflowSubformEditors';
 import { loadAttachmentBlob } from '../utils/persistence';
-import { getDisplayAttachmentName } from '../utils/attachmentFetcher';
+import { getDisplayAttachmentName, resolveOrDownloadAttachmentBlob } from '../utils/attachmentFetcher';
 import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
 import {
   DATE_FILTER_PRESETS,
@@ -110,6 +110,7 @@ export interface SharedViewProps {
   onOpenReport?: (rows: RecordRow[]) => void;
   onNotify?: (message: string) => void;
   fileManifest?: Record<string, SyncedFileEntry>;
+  sharedLibraryId?: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -385,11 +386,13 @@ function AssetThumb({
   alt,
   className,
   fallback,
+  sharedLibraryId,
 }: {
   asset: MediaAsset;
   alt: string;
   className: string;
   fallback?: React.ReactNode;
+  sharedLibraryId?: string;
 }) {
   const [src, setSrc] = useState<string | null>(asset.dataUrl || null);
 
@@ -409,22 +412,36 @@ function AssetThumb({
       };
     }
     if (asset.id) {
-      loadAttachmentBlob(asset.id)
-        .then((blob) => {
-          if (!active || !blob) return;
-          createdUrl = URL.createObjectURL(blob);
+      const resolveThumb = async () => {
+        const localBlob = await loadAttachmentBlob(asset.id!).catch(() => null);
+        if (!active) return;
+        if (localBlob) {
+          createdUrl = URL.createObjectURL(localBlob);
           setSrc(createdUrl);
-        })
-        .catch(() => {
-          if (active) setSrc(null);
-        });
+          return;
+        }
+        if (asset.sharedLibraryId || sharedLibraryId || asset.driveFileId) {
+          const remoteRes = await resolveOrDownloadAttachmentBlob(asset, {
+            interactiveAuth: false,
+            sharedLibraryId,
+          });
+          if (!active) return;
+          if (remoteRes.ok) {
+            createdUrl = URL.createObjectURL(remoteRes.blob);
+            setSrc(createdUrl);
+            return;
+          }
+        }
+        setSrc(null);
+      };
+      void resolveThumb();
       return () => {
         active = false;
         if (createdUrl) URL.revokeObjectURL(createdUrl);
       };
     }
     setSrc(null);
-  }, [asset.id, asset.blob, asset.dataUrl]);
+  }, [asset, asset.id, asset.blob, asset.dataUrl, asset.sharedLibraryId, asset.driveFileId, sharedLibraryId]);
 
   if (!src) return <>{fallback ?? null}</>;
   return <img src={src} alt={alt} className={className} />;
@@ -2509,6 +2526,7 @@ export function LibraryTableView({
   onOpenReport,
   onNotify,
   fileManifest,
+  sharedLibraryId,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -2921,6 +2939,7 @@ export function LibraryTableView({
           asset={previewAsset.asset}
           fieldLabel={previewAsset.label}
           fileManifest={fileManifest}
+          sharedLibraryId={sharedLibraryId}
           onClose={() => setPreviewAsset(null)}
         />
       )}
@@ -2950,6 +2969,7 @@ export function LibraryKanbanView({
   onNewRecord,
   onUpdateRecordField,
   fileManifest,
+  sharedLibraryId,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -3177,6 +3197,7 @@ export function LibraryKanbanView({
           asset={previewAsset.asset}
           fieldLabel={previewAsset.label}
           fileManifest={fileManifest}
+          sharedLibraryId={sharedLibraryId}
           onClose={() => setPreviewAsset(null)}
         />
       )}
@@ -3212,6 +3233,7 @@ export function LibraryGalleryView({
   onOpenReport,
   onNotify,
   fileManifest,
+  sharedLibraryId,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -3350,7 +3372,12 @@ export function LibraryGalleryView({
                       }}
                       className="h-36 w-full bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-subtle)] block"
                     >
-                      <AssetThumb asset={imgAsset} alt={title} className="w-full h-full object-cover bg-white" />
+                      <AssetThumb
+                        asset={imgAsset}
+                        alt={title}
+                        sharedLibraryId={sharedLibraryId}
+                        className="w-full h-full object-cover bg-white"
+                      />
                     </button>
                   )}
 
@@ -3442,6 +3469,7 @@ export function LibraryGalleryView({
           asset={previewAsset.asset}
           fieldLabel={previewAsset.label}
           fileManifest={fileManifest}
+          sharedLibraryId={sharedLibraryId}
           onClose={() => setPreviewAsset(null)}
         />
       )}
