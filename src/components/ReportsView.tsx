@@ -1,0 +1,1512 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Download,
+  FileText,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Printer,
+  Trash2,
+} from 'lucide-react';
+import {
+  CellValue,
+  FieldDef,
+  LibraryDef,
+  RecordRow,
+  formatNumberDisplay,
+  getBooleanLabels,
+  getStatusStageColor,
+  isLayoutFieldType,
+  isMediaAsset,
+  parseMultiValues,
+  summarizeRecordTitle,
+  uid,
+} from '../types/database';
+import { getDisplayAttachmentName } from '../utils/attachmentFetcher';
+import type { SyncedFileEntry } from '../services/googleDriveSync';
+import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
+import { formatDateScheduleSummary, parseDateSchedule } from '../utils/dateUtils';
+import {
+  escapeHtml,
+  renderFieldValueForPdf,
+  textToClickableHtml,
+} from '../utils/pdfLinks';
+import { stripListItemPrefix } from './ListCheckboxRadioEditors';
+import { parseSubformEntries } from './WorkflowSubformEditors';
+
+export type ReportLayoutMode = 'tabular' | 'columnar' | 'cards';
+export type ReportAggFn = 'none' | 'sum' | 'avg' | 'min' | 'max' | 'count';
+
+export interface ReportTemplate {
+  id: string;
+  name: string;
+  title: string;
+  subtitle: string;
+  layout: ReportLayoutMode;
+  orientation: 'portrait' | 'landscape';
+  density: 'compact' | 'normal' | 'spacious';
+  accentColor: string;
+  selectedFieldKeys: string[];
+  groupByKey: string;
+  pageBreakPerGroup: boolean;
+  sortKey: string;
+  sortDir: 'asc' | 'desc';
+  searchQuery: string;
+  showKpis: boolean;
+  showZebra: boolean;
+  showBorders: boolean;
+  showGroupFooters: boolean;
+  showGrandTotals: boolean;
+  showRecordNumbers: boolean;
+  showPrintMeta: boolean;
+  showSignatureBlock: boolean;
+  signatureLeftLabel: string;
+  signatureRightLabel: string;
+  footerNote: string;
+  pageFooterText: string;
+  fieldAggs: Record<string, ReportAggFn>;
+  updatedAt: string;
+}
+
+interface ReportsViewProps {
+  library: LibraryDef;
+  records: RecordRow[];
+  allLibraries: LibraryDef[];
+  allRecords: Record<string, RecordRow[]>;
+  fileManifest?: Record<string, SyncedFileEntry>;
+}
+
+function getDataFields(library: LibraryDef): FieldDef[] {
+  return library.fields.filter((f) => !isLayoutFieldType(f.type));
+}
+
+function isNumericField(f: FieldDef): boolean {
+  return ['integer', 'real', 'range', 'rating', 'duration', 'formula', 'rollup'].includes(f.type);
+}
+
+function createDefaultReport(library: LibraryDef): ReportTemplate {
+  const dataFields = getDataFields(library);
+  const initialKeys = dataFields
+    .filter((f) => f.showInTable !== false && f.type !== 'password')
+    .slice(0, 7)
+    .map((f) => f.key);
+  const fieldAggs: Record<string, ReportAggFn> = {};
+  dataFields.forEach((f) => {
+    if (f.type === 'integer' || f.type === 'real') {
+      fieldAggs[f.key] = 'sum';
+    }
+  });
+  return {
+    id: uid('rpt'),
+    name: `${library.name} Summary`,
+    title: `${library.name} Report`,
+    subtitle: library.description || `Structured summary of ${library.name.toLowerCase()}`,
+    layout: 'tabular',
+    orientation: initialKeys.length > 5 ? 'landscape' : 'portrait',
+    density: 'normal',
+    accentColor: library.color || '#1d5ce0',
+    selectedFieldKeys: initialKeys.length > 0 ? initialKeys : dataFields.slice(0, 6).map((f) => f.key),
+    groupByKey: '',
+    pageBreakPerGroup: false,
+    sortKey: '',
+    sortDir: 'asc',
+    searchQuery: '',
+    showKpis: true,
+    showZebra: true,
+    showBorders: true,
+    showGroupFooters: true,
+    showGrandTotals: true,
+    showRecordNumbers: true,
+    showPrintMeta: true,
+    showSignatureBlock: false,
+    signatureLeftLabel: 'Prepared by / Signature',
+    signatureRightLabel: 'Reviewed / Approved by',
+    footerNote: '',
+    pageFooterText: `Generated with Fieldbase · ${library.name}`,
+    fieldAggs,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function resolveRawValue(
+  field: FieldDef,
+  row: RecordRow,
+  allLibraries: LibraryDef[],
+  allRecords: Record<string, RecordRow[]>
+): CellValue {
+  if (field.type === 'formula') {
+    const res = evaluateSafeFormula(field.options?.expression || '', row as Record<string, unknown>);
+    if (res.error || res.value === null || res.value === undefined) return '';
+    return typeof res.value === 'boolean' ? (res.value ? 'Yes' : 'No') : res.value;
+  }
+  if (field.type === 'lookup' && field.options?.lookupRelationKey && field.options?.lookupTargetFieldKey) {
+    const relField = allLibraries
+      .flatMap((l) => l.fields)
+      .find((f) => f.key === field.options?.lookupRelationKey && f.type === 'relation');
+    const relId = String(row[field.options.lookupRelationKey] ?? '');
+    if (relField?.options?.targetLibraryId && relId) {
+      const targetRow = (allRecords[relField.options.targetLibraryId] || []).find((r) => r.__id === relId);
+      if (targetRow) return targetRow[field.options.lookupTargetFieldKey] ?? '';
+    }
+    return '';
+  }
+  if (field.type === 'rollup' && field.options?.rollupLibraryId && field.options?.rollupRelationKey) {
+    const childRows = (allRecords[field.options.rollupLibraryId] || []).filter(
+      (r) => String(r[field.options!.rollupRelationKey!] ?? '') === row.__id
+    );
+    const agg = field.options.rollupAgg || 'count';
+    if (agg === 'count') return childRows.length;
+    const nums = childRows
+      .map((r) => Number(r[field.options!.rollupTargetFieldKey || '']))
+      .filter((n) => Number.isFinite(n));
+    if (nums.length === 0) return 0;
+    if (agg === 'sum') return nums.reduce((a, b) => a + b, 0);
+    if (agg === 'avg') return nums.reduce((a, b) => a + b, 0) / nums.length;
+    if (agg === 'min') return Math.min(...nums);
+    if (agg === 'max') return Math.max(...nums);
+  }
+  return row[field.key] ?? '';
+}
+
+function getPlainDisplayValue(
+  field: FieldDef,
+  row: RecordRow,
+  allLibraries: LibraryDef[],
+  allRecords: Record<string, RecordRow[]>,
+  fileManifest?: Record<string, SyncedFileEntry>
+): string {
+  if (field.type === 'password') return row[field.key] ? '••••••••' : '';
+  const raw = resolveRawValue(field, row, allLibraries, allRecords);
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (isMediaAsset(raw)) return getDisplayAttachmentName(raw, fileManifest);
+  if (field.type === 'checkbox') {
+    const on = Number(raw) === 1 || raw === '1' || raw === 'true';
+    const labels = getBooleanLabels(field);
+    return on ? labels.on : labels.off;
+  }
+  if (field.type === 'integer' || field.type === 'real' || field.type === 'range') {
+    return formatNumberDisplay(raw, field.options);
+  }
+  if (field.type === 'rating') {
+    const n = Math.round(Number(raw) || 0);
+    const max = field.options?.max ?? 5;
+    const lbl = field.options?.ratingLabels?.[n];
+    return lbl ? `${n}/${max} (${lbl})` : `${n}/${max}`;
+  }
+  if (field.type === 'duration') {
+    return formatDuration(raw as string | number);
+  }
+  if (field.type === 'relation' && field.options?.targetLibraryId) {
+    const targetLib = allLibraries.find((l) => l.id === field.options!.targetLibraryId);
+    const targetRow = (allRecords[field.options.targetLibraryId] || []).find((r) => r.__id === String(raw));
+    if (targetLib && targetRow) {
+      if (field.options.displayField && targetRow[field.options.displayField]) {
+        return String(targetRow[field.options.displayField]);
+      }
+      return summarizeRecordTitle(targetLib, targetRow);
+    }
+  }
+  if (field.type === 'date' || field.type === 'datetime') {
+    const sched = parseDateSchedule(raw);
+    if (sched) return formatDateScheduleSummary(sched, field);
+  }
+  if (field.type === 'list') {
+    return parseMultiValues(raw).map(stripListItemPrefix).join(', ');
+  }
+  if (field.type === 'multiselect' || field.type === 'checkbox_group') {
+    return parseMultiValues(raw).join(', ');
+  }
+  if (field.type === 'subform') {
+    const entries = parseSubformEntries(raw);
+    return entries.length > 0 ? `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}` : '';
+  }
+  return String(raw);
+}
+
+function computeAgg(
+  rows: RecordRow[],
+  field: FieldDef,
+  fn: ReportAggFn,
+  allLibraries: LibraryDef[],
+  allRecords: Record<string, RecordRow[]>
+): string | null {
+  if (fn === 'none') return null;
+  if (fn === 'count') {
+    const c = rows.filter((r) => {
+      const v = resolveRawValue(field, r, allLibraries, allRecords);
+      return v !== null && v !== undefined && v !== '';
+    }).length;
+    return `${c}`;
+  }
+  const nums = rows
+    .map((r) => Number(resolveRawValue(field, r, allLibraries, allRecords)))
+    .filter((n) => Number.isFinite(n));
+  if (nums.length === 0) return '—';
+  let result = 0;
+  if (fn === 'sum') result = nums.reduce((a, b) => a + b, 0);
+  else if (fn === 'avg') result = nums.reduce((a, b) => a + b, 0) / nums.length;
+  else if (fn === 'min') result = Math.min(...nums);
+  else if (fn === 'max') result = Math.max(...nums);
+  return formatNumberDisplay(Number(result.toFixed(2)), field.options);
+}
+
+function aggLabel(fn: ReportAggFn): string {
+  switch (fn) {
+    case 'sum':
+      return 'Sum';
+    case 'avg':
+      return 'Avg';
+    case 'min':
+      return 'Min';
+    case 'max':
+      return 'Max';
+    case 'count':
+      return 'Count';
+    default:
+      return '';
+  }
+}
+
+export function ReportsView({
+  library,
+  records,
+  allLibraries,
+  allRecords,
+  fileManifest,
+}: ReportsViewProps) {
+  const storageKey = `fb_v2_reports_${library.id}`;
+  const dataFields = useMemo(() => getDataFields(library), [library]);
+
+  const [reports, setReports] = useState<ReportTemplate[]>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ReportTemplate[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [createDefaultReport(library)];
+  });
+
+  const [activeReportId, setActiveReportId] = useState<string>(reports[0]?.id || '');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [designerTab, setDesignerTab] = useState<'layout' | 'fields' | 'data' | 'footer'>('layout');
+  const [isPrinting, setIsPrinting] = useState(false);
+
+  // Reset reports when library changes
+  useEffect(() => {
+    let loaded: ReportTemplate[] = [];
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ReportTemplate[];
+        if (Array.isArray(parsed) && parsed.length > 0) loaded = parsed;
+      }
+    } catch {
+      // ignore
+    }
+    if (loaded.length === 0) loaded = [createDefaultReport(library)];
+    setReports(loaded);
+    setActiveReportId(loaded[0].id);
+  }, [storageKey, library]);
+
+  const saveReports = (next: ReportTemplate[]) => {
+    setReports(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
+  const activeReport = reports.find((r) => r.id === activeReportId) || reports[0];
+
+  const updateReport = (patch: Partial<ReportTemplate>) => {
+    if (!activeReport) return;
+    const updated: ReportTemplate = {
+      ...activeReport,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    saveReports(reports.map((r) => (r.id === activeReport.id ? updated : r)));
+  };
+
+  const handleNewReport = () => {
+    const fresh = createDefaultReport(library);
+    fresh.name = `Report ${reports.length + 1}`;
+    const next = [fresh, ...reports];
+    saveReports(next);
+    setActiveReportId(fresh.id);
+  };
+
+  const handleDuplicateReport = () => {
+    if (!activeReport) return;
+    const clone: ReportTemplate = {
+      ...JSON.parse(JSON.stringify(activeReport)),
+      id: uid('rpt'),
+      name: `${activeReport.name} (Copy)`,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [clone, ...reports];
+    saveReports(next);
+    setActiveReportId(clone.id);
+  };
+
+  const handleDeleteReport = () => {
+    if (reports.length <= 1 || !activeReport) return;
+    const next = reports.filter((r) => r.id !== activeReport.id);
+    saveReports(next);
+    setActiveReportId(next[0].id);
+  };
+
+  const orderedFields = useMemo(() => {
+    if (!activeReport) return [];
+    const byKey = new Map(dataFields.map((f) => [f.key, f]));
+    const picked = activeReport.selectedFieldKeys
+      .map((k) => byKey.get(k))
+      .filter((f): f is FieldDef => Boolean(f));
+    return picked.length > 0 ? picked : dataFields.slice(0, 6);
+  }, [activeReport, dataFields]);
+
+  const filteredSortedRows = useMemo(() => {
+    if (!activeReport) return records;
+    const q = activeReport.searchQuery.trim().toLowerCase();
+    let list = q
+      ? records.filter((row) =>
+          dataFields.some((f) =>
+            getPlainDisplayValue(f, row, allLibraries, allRecords, fileManifest)
+              .toLowerCase()
+              .includes(q)
+          )
+        )
+      : [...records];
+
+    if (activeReport.sortKey) {
+      const sortField = dataFields.find((f) => f.key === activeReport.sortKey);
+      if (sortField) {
+        list.sort((a, b) => {
+          const av = getPlainDisplayValue(sortField, a, allLibraries, allRecords, fileManifest);
+          const bv = getPlainDisplayValue(sortField, b, allLibraries, allRecords, fileManifest);
+          const an = Number(resolveRawValue(sortField, a, allLibraries, allRecords));
+          const bn = Number(resolveRawValue(sortField, b, allLibraries, allRecords));
+          const cmp =
+            isNumericField(sortField) && Number.isFinite(an) && Number.isFinite(bn)
+              ? an - bn
+              : av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' });
+          return activeReport.sortDir === 'desc' ? -cmp : cmp;
+        });
+      }
+    }
+    return list;
+  }, [activeReport, records, dataFields, allLibraries, allRecords, fileManifest]);
+
+  const groupedData = useMemo(() => {
+    if (!activeReport?.groupByKey) {
+      return [{ groupName: '', rows: filteredSortedRows }];
+    }
+    const gField = dataFields.find((f) => f.key === activeReport.groupByKey);
+    if (!gField) return [{ groupName: '', rows: filteredSortedRows }];
+    const map = new Map<string, RecordRow[]>();
+    filteredSortedRows.forEach((row) => {
+      const label =
+        getPlainDisplayValue(gField, row, allLibraries, allRecords, fileManifest).trim() ||
+        'Unassigned';
+      if (!map.has(label)) map.set(label, []);
+      map.get(label)!.push(row);
+    });
+    return Array.from(map.entries()).map(([groupName, rows]) => ({ groupName, rows }));
+  }, [activeReport?.groupByKey, filteredSortedRows, dataFields, allLibraries, allRecords, fileManifest]);
+
+  const activeAggFields = useMemo(() => {
+    if (!activeReport) return [];
+    return orderedFields.filter((f) => {
+      const fn = activeReport.fieldAggs[f.key];
+      return fn && fn !== 'none';
+    });
+  }, [activeReport, orderedFields]);
+
+  // Trigger clean PDF print with dynamic @page orientation & clickable links
+  const handlePrintPdf = () => {
+    if (!activeReport) return;
+    const styleId = 'fb-dynamic-page-style';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = `@page { size: ${activeReport.orientation}; margin: 12mm; }`;
+    document.body.classList.add('fb-printing-report');
+    setIsPrinting(true);
+
+    const cleanup = () => {
+      document.body.classList.remove('fb-printing-report');
+      setIsPrinting(false);
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(cleanup, 1200);
+    }, 120);
+  };
+
+  // Export self-contained printable HTML with clickable links
+  const handleExportHtml = () => {
+    if (!activeReport) return;
+    const cellPad =
+      activeReport.density === 'compact'
+        ? '4px 6px'
+        : activeReport.density === 'spacious'
+          ? '10px 12px'
+          : '7px 9px';
+
+    const renderHtmlVal = (f: FieldDef, row: RecordRow): string => {
+      const plain = getPlainDisplayValue(f, row, allLibraries, allRecords, fileManifest);
+      if (!plain) return '<span style="color:#94a3b8;">—</span>';
+      return textToClickableHtml(plain, f.type);
+    };
+
+    const groupsHtml = groupedData
+      .map((grp, gIdx) => {
+        const breakCss = activeReport.pageBreakPerGroup && gIdx > 0 ? 'page-break-before:always;' : '';
+        const grpHdr = grp.groupName
+          ? `<div style="margin:16px 0 6px;padding:6px 10px;border-left:4px solid ${escapeHtml(activeReport.accentColor)};background:#f8fafc;font-weight:700;font-size:12px;">${escapeHtml(grp.groupName)} <span style="font-weight:400;color:#64748b;">(${grp.rows.length})</span></div>`
+          : '';
+
+        let body = '';
+        if (activeReport.layout === 'tabular') {
+          const thead = `<thead><tr>${activeReport.showRecordNumbers ? `<th style="padding:${cellPad};text-align:left;background:${escapeHtml(activeReport.accentColor)};color:#fff;font-size:10px;text-transform:uppercase;">#</th>` : ''}${orderedFields
+            .map(
+              (f) =>
+                `<th style="padding:${cellPad};text-align:left;background:${escapeHtml(activeReport.accentColor)};color:#fff;font-size:10px;text-transform:uppercase;">${escapeHtml(f.label)}</th>`
+            )
+            .join('')}</tr></thead>`;
+          const tbody = grp.rows
+            .map((row, idx) => {
+              const bg = activeReport.showZebra && idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+              const bd = activeReport.showBorders ? 'border:1px solid #e2e8f0;' : 'border-bottom:1px solid #e2e8f0;';
+              return `<tr style="background:${bg};page-break-inside:avoid;">${
+                activeReport.showRecordNumbers
+                  ? `<td style="padding:${cellPad};${bd}font-family:monospace;font-size:10px;color:#64748b;">${idx + 1}</td>`
+                  : ''
+              }${orderedFields
+                .map((f) => `<td style="padding:${cellPad};${bd}font-size:11px;vertical-align:top;">${renderHtmlVal(f, row)}</td>`)
+                .join('')}</tr>`;
+            })
+            .join('');
+          const tfoot =
+            activeReport.showGroupFooters && grp.groupName && activeAggFields.length > 0
+              ? `<tfoot><tr style="background:#f1f5f9;font-weight:700;">${
+                  activeReport.showRecordNumbers ? `<td style="padding:${cellPad};border:1px solid #cbd5e1;"></td>` : ''
+                }${orderedFields
+                  .map((f) => {
+                    const fn = activeReport.fieldAggs[f.key] || 'none';
+                    const v = fn !== 'none' ? computeAgg(grp.rows, f, fn, allLibraries, allRecords) : null;
+                    return `<td style="padding:${cellPad};border:1px solid #cbd5e1;font-size:11px;">${
+                      v !== null ? `${escapeHtml(aggLabel(fn))}: ${escapeHtml(v)}` : ''
+                    }</td>`;
+                  })
+                  .join('')}</tr></tfoot>`
+              : '';
+          body = `<table style="width:100%;border-collapse:collapse;">${thead}<tbody>${tbody}</tbody>${tfoot}</table>`;
+        } else {
+          const cols = activeReport.layout === 'cards' ? 'grid-template-columns:repeat(2,minmax(0,1fr));' : 'grid-template-columns:1fr;';
+          body = `<div style="display:grid;${cols}gap:10px;">${grp.rows
+            .map(
+              (row, idx) => `<div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;page-break-inside:avoid;">
+                <div style="font-weight:700;font-size:13px;border-bottom:1px solid #e2e8f0;padding-bottom:4px;margin-bottom:6px;color:${escapeHtml(activeReport.accentColor)};">
+                  ${activeReport.showRecordNumbers ? `${idx + 1}. ` : ''}${escapeHtml(summarizeRecordTitle(library, row))}
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;font-size:11px;">
+                  ${orderedFields
+                    .map(
+                      (f) => `<div><div style="font-size:9.5px;text-transform:uppercase;color:#64748b;font-weight:600;">${escapeHtml(f.label)}</div><div>${renderHtmlVal(f, row)}</div></div>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+            )
+            .join('')}</div>`;
+        }
+
+        return `<section style="${breakCss}">${grpHdr}${body}</section>`;
+      })
+      .join('');
+
+    const totalsHtml =
+      activeReport.showGrandTotals && activeAggFields.length > 0
+        ? `<div style="margin-top:16px;padding:12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;">
+            <div style="font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#475569;font-weight:700;margin-bottom:6px;">Grand Totals</div>
+            <div style="display:flex;flex-wrap:wrap;gap:14px;">
+              ${activeAggFields
+                .map((f) => {
+                  const fn = activeReport.fieldAggs[f.key];
+                  const val = computeAgg(filteredSortedRows, f, fn, allLibraries, allRecords);
+                  return `<div><div style="font-size:10px;color:#64748b;">${escapeHtml(f.label)} (${escapeHtml(aggLabel(fn))})</div><div style="font-size:15px;font-weight:700;color:${escapeHtml(activeReport.accentColor)};">${escapeHtml(val || '—')}</div></div>`;
+                })
+                .join('')}
+            </div>
+          </div>`
+        : '';
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeReport.title)}</title>
+<style>@page{size:${activeReport.orientation};margin:12mm;}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;margin:0;padding:24px;line-height:1.4;}a{color:#1d5ce0;text-decoration:underline;}</style>
+</head><body>
+<header style="border-bottom:3px solid ${escapeHtml(activeReport.accentColor)};padding-bottom:10px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:flex-end;gap:16px;">
+  <div><h1 style="margin:0;font-size:22px;color:#0f172a;">${escapeHtml(activeReport.title)}</h1>${activeReport.subtitle ? `<p style="margin:4px 0 0;font-size:12px;color:#475569;">${escapeHtml(activeReport.subtitle)}</p>` : ''}</div>
+  ${activeReport.showPrintMeta ? `<div style="text-align:right;font-size:10.5px;color:#64748b;"><div>${filteredSortedRows.length} records</div><div>${escapeHtml(new Date().toLocaleString())}</div></div>` : ''}
+</header>
+${groupsHtml}
+${totalsHtml}
+${activeReport.footerNote ? `<p style="margin-top:14px;font-size:11px;color:#334155;white-space:pre-wrap;">${textToClickableHtml(activeReport.footerNote)}</p>` : ''}
+${activeReport.showSignatureBlock ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:36px;"><div><div style="border-top:1px solid #475569;padding-top:4px;font-size:10.5px;color:#475569;">${escapeHtml(activeReport.signatureLeftLabel)}</div></div><div><div style="border-top:1px solid #475569;padding-top:4px;font-size:10.5px;color:#475569;">${escapeHtml(activeReport.signatureRightLabel)}</div></div></div>` : ''}
+<footer style="margin-top:20px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;color:#64748b;display:flex;justify-content:space-between;"><span>${escapeHtml(activeReport.pageFooterText)}</span><span>${escapeHtml(library.name)}</span></footer>
+</body></html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeReport.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'report'}.html`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  if (!activeReport) return null;
+
+  const cellPadCls =
+    activeReport.density === 'compact'
+      ? 'px-2 py-1 text-[11px]'
+      : activeReport.density === 'spacious'
+        ? 'px-3.5 py-2.5 text-[12.5px]'
+        : 'px-2.5 py-1.5 text-[11.5px]';
+
+  const renderCellNode = (field: FieldDef, row: RecordRow): React.ReactNode => {
+    if (field.type === 'password') {
+      return row[field.key] ? <span className="font-mono tracking-widest">••••••••</span> : <span className="text-slate-400">—</span>;
+    }
+    const raw = resolveRawValue(field, row, allLibraries, allRecords);
+    if (raw === null || raw === undefined || raw === '') {
+      return <span className="text-slate-400">—</span>;
+    }
+    if (isMediaAsset(raw)) {
+      return <span>{getDisplayAttachmentName(raw, fileManifest)}</span>;
+    }
+    if (field.type === 'status') {
+      const lbl = String(raw);
+      const col = getStatusStageColor(field, lbl);
+      return (
+        <span
+          style={{
+            backgroundColor: `${col}18`,
+            borderColor: `${col}55`,
+            color: col,
+          }}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-semibold whitespace-nowrap"
+        >
+          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: col }} />
+          {lbl}
+        </span>
+      );
+    }
+    if (field.type === 'url' || field.type === 'email' || field.type === 'tel') {
+      return renderFieldValueForPdf(field, raw);
+    }
+    if (field.type === 'text' || field.type === 'textarea') {
+      return <span className="whitespace-pre-wrap">{renderFieldValueForPdf(field, raw)}</span>;
+    }
+    const plain = getPlainDisplayValue(field, row, allLibraries, allRecords, fileManifest);
+    return plain || <span className="text-slate-400">—</span>;
+  };
+
+  const renderPaperContent = () => (
+    <div
+      className="bg-white text-slate-900 mx-auto"
+      style={{
+        fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      }}
+    >
+      {/* Report Header Band */}
+      <header
+        className="pb-3 mb-4 flex flex-wrap items-end justify-between gap-4"
+        style={{ borderBottom: `3px solid ${activeReport.accentColor}` }}
+      >
+        <div className="min-w-0">
+          <div
+            className="text-[10px] font-bold uppercase tracking-[0.12em] mb-1"
+            style={{ color: activeReport.accentColor }}
+          >
+            {library.name} Report
+          </div>
+          <h1 className="text-[22px] font-bold leading-tight text-slate-900">
+            {activeReport.title || library.name}
+          </h1>
+          {activeReport.subtitle && (
+            <p className="text-[12px] text-slate-600 mt-1">{activeReport.subtitle}</p>
+          )}
+        </div>
+        {activeReport.showPrintMeta && (
+          <div className="text-right text-[10.5px] text-slate-500 font-mono leading-relaxed shrink-0">
+            <div>
+              {filteredSortedRows.length} record{filteredSortedRows.length === 1 ? '' : 's'}
+            </div>
+            <div>{new Date().toLocaleDateString()}</div>
+            <div>{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+          </div>
+        )}
+      </header>
+
+      {/* KPI Summary Strip */}
+      {activeReport.showKpis && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-5">
+          <div
+            className="rounded-lg p-2.5 border border-slate-200 bg-slate-50"
+            style={{ borderTop: `2px solid ${activeReport.accentColor}` }}
+          >
+            <div className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+              Total Records
+            </div>
+            <div className="text-[18px] font-bold font-mono text-slate-900 mt-0.5">
+              {filteredSortedRows.length}
+            </div>
+          </div>
+          {activeAggFields.slice(0, 3).map((f) => {
+            const fn = activeReport.fieldAggs[f.key];
+            const val = computeAgg(filteredSortedRows, f, fn, allLibraries, allRecords);
+            return (
+              <div
+                key={`kpi-${f.id}`}
+                className="rounded-lg p-2.5 border border-slate-200 bg-slate-50"
+                style={{ borderTop: `2px solid ${activeReport.accentColor}` }}
+              >
+                <div className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-slate-500 truncate">
+                  {f.label} ({aggLabel(fn)})
+                </div>
+                <div
+                  className="text-[16px] font-bold font-mono mt-0.5 truncate"
+                  style={{ color: activeReport.accentColor }}
+                >
+                  {val ?? '—'}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Groups & Detail Bands */}
+      {filteredSortedRows.length === 0 ? (
+        <div className="py-12 text-center text-[13px] text-slate-500 border border-dashed border-slate-300 rounded-lg">
+          No records match this report&apos;s filter.
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {groupedData.map((grp, gIdx) => (
+            <section
+              key={`grp-${gIdx}-${grp.groupName}`}
+              style={
+                activeReport.pageBreakPerGroup && gIdx > 0
+                  ? { breakBefore: 'page', pageBreakBefore: 'always' }
+                  : undefined
+              }
+            >
+              {/* Group Header Band */}
+              {grp.groupName && (
+                <div
+                  className="px-3 py-1.5 mb-2 rounded-r-md bg-slate-100 flex items-center justify-between"
+                  style={{ borderLeft: `4px solid ${activeReport.accentColor}` }}
+                >
+                  <span className="text-[12px] font-bold text-slate-900">{grp.groupName}</span>
+                  <span className="text-[10.5px] font-mono text-slate-500">
+                    {grp.rows.length} {grp.rows.length === 1 ? 'record' : 'records'}
+                  </span>
+                </div>
+              )}
+
+              {/* Detail Band */}
+              {activeReport.layout === 'tabular' ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse">
+                    <thead>
+                      <tr style={{ backgroundColor: activeReport.accentColor }}>
+                        {activeReport.showRecordNumbers && (
+                          <th className={`${cellPadCls} text-left text-white font-semibold uppercase tracking-wide text-[9.5px] w-8`}>
+                            #
+                          </th>
+                        )}
+                        {orderedFields.map((f) => (
+                          <th
+                            key={`th-${f.id}`}
+                            className={`${cellPadCls} text-left text-white font-semibold uppercase tracking-wide text-[9.5px]`}
+                          >
+                            {f.label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {grp.rows.map((row, idx) => (
+                        <tr
+                          key={row.__id}
+                          style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+                          className={
+                            activeReport.showZebra && idx % 2 === 1 ? 'bg-slate-50' : 'bg-white'
+                          }
+                        >
+                          {activeReport.showRecordNumbers && (
+                            <td
+                              className={`${cellPadCls} font-mono text-slate-400 align-top ${
+                                activeReport.showBorders
+                                  ? 'border border-slate-200'
+                                  : 'border-b border-slate-200'
+                              }`}
+                            >
+                              {idx + 1}
+                            </td>
+                          )}
+                          {orderedFields.map((f) => (
+                            <td
+                              key={`td-${row.__id}-${f.id}`}
+                              className={`${cellPadCls} text-slate-800 align-top ${
+                                activeReport.showBorders
+                                  ? 'border border-slate-200'
+                                  : 'border-b border-slate-200'
+                              }`}
+                            >
+                              {renderCellNode(f, row)}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                    {activeReport.showGroupFooters && grp.groupName && activeAggFields.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-slate-100 font-semibold text-slate-900">
+                          {activeReport.showRecordNumbers && (
+                            <td className={`${cellPadCls} border border-slate-300`} />
+                          )}
+                          {orderedFields.map((f) => {
+                            const fn = activeReport.fieldAggs[f.key] || 'none';
+                            const val =
+                              fn !== 'none'
+                                ? computeAgg(grp.rows, f, fn, allLibraries, allRecords)
+                                : null;
+                            return (
+                              <td
+                                key={`tf-${f.id}`}
+                                className={`${cellPadCls} border border-slate-300 font-mono text-[10.5px]`}
+                              >
+                                {val !== null ? `${aggLabel(fn)}: ${val}` : ''}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              ) : (
+                <div
+                  className={
+                    activeReport.layout === 'cards'
+                      ? 'grid grid-cols-1 sm:grid-cols-2 gap-3'
+                      : 'space-y-3'
+                  }
+                >
+                  {grp.rows.map((row, idx) => (
+                    <div
+                      key={row.__id}
+                      style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+                      className="rounded-lg border border-slate-300 p-3 bg-white"
+                    >
+                      <div
+                        className="text-[13px] font-bold pb-1.5 mb-2 border-b border-slate-200 flex items-center justify-between gap-2"
+                        style={{ color: activeReport.accentColor }}
+                      >
+                        <span className="truncate">
+                          {activeReport.showRecordNumbers ? `${idx + 1}. ` : ''}
+                          {summarizeRecordTitle(library, row)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[11px]">
+                        {orderedFields.map((f) => (
+                          <div
+                            key={`cf-${row.__id}-${f.id}`}
+                            className={f.type === 'textarea' || f.type === 'list' ? 'col-span-2' : ''}
+                          >
+                            <div className="text-[9px] font-bold uppercase tracking-[0.06em] text-slate-500">
+                              {f.label}
+                            </div>
+                            <div className="text-slate-900 mt-0.5 break-words">
+                              {renderCellNode(f, row)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+
+      {/* Report Footer Band: Grand Totals */}
+      {activeReport.showGrandTotals && activeAggFields.length > 0 && filteredSortedRows.length > 0 && (
+        <div
+          className="mt-5 p-3.5 rounded-lg bg-slate-50 border border-slate-300"
+          style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-slate-600 mb-2">
+            Report Grand Totals
+          </div>
+          <div className="flex flex-wrap gap-x-8 gap-y-2">
+            {activeAggFields.map((f) => {
+              const fn = activeReport.fieldAggs[f.key];
+              const val = computeAgg(filteredSortedRows, f, fn, allLibraries, allRecords);
+              return (
+                <div key={`gt-${f.id}`}>
+                  <div className="text-[10px] text-slate-500">
+                    {f.label} ({aggLabel(fn)})
+                  </div>
+                  <div
+                    className="text-[16px] font-bold font-mono"
+                    style={{ color: activeReport.accentColor }}
+                  >
+                    {val ?? '—'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Optional Footer Note */}
+      {activeReport.footerNote && (
+        <div className="mt-4 text-[11px] text-slate-700 whitespace-pre-wrap leading-relaxed">
+          {renderFieldValueForPdf(
+            { id: 'note', key: 'note', label: 'Note', type: 'textarea' },
+            activeReport.footerNote
+          )}
+        </div>
+      )}
+
+      {/* Signature Block */}
+      {activeReport.showSignatureBlock && (
+        <div
+          className="grid grid-cols-2 gap-10 mt-10 pt-2"
+          style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+        >
+          <div>
+            <div className="border-t border-slate-500 pt-1.5 text-[10.5px] text-slate-600">
+              {activeReport.signatureLeftLabel}
+            </div>
+          </div>
+          <div>
+            <div className="border-t border-slate-500 pt-1.5 text-[10.5px] text-slate-600">
+              {activeReport.signatureRightLabel}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Page Footer Band */}
+      <footer className="mt-6 pt-2 border-t border-slate-200 flex items-center justify-between text-[9.5px] text-slate-500">
+        <span>{activeReport.pageFooterText}</span>
+        <span className="font-mono">{library.name}</span>
+      </footer>
+    </div>
+  );
+
+  const toggleField = (key: string) => {
+    const exists = activeReport.selectedFieldKeys.includes(key);
+    const next = exists
+      ? activeReport.selectedFieldKeys.filter((k) => k !== key)
+      : [...activeReport.selectedFieldKeys, key];
+    updateReport({ selectedFieldKeys: next });
+  };
+
+  const moveField = (key: string, delta: -1 | 1) => {
+    const list = [...activeReport.selectedFieldKeys];
+    const idx = list.indexOf(key);
+    if (idx < 0) return;
+    const target = idx + delta;
+    if (target < 0 || target >= list.length) return;
+    [list[idx], list[target]] = [list[target], list[idx]];
+    updateReport({ selectedFieldKeys: list });
+  };
+
+  const inputCls =
+    'w-full h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
+
+  return (
+    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)] min-w-0">
+      {/* Top Toolbar */}
+      <div className="px-3 sm:px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setSidebarOpen((o) => !o)}
+          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+          title={sidebarOpen ? 'Hide report designer' : 'Show report designer'}
+        >
+          {sidebarOpen ? (
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          ) : (
+            <PanelLeftOpen className="w-3.5 h-3.5" />
+          )}
+          <span className="hidden sm:inline">Designer</span>
+        </button>
+
+        <select
+          value={activeReport.id}
+          onChange={(e) => setActiveReportId(e.target.value)}
+          aria-label="Select saved report"
+          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] max-w-[200px]"
+        >
+          {reports.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={handleNewReport}
+          className="h-8 px-2 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
+          title="New report template"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">New</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleDuplicateReport}
+          className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+          title="Duplicate report"
+        >
+          <Copy className="w-3.5 h-3.5" />
+        </button>
+        {reports.length > 1 && (
+          <button
+            type="button"
+            onClick={handleDeleteReport}
+            className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger)] flex items-center justify-center cursor-pointer"
+            title="Delete report"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleExportHtml}
+            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            title="Export self-contained HTML report with clickable links"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">HTML</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePrintPdf}
+            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            title="Print or Save as PDF with clickable links"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Split: Designer + Paper Preview */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {sidebarOpen && (
+          <aside className="w-full lg:w-[310px] max-h-[45vh] lg:max-h-none shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-col overflow-hidden">
+            {/* Designer Tabs */}
+            <div className="grid grid-cols-4 border-b border-[var(--border-subtle)] text-[11px] font-semibold shrink-0">
+              {([
+                { id: 'layout', label: 'Layout' },
+                { id: 'fields', label: 'Fields' },
+                { id: 'data', label: 'Groups' },
+                { id: 'footer', label: 'Footer' },
+              ] as const).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setDesignerTab(t.id)}
+                  className={`py-2.5 border-b-2 transition-colors cursor-pointer ${
+                    designerTab === t.id
+                      ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]/50'
+                      : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-[12px]">
+              {designerTab === 'layout' && (
+                <>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Saved template name
+                    </label>
+                    <input
+                      type="text"
+                      value={activeReport.name}
+                      onChange={(e) => updateReport({ name: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Report Header Title
+                    </label>
+                    <input
+                      type="text"
+                      value={activeReport.title}
+                      onChange={(e) => updateReport({ title: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={activeReport.subtitle}
+                      onChange={(e) => updateReport({ subtitle: e.target.value })}
+                      placeholder="Optional description"
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                        Detail Band
+                      </label>
+                      <select
+                        value={activeReport.layout}
+                        onChange={(e) =>
+                          updateReport({ layout: e.target.value as ReportLayoutMode })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="tabular">Tabular table</option>
+                        <option value="columnar">Columnar form</option>
+                        <option value="cards">Cards / labels</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                        Orientation
+                      </label>
+                      <select
+                        value={activeReport.orientation}
+                        onChange={(e) =>
+                          updateReport({
+                            orientation: e.target.value as 'portrait' | 'landscape',
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="portrait">Portrait</option>
+                        <option value="landscape">Landscape</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                        Density
+                      </label>
+                      <select
+                        value={activeReport.density}
+                        onChange={(e) =>
+                          updateReport({
+                            density: e.target.value as 'compact' | 'normal' | 'spacious',
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="compact">Compact</option>
+                        <option value="normal">Normal</option>
+                        <option value="spacious">Spacious</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                        Accent color
+                      </label>
+                      <input
+                        type="color"
+                        value={activeReport.accentColor}
+                        onChange={(e) => updateReport({ accentColor: e.target.value })}
+                        className="w-full h-8 rounded-lg border border-[var(--border-default)] bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                    {(
+                      [
+                        ['showKpis', 'Show header KPI summary'],
+                        ['showPrintMeta', 'Show record count & date'],
+                        ['showRecordNumbers', 'Show row numbers (#)'],
+                        ['showZebra', 'Alternating row striping'],
+                        ['showBorders', 'Show table cell borders'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeReport[key]}
+                          onChange={(e) => updateReport({ [key]: e.target.checked })}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {designerTab === 'fields' && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                    <span>Selected columns ({activeReport.selectedFieldKeys.length})</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateReport({
+                          selectedFieldKeys:
+                            activeReport.selectedFieldKeys.length === dataFields.length
+                              ? []
+                              : dataFields.filter((f) => f.type !== 'password').map((f) => f.key),
+                        })
+                      }
+                      className="text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      {activeReport.selectedFieldKeys.length === dataFields.length
+                        ? 'Clear'
+                        : 'Select all'}
+                    </button>
+                  </div>
+
+                  {activeReport.selectedFieldKeys.length > 0 && (
+                    <div className="space-y-1">
+                      {activeReport.selectedFieldKeys.map((key, idx) => {
+                        const f = dataFields.find((x) => x.key === key);
+                        if (!f) return null;
+                        return (
+                          <div
+                            key={`sel-${key}`}
+                            className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)]"
+                          >
+                            <span className="truncate flex-1 text-[12px] text-[var(--text-primary)]">
+                              {f.label}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveField(key, -1)}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === activeReport.selectedFieldKeys.length - 1}
+                              onClick={() => moveField(key, 1)}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleField(key)}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] mb-1">
+                      Add / Remove Fields
+                    </div>
+                    {dataFields.map((f) => {
+                      const on = activeReport.selectedFieldKeys.includes(f.key);
+                      return (
+                        <label
+                          key={f.id}
+                          className="flex items-center gap-2 py-0.5 text-[12px] text-[var(--text-secondary)] cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            onChange={() => toggleField(f.key)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <span className="truncate flex-1">{f.label}</span>
+                          <span className="text-[10px] font-mono text-[var(--text-faint)]">
+                            {f.type}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {designerTab === 'data' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Quick filter text
+                    </label>
+                    <input
+                      type="search"
+                      value={activeReport.searchQuery}
+                      onChange={(e) => updateReport({ searchQuery: e.target.value })}
+                      placeholder="Filter records in report..."
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Group By (Group Header Band)
+                    </label>
+                    <select
+                      value={activeReport.groupByKey}
+                      onChange={(e) => updateReport({ groupByKey: e.target.value })}
+                      className={inputCls}
+                    >
+                      <option value="">— No grouping —</option>
+                      {dataFields.map((f) => (
+                        <option key={f.id} value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {activeReport.groupByKey && (
+                    <>
+                      <label className="flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeReport.pageBreakPerGroup}
+                          onChange={(e) => updateReport({ pageBreakPerGroup: e.target.checked })}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>Start each group on a new page</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeReport.showGroupFooters}
+                          onChange={(e) => updateReport({ showGroupFooters: e.target.checked })}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>Show Group Footer subtotals</span>
+                      </label>
+                    </>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div className="col-span-2">
+                      <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                        Sort by
+                      </label>
+                      <select
+                        value={activeReport.sortKey}
+                        onChange={(e) => updateReport({ sortKey: e.target.value })}
+                        className={inputCls}
+                      >
+                        <option value="">Default order</option>
+                        {dataFields.map((f) => (
+                          <option key={f.id} value={f.key}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                        Dir
+                      </label>
+                      <select
+                        value={activeReport.sortDir}
+                        onChange={(e) =>
+                          updateReport({ sortDir: e.target.value as 'asc' | 'desc' })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="asc">Asc</option>
+                        <option value="desc">Desc</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                    <label className="flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={activeReport.showGrandTotals}
+                        onChange={(e) => updateReport({ showGrandTotals: e.target.checked })}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>Show Report Grand Totals</span>
+                    </label>
+                    <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                      Field Totals / Summary Functions
+                    </div>
+                    <div className="space-y-1.5">
+                      {orderedFields.map((f) => (
+                        <div key={`agg-${f.id}`} className="flex items-center gap-2">
+                          <span className="truncate flex-1 text-[11.5px] text-[var(--text-secondary)]">
+                            {f.label}
+                          </span>
+                          <select
+                            value={activeReport.fieldAggs[f.key] || 'none'}
+                            onChange={(e) =>
+                              updateReport({
+                                fieldAggs: {
+                                  ...activeReport.fieldAggs,
+                                  [f.key]: e.target.value as ReportAggFn,
+                                },
+                              })
+                            }
+                            className="h-7 px-1.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]"
+                          >
+                            <option value="none">None</option>
+                            <option value="count">Count</option>
+                            {isNumericField(f) && (
+                              <>
+                                <option value="sum">Sum</option>
+                                <option value="avg">Avg</option>
+                                <option value="min">Min</option>
+                                <option value="max">Max</option>
+                              </>
+                            )}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {designerTab === 'footer' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Report Footer Note (links stay clickable in PDF)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={activeReport.footerNote}
+                      onChange={(e) => updateReport({ footerNote: e.target.value })}
+                      placeholder="Add summary notes, terms, or clickable URLs..."
+                      className="w-full px-2.5 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                      Page Footer Text
+                    </label>
+                    <input
+                      type="text"
+                      value={activeReport.pageFooterText}
+                      onChange={(e) => updateReport({ pageFooterText: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={activeReport.showSignatureBlock}
+                      onChange={(e) => updateReport({ showSignatureBlock: e.target.checked })}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>Include signature / approval lines</span>
+                  </label>
+                  {activeReport.showSignatureBlock && (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={activeReport.signatureLeftLabel}
+                        onChange={(e) => updateReport({ signatureLeftLabel: e.target.value })}
+                        placeholder="Left signature label"
+                        className={inputCls}
+                      />
+                      <input
+                        type="text"
+                        value={activeReport.signatureRightLabel}
+                        onChange={(e) => updateReport({ signatureRightLabel: e.target.value })}
+                        placeholder="Right signature label"
+                        className={inputCls}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Live WYSIWYG Paper Preview */}
+        <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-6 bg-[var(--bg-subtle)]/70">
+          <div className="flex items-center justify-center gap-2 mb-3 text-[11.5px] text-[var(--text-muted)]">
+            <FileText className="w-3.5 h-3.5" />
+            <span>
+              Print Preview · {activeReport.orientation === 'landscape' ? 'Landscape' : 'Portrait'} · Clickable links enabled
+            </span>
+          </div>
+          <div
+            className="mx-auto bg-white shadow-xl rounded-md border border-slate-200 p-5 sm:p-8"
+            style={{
+              maxWidth: activeReport.orientation === 'landscape' ? '1060px' : '794px',
+              minHeight: '520px',
+            }}
+          >
+            {renderPaperContent()}
+          </div>
+        </div>
+      </div>
+
+      {/* Dedicated clean print portal (rendered directly under document.body) */}
+      {isPrinting &&
+        createPortal(
+          <div id="fb-report-print-root" className="hidden print:block bg-white text-slate-900">
+            {renderPaperContent()}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+}

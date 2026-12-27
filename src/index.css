@@ -139,14 +139,32 @@
 }
 
 @media print {
-  body * {
+  body.fb-printing-report > #root {
+    display: none !important;
+  }
+  body.fb-printing-report #fb-report-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    visibility: visible !important;
+  }
+  body.fb-printing-report #fb-report-print-root * {
+    visibility: visible !important;
+  }
+
+  body:not(.fb-printing-report) * {
     visibility: hidden;
   }
-  #fb-print-root,
-  #fb-print-root * {
+  body:not(.fb-printing-report) #fb-print-root,
+  body:not(.fb-printing-report) #fb-print-root * {
     visibility: visible;
   }
-  #fb-print-root {
+  body:not(.fb-printing-report) #fb-print-root {
+    display: block !important;
     position: absolute;
     left: 0;
     top: 0;
@@ -154,6 +172,18 @@
     background: #ffffff !important;
     color: #111827 !important;
     padding: 24px;
+  }
+
+  #fb-print-root a[href],
+  #fb-report-print-root a[href] {
+    color: #1d5ce0 !important;
+    text-decoration: underline !important;
+    pointer-events: auto !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }
 

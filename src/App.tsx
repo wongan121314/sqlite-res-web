@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Cloud,
   Columns3,
+  FileText,
   GanttChart,
   KeyRound,
   LayoutGrid,
@@ -43,6 +44,8 @@ import {
 } from './components/LibraryViews';
 import { RecordDrawer } from './components/RecordDrawer';
 import { TimelineGanttView } from './components/TimelineGanttView';
+import { ReportsView } from './components/ReportsView';
+import { renderFieldValueForPdf } from './utils/pdfLinks';
 import { FieldDesignerModal } from './components/FieldDesignerModal';
 import { NewLibraryModal } from './components/NewLibraryModal';
 import { LibraryChartsPanel, SavedChartDef } from './components/LibraryChartsPanel';
@@ -123,6 +126,7 @@ const VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> =
   { id: 'gallery', label: 'Cards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
   { id: 'calendar', label: 'Calendar', icon: <CalendarIcon className="w-3.5 h-3.5" /> },
   { id: 'timeline', label: 'Timeline', icon: <GanttChart className="w-3.5 h-3.5" /> },
+  { id: 'reports', label: 'Reports', icon: <FileText className="w-3.5 h-3.5" /> },
   { id: 'charts', label: 'Charts', icon: <BarChart3 className="w-3.5 h-3.5" /> },
 ];
 
@@ -2049,6 +2053,16 @@ export default function App() {
                   />
                 )}
 
+                {activeView === 'reports' && (
+                  <ReportsView
+                    library={activeLibrary}
+                    records={recordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={libraries}
+                    allRecords={recordsByLibrary}
+                    fileManifest={driveFileManifest}
+                  />
+                )}
+
                 {activeView === 'charts' && (
                   <LibraryChartsPanel
                     mode="library"
@@ -2273,7 +2287,9 @@ export default function App() {
                   return (
                     <div key={f.id} className={f.type === 'textarea' ? 'col-span-2' : ''}>
                       <span className="font-semibold text-gray-600">{f.label}: </span>
-                      <span className="whitespace-pre-wrap">{String(val)}</span>
+                      <span className="whitespace-pre-wrap">
+                        {renderFieldValueForPdf(f, val)}
+                      </span>
                     </div>
                   );
                 })}

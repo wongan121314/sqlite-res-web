@@ -99,7 +99,7 @@ export type LibraryIconName =
   | 'compass'
   | 'bookmark';
 
-export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'charts';
+export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'reports' | 'charts';
 
 export interface LayoutContainerStyle {
   bgColor?: string;
