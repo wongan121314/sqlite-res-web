@@ -45,9 +45,17 @@ async function startServer() {
     next();
   });
 
-  // Lightweight health endpoint
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+  // Lightweight health endpoints
+  app.get(['/api/health', '/api/ai/health'], (_req: Request, res: Response) => {
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const hasViteGeminiKey = Boolean(process.env.VITE_GEMINI_API_KEY?.trim());
+    res.json({
+      ok: true,
+      runtime: 'express-node',
+      aiConfigured: hasGeminiKey || hasViteGeminiKey,
+      hasGeminiKey,
+      hasViteGeminiKey,
+    });
   });
 
   // AI Field Assist (titles, drafts, improvements, summaries, custom prompts)

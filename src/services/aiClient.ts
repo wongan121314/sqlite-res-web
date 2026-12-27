@@ -7,6 +7,18 @@ import { GoogleGenAI } from '@google/genai';
 
 const MODEL_NAME = 'gemini-3.5-flash-lite';
 
+function hasBuildTimeViteKey(): boolean {
+  try {
+    return Boolean(
+      typeof import.meta !== 'undefined' &&
+        typeof import.meta.env?.VITE_GEMINI_API_KEY === 'string' &&
+        import.meta.env.VITE_GEMINI_API_KEY.trim().length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 function getClientAi(): GoogleGenAI | null {
   const key =
     (typeof import.meta !== 'undefined' && (import.meta.env.VITE_GEMINI_API_KEY as string)) ||
@@ -56,8 +68,9 @@ export async function requestFieldAssist(payload: {
   if (ai) {
     return await runClientFieldAssist(ai, payload);
   }
+  const viteKeyStatus = hasBuildTimeViteKey() ? 'present' : 'missing in this build';
   throw new Error(
-    `AI backend server is unavailable on this URL (${serverFallbackReason || 'static deployment'}). Configure VITE_GEMINI_API_KEY and redeploy, or run the Node.js server.`
+    `AI endpoint unavailable (${serverFallbackReason || 'static deployment'}) and VITE_GEMINI_API_KEY is ${viteKeyStatus}. Push the /api folder and redeploy on Vercel with GEMINI_API_KEY set.`
   );
 }
 
@@ -143,8 +156,9 @@ export async function requestAssistant(payload: {
   if (ai) {
     return await runClientAssistant(ai, payload);
   }
+  const viteKeyStatus = hasBuildTimeViteKey() ? 'present' : 'missing in this build';
   throw new Error(
-    `AI backend server is unavailable on this URL (${serverFallbackReason || 'static deployment'}). Configure VITE_GEMINI_API_KEY and redeploy, or run the Node.js server.`
+    `AI endpoint unavailable (${serverFallbackReason || 'static deployment'}) and VITE_GEMINI_API_KEY is ${viteKeyStatus}. Push the /api folder and redeploy on Vercel with GEMINI_API_KEY set.`
   );
 }
 
