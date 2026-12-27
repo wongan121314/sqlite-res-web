@@ -1365,7 +1365,7 @@ export default function App() {
   };
 
   const handleJumpToRecord = (libraryId: string, recordId: string) => {
-    const lib = libraries.find((l) => l.id === libraryId);
+    const lib = effectiveLibraries.find((l) => l.id === libraryId);
     if (!lib) return;
     setActiveLibraryId(lib.id);
     setActiveView(lib.defaultView || 'table');
@@ -1380,7 +1380,7 @@ export default function App() {
     draft: Record<string, CellValue>,
     isNew: boolean,
     existingId?: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<{ ok: boolean; error?: string; recordId?: string }> => {
     // Route directly to Firestore when editing an invited shared library
     if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
       if (!fbUser) {
@@ -1408,12 +1408,22 @@ export default function App() {
         }
       }
       const now = new Date().toISOString();
-      const row: RecordRow = {
-        __id: isNew || !existingId ? uid('rec') : existingId,
-        __createdAt: now,
-        __updatedAt: now,
-        ...cleanDraft,
-      };
+      const existingSharedRow = existingId
+        ? sharedLibRecords.find((r) => r.__id === existingId)
+        : undefined;
+      const row: RecordRow =
+        isNew || !existingId
+          ? {
+              __id: uid('rec'),
+              __createdAt: now,
+              __updatedAt: now,
+              ...cleanDraft,
+            }
+          : {
+              ...(existingSharedRow || { __id: existingId, __createdAt: now }),
+              ...cleanDraft,
+              __updatedAt: now,
+            };
       try {
         if (isNew || !existingId) {
           await createSharedRecord(fbUser, libraryId, activeSharedEntry.ownerUid, row);
@@ -1422,7 +1432,7 @@ export default function App() {
         }
         setDrawerState(null);
         showToast(isNew ? 'Shared record added' : 'Shared record updated');
-        return { ok: true };
+        return { ok: true, recordId: row.__id };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to save shared record.';
         showToast('Save failed — check your permissions');
@@ -1608,7 +1618,7 @@ export default function App() {
       }
     }
 
-    return { ok: true };
+    return { ok: true, recordId: savedRow.__id };
   };
 
   const handleUpdateRecordField = (
@@ -2820,8 +2830,11 @@ export default function App() {
         {/* AI ASSISTANT */}
         {activePage === 'assistant' && (
           <AIAssistantView
-            libraries={libraries}
-            recordsByLibrary={recordsByLibrary}
+            libraries={effectiveLibraries}
+            recordsByLibrary={effectiveRecordsByLibrary}
+            unlockedLibraryIds={unlockedLibraryIds}
+            onSaveRecord={handleSaveRecord}
+            onJumpToRecord={handleJumpToRecord}
           />
         )}
       </div>

@@ -122,23 +122,78 @@ export function MarkdownRenderer({ content }: { content: string }) {
       continue;
     }
 
-    // Headings
-    const headingMatch = line.match(/^(#{1,4})\s+(.*)$/);
+    // Headings (h1 - h6)
+    const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
       const text = headingMatch[2];
       const cls =
         level === 1
-          ? 'text-[19px] font-bold mt-2 mb-1 text-[var(--text-primary)]'
+          ? 'text-[18px] font-bold mt-2 mb-1 text-[var(--text-primary)]'
           : level === 2
-          ? 'text-[16px] font-bold mt-2 mb-1 text-[var(--text-primary)]'
-          : 'text-[14px] font-semibold mt-1.5 mb-0.5 text-[var(--text-primary)]';
+          ? 'text-[15.5px] font-bold mt-2 mb-1 text-[var(--text-primary)]'
+          : 'text-[13.5px] font-semibold mt-1.5 mb-0.5 text-[var(--text-primary)]';
       blocks.push(
         <div key={`h-${i}`} className={cls}>
           {renderInline(text, `h-${i}`)}
         </div>
       );
       i++;
+      continue;
+    }
+
+    // GFM Pipe Table
+    if (
+      line.trim().startsWith('|') &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const splitRow = (raw: string) =>
+        raw
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+      const headers = splitRow(line);
+      i += 2; // skip header & separator row
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        bodyRows.push(splitRow(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <div
+          key={`tbl-${i}`}
+          className="overflow-x-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] my-1.5"
+        >
+          <table className="w-full text-[12.5px] border-collapse">
+            <thead className="bg-[var(--bg-subtle)]">
+              <tr>
+                {headers.map((h, hi) => (
+                  <th
+                    key={hi}
+                    className="px-3 py-1.5 text-left font-semibold text-[var(--text-secondary)] border-b border-[var(--border-default)] whitespace-nowrap"
+                  >
+                    {renderInline(h, `th-${i}-${hi}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {bodyRows.map((rowCells, ri) => (
+                <tr key={ri} className="hover:bg-[var(--bg-hover)]/40">
+                  {headers.map((_, ci) => (
+                    <td key={ci} className="px-3 py-1.5 text-[var(--text-primary)] align-top">
+                      {renderInline(rowCells[ci] ?? '', `td-${i}-${ri}-${ci}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
       continue;
     }
 
@@ -228,7 +283,12 @@ export function MarkdownRenderer({ content }: { content: string }) {
       lines[i].trim() &&
       !lines[i].trim().startsWith('```') &&
       !lines[i].trim().startsWith('>') &&
-      !/^(#{1,4})\s+/.test(lines[i]) &&
+      !(
+        lines[i].trim().startsWith('|') &&
+        i + 1 < lines.length &&
+        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+      ) &&
+      !/^(#{1,6})\s+/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
     ) {

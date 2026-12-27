@@ -61,7 +61,7 @@ export function AboutPage() {
     details.trim() || '(Add your details here)',
     '',
     '---',
-    `App: Fieldbase Database Manager v3.11`,
+    `App: Fieldbase Database Manager v3.12`,
     `Device: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     `Page: ${typeof window !== 'undefined' ? window.location.origin : ''}`,
   ].join('\n');
@@ -98,7 +98,7 @@ export function AboutPage() {
           </div>
           <div className="flex-1 min-w-0 space-y-1.5">
             <div className="text-[12px] font-mono text-[var(--accent)] font-medium">
-              Version 3.11 · Progressive Web App
+              Version 3.12 · Progressive Web App
             </div>
             <h1 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
               About Fieldbase
