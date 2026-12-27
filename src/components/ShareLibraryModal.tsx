@@ -106,7 +106,7 @@ export function ShareLibraryModal({
     setError(null);
     setBusy(true);
     try {
-      const id = await publishLibraryToCloud(user, library, records);
+      const id = await publishLibraryToCloud(user, library, records, isPublished);
       onPublished?.(id);
       onNotify?.(`"${library.name}" is now synced to Firestore and ready to share.`);
     } catch (err) {

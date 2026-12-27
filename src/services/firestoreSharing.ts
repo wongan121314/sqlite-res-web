@@ -242,7 +242,8 @@ export async function syncUserProfile(user: User): Promise<void> {
 export async function publishLibraryToCloud(
   user: User,
   library: LibraryDef,
-  records: RecordRow[]
+  records: RecordRow[],
+  isAlreadyPublished = false
 ): Promise<string> {
   if (!user.email) throw new Error('A verified Google account email is required.');
   const libraryId = toSafeFirestoreId(library.id);
@@ -252,7 +253,6 @@ export async function publishLibraryToCloud(
   const ownerName = (user.displayName || ownerEmail.split('@')[0] || 'Owner').slice(0, 120);
 
   try {
-    const existing = await getDoc(libRef);
     const basePayload: Record<string, unknown> = {
       name: (library.name || 'Untitled').slice(0, 120),
       singularName: (library.singularName || library.name || 'Record').slice(0, 80),
@@ -266,14 +266,25 @@ export async function publishLibraryToCloud(
       updatedAt: serverTimestamp(),
     };
 
-    if (!existing.exists()) {
-      await setDoc(libRef, {
-        ...basePayload,
-        libraryId,
-        ownerUid: user.uid,
-        ownerEmail,
-        createdAt: serverTimestamp(),
-      });
+    if (!isAlreadyPublished) {
+      // Create directly so we don't trigger a denied getDoc on a non-existent doc
+      try {
+        await setDoc(libRef, {
+          ...basePayload,
+          libraryId,
+          ownerUid: user.uid,
+          ownerEmail,
+          createdAt: serverTimestamp(),
+        });
+      } catch (createErr) {
+        // If doc already exists and belongs to this user, update it instead
+        const existing = await getDoc(libRef).catch(() => null);
+        if (existing && existing.exists()) {
+          await updateDoc(libRef, basePayload);
+        } else {
+          throw createErr;
+        }
+      }
     } else {
       await updateDoc(libRef, basePayload);
     }

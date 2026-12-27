@@ -1620,11 +1620,42 @@ export default function App() {
       ...driveTombstones.records,
       [makeRecordTombstoneKey(libraryId, recordId)]: now,
     };
+    const deletedChildSyncs: Array<{ childLibId: string; rowId: string }> = [];
+    const deletedChildIdMap: Record<string, Set<string>> = {};
+    const parentLib = libraries.find((l) => l.id === libraryId);
+    const snapshot = recordsByLibraryRef.current;
+    const prevParentRow = (snapshot[libraryId] || []).find((r) => r.__id === recordId);
+
+    if (parentLib) {
+      parentLib.fields.forEach((sf) => {
+        if (sf.type !== 'subform' || !sf.options?.subformLibraryId) return;
+        if (sf.options.subformOnDelete !== 'delete') return;
+        const childLibId = sf.options.subformLibraryId;
+        const entryIds = new Set(
+          parseSubformEntries(prevParentRow?.[sf.key]).map((e) => e.__rowId).filter(Boolean)
+        );
+        (snapshot[childLibId] || []).forEach((r) => {
+          const belongs =
+            (r.__parentLibraryId === libraryId && r.__parentRecordId === recordId && r.__subformFieldKey === sf.key) ||
+            entryIds.has(r.__id);
+          if (belongs) {
+            if (!deletedChildIdMap[childLibId]) deletedChildIdMap[childLibId] = new Set();
+            deletedChildIdMap[childLibId].add(r.__id);
+            nextRecTombstones[makeRecordTombstoneKey(childLibId, r.__id)] = now;
+            deletedChildSyncs.push({ childLibId, rowId: r.__id });
+          }
+        });
+      });
+    }
+
     setRecordsByLibrary((prev) => {
       const next: Record<string, RecordRow[]> = {
         ...prev,
         [libraryId]: (prev[libraryId] || []).filter((r) => r.__id !== recordId),
       };
+      Object.entries(deletedChildIdMap).forEach(([childLibId, ids]) => {
+        next[childLibId] = (next[childLibId] || []).filter((r) => !ids.has(r.__id));
+      });
       // Enforce SET NULL / CASCADE on child relation fields
       libraries.forEach((otherLib) => {
         otherLib.fields.forEach((f) => {
@@ -1651,6 +1682,13 @@ export default function App() {
     if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
       void deleteSharedRecord(libraryId, recordId).catch(() => {});
     }
+    if (fbUser) {
+      deletedChildSyncs.forEach((del) => {
+        if (ownedSharedIds.has(toSafeFirestoreId(del.childLibId))) {
+          void deleteSharedRecord(del.childLibId, del.rowId).catch(() => {});
+        }
+      });
+    }
     setDrawerState(null);
     showToast('Record deleted');
   };
@@ -1674,11 +1712,48 @@ export default function App() {
     recordIds.forEach((rid) => {
       nextRecTombstones[makeRecordTombstoneKey(libraryId, rid)] = now;
     });
+    const deletedChildSyncs: Array<{ childLibId: string; rowId: string }> = [];
+    const deletedChildIdMap: Record<string, Set<string>> = {};
+    const parentLib = libraries.find((l) => l.id === libraryId);
+    const snapshot = recordsByLibraryRef.current;
+    const prevParentRows = (snapshot[libraryId] || []).filter((r) => idSet.has(r.__id));
+
+    if (parentLib) {
+      parentLib.fields.forEach((sf) => {
+        if (sf.type !== 'subform' || !sf.options?.subformLibraryId) return;
+        if (sf.options.subformOnDelete !== 'delete') return;
+        const childLibId = sf.options.subformLibraryId;
+        const entryIds = new Set<string>();
+        prevParentRows.forEach((pr) => {
+          parseSubformEntries(pr[sf.key]).forEach((e) => {
+            if (e.__rowId) entryIds.add(e.__rowId);
+          });
+        });
+        (snapshot[childLibId] || []).forEach((r) => {
+          const belongs =
+            (r.__parentLibraryId === libraryId &&
+              typeof r.__parentRecordId === 'string' &&
+              idSet.has(r.__parentRecordId) &&
+              r.__subformFieldKey === sf.key) ||
+            entryIds.has(r.__id);
+          if (belongs) {
+            if (!deletedChildIdMap[childLibId]) deletedChildIdMap[childLibId] = new Set();
+            deletedChildIdMap[childLibId].add(r.__id);
+            nextRecTombstones[makeRecordTombstoneKey(childLibId, r.__id)] = now;
+            deletedChildSyncs.push({ childLibId, rowId: r.__id });
+          }
+        });
+      });
+    }
+
     setRecordsByLibrary((prev) => {
       const next: Record<string, RecordRow[]> = {
         ...prev,
         [libraryId]: (prev[libraryId] || []).filter((r) => !idSet.has(r.__id)),
       };
+      Object.entries(deletedChildIdMap).forEach(([childLibId, ids]) => {
+        next[childLibId] = (next[childLibId] || []).filter((r) => !ids.has(r.__id));
+      });
       libraries.forEach((otherLib) => {
         otherLib.fields.forEach((f) => {
           if (f.type === 'relation' && f.options?.targetLibraryId === libraryId) {
@@ -1703,6 +1778,13 @@ export default function App() {
     persistTombstones({ ...driveTombstones, records: nextRecTombstones });
     if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
       recordIds.forEach((rid) => void deleteSharedRecord(libraryId, rid).catch(() => {}));
+    }
+    if (fbUser) {
+      deletedChildSyncs.forEach((del) => {
+        if (ownedSharedIds.has(toSafeFirestoreId(del.childLibId))) {
+          void deleteSharedRecord(del.childLibId, del.rowId).catch(() => {});
+        }
+      });
     }
     if (drawerState && drawerState.libraryId === libraryId && drawerState.recordId && idSet.has(drawerState.recordId)) {
       setDrawerState(null);

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -83,6 +83,8 @@ export function FieldDesignerModal({
   );
   const [paletteSearch, setPaletteSearch] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const formulaTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const formulaCursorRef = useRef<{ start: number; end: number } | null>(null);
 
   // Raw text buffers for comma/newline editors so typing commas feels natural
   const [choicesText, setChoicesText] = useState('');
@@ -1810,6 +1812,24 @@ export function FieldDesignerModal({
                           <InfoTooltip text="When unchecked, only a single inline entry is shown in the form." />
                         </label>
 
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            When parent record is deleted
+                          </label>
+                          <select
+                            value={selectedField.options?.subformOnDelete || 'keep'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                subformOnDelete: e.target.value as 'keep' | 'delete',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="keep">Keep linked child records</option>
+                            <option value="delete">Delete linked child records</option>
+                          </select>
+                        </div>
+
                         {sourceLib && (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
@@ -2390,9 +2410,43 @@ export function FieldDesignerModal({
                   {/* FORMULA */}
                   {selectedField.type === 'formula' && (() => {
                     const currentExpr = selectedField.options?.expression || '';
+                    const saveFormulaCursor = (el: HTMLTextAreaElement | null) => {
+                      if (!el) return;
+                      formulaCursorRef.current = {
+                        start: el.selectionStart ?? currentExpr.length,
+                        end: el.selectionEnd ?? currentExpr.length,
+                      };
+                    };
                     const insertToken = (snippet: string) => {
-                      const next = currentExpr ? `${currentExpr}${currentExpr.endsWith(' ') || currentExpr.endsWith('(') || currentExpr.endsWith(',') ? '' : ' '}${snippet}` : snippet;
+                      const el = formulaTextareaRef.current;
+                      const start =
+                        el && document.activeElement === el
+                          ? el.selectionStart
+                          : formulaCursorRef.current
+                            ? Math.min(formulaCursorRef.current.start, currentExpr.length)
+                            : currentExpr.length;
+                      const end =
+                        el && document.activeElement === el
+                          ? el.selectionEnd
+                          : formulaCursorRef.current
+                            ? Math.min(formulaCursorRef.current.end, currentExpr.length)
+                            : currentExpr.length;
+                      const next = currentExpr.slice(0, start) + snippet + currentExpr.slice(end);
                       updateFieldOptions(selectedField.id, { expression: next });
+
+                      // Place cursor inside parentheses for function snippets like ROUND(, 2)
+                      const parenIdx = snippet.indexOf('(');
+                      const targetCaret =
+                        parenIdx !== -1 && (snippet.slice(parenIdx + 1, parenIdx + 2) === ',' || snippet.slice(parenIdx + 1, parenIdx + 2) === ')')
+                          ? start + parenIdx + 1
+                          : start + snippet.length;
+                      formulaCursorRef.current = { start: targetCaret, end: targetCaret };
+                      requestAnimationFrame(() => {
+                        if (formulaTextareaRef.current) {
+                          formulaTextareaRef.current.focus();
+                          formulaTextareaRef.current.setSelectionRange(targetCaret, targetCaret);
+                        }
+                      });
                     };
                     const availableFields = draftLib.fields.filter(
                       (f) => f.id !== selectedField.id && !isLayoutFieldType(f.type)
@@ -2404,11 +2458,17 @@ export function FieldDesignerModal({
                         </div>
 
                         <textarea
+                          ref={formulaTextareaRef}
                           rows={4}
                           value={currentExpr}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, { expression: e.target.value })
-                          }
+                          onChange={(e) => {
+                            saveFormulaCursor(e.currentTarget);
+                            updateFieldOptions(selectedField.id, { expression: e.target.value });
+                          }}
+                          onClick={(e) => saveFormulaCursor(e.currentTarget)}
+                          onKeyUp={(e) => saveFormulaCursor(e.currentTarget)}
+                          onSelect={(e) => saveFormulaCursor(e.currentTarget)}
+                          onBlur={(e) => saveFormulaCursor(e.currentTarget)}
                           placeholder='e.g. ROUND({hours} * {rate}, 2) or "INV-" + PADSTART({id}, 4, "0")'
                           className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] font-mono outline-none focus:border-[var(--accent)]"
                         />

@@ -255,6 +255,7 @@ export interface FieldOptions {
   subformLibraryId?: string;
   subformColumns?: string[];
   subformRepeatable?: boolean;
+  subformOnDelete?: 'keep' | 'delete';
 
   // Lookup (pulls column from a related record)
   lookupRelationKey?: string;

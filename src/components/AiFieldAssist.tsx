@@ -157,30 +157,39 @@ export function AiFieldAssist({
               </button>
             )}
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runAction('custom');
-              }}
+            <div
+              onClick={(e) => e.stopPropagation()}
               className="flex items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)]"
             >
               <input
                 type="text"
                 value={customPrompt}
                 onChange={(e) => setCustomPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void runAction('custom');
+                  }
+                }}
                 placeholder="Ask AI to write anything..."
                 disabled={loading}
                 className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
               <button
-                type="submit"
+                type="button"
                 disabled={loading || !customPrompt.trim()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void runAction('custom');
+                }}
                 className="h-8 w-8 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white inline-flex items-center justify-center shrink-0 disabled:opacity-45 cursor-pointer"
                 aria-label="Send custom AI instruction"
               >
                 {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               </button>
-            </form>
+            </div>
 
             {loading && (
               <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
