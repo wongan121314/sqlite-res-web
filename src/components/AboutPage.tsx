@@ -61,7 +61,7 @@ export function AboutPage() {
     details.trim() || '(Add your details here)',
     '',
     '---',
-    `App: Fieldbase Database Manager v3.9`,
+    `App: Fieldbase Database Manager v3.10`,
     `Device: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     `Page: ${typeof window !== 'undefined' ? window.location.origin : ''}`,
   ].join('\n');
