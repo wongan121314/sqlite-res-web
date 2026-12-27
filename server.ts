@@ -105,7 +105,7 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to generate suggestion.';
       console.error('[/api/ai/field-assist] error:', message);
-      res.status(500).json({ error: 'Could not generate AI suggestion right now. Please try again.' });
+      res.status(500).json({ error: `AI request failed: ${message.slice(0, 200)}` });
     }
   });
 
@@ -167,7 +167,7 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Assistant request failed.';
       console.error('[/api/ai/assistant] error:', message);
-      res.status(500).json({ error: 'Could not reach the AI assistant right now. Please try again.' });
+      res.status(500).json({ error: `AI request failed: ${message.slice(0, 200)}` });
     }
   });
 
