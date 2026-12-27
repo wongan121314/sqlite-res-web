@@ -56,12 +56,15 @@ import {
   isLayoutFieldType,
   isMediaAsset,
   isSafeHttpUrl,
+  parseMultiValues,
   summarizeRecordTitle,
   validateNumberField,
 } from '../types/database';
 import { evaluateSafeFormula } from '../utils/safeFormula';
 import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
 import { getChoiceItemInlineStyle } from './ListCheckboxRadioEditors';
+import { IconTilePicker } from './IconTilePicker';
+import { StatusWorkflowField, SubformField } from './WorkflowSubformEditors';
 import {
   formatDateScheduleSummary,
   getNowValueForFieldType,
@@ -193,20 +196,24 @@ function buildInitialDraft(
       draft[f.key] = initialPreset[f.key];
       return;
     }
-    if (isNew && (f.type === 'integer' || f.type === 'real')) {
-      if (f.options?.autoIncrement) {
-        const step = f.options.step && f.options.step > 0 ? f.options.step : 1;
-        const maxNum = existingRows.reduce((m, r) => {
-          const n = Number(r[f.key]);
-          return Number.isFinite(n) && n > m ? n : m;
-        }, 0);
-        draft[f.key] = maxNum + step;
-        return;
-      }
-      if (f.options?.usePreviousValue && existingRows[0]?.[f.key] !== undefined) {
-        draft[f.key] = existingRows[0][f.key] ?? '';
-        return;
-      }
+    if (isNew && (f.type === 'integer' || f.type === 'real') && f.options?.autoIncrement) {
+      const step = f.options.step && f.options.step > 0 ? f.options.step : 1;
+      const maxNum = existingRows.reduce((m, r) => {
+        const n = Number(r[f.key]);
+        return Number.isFinite(n) && n > m ? n : m;
+      }, 0);
+      draft[f.key] = maxNum + step;
+      return;
+    }
+    if (
+      isNew &&
+      !['formula', 'lookup', 'rollup'].includes(f.type) &&
+      f.options?.usePreviousValue &&
+      existingRows[0]?.[f.key] !== undefined &&
+      existingRows[0]?.[f.key] !== null
+    ) {
+      draft[f.key] = existingRows[0][f.key] ?? '';
+      return;
     }
     if (isNew && f.options?.autoGenerate && f.options.autoGenerate !== 'none') {
       draft[f.key] = generateRandomValue(f.options.autoGenerate, f.options.autoGenLength ?? 8);
@@ -442,13 +449,50 @@ export function RecordDrawer({
     setConfirmDelete(false);
   }, [library, record?.__id, isNew, initialPreset]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const handleSaveRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !calcFieldKey) onClose();
+      if (calcFieldKey) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveRef.current?.();
+        return;
+      }
+      if (mod && e.key === 'Enter') {
+        e.preventDefault();
+        handleSaveRef.current?.();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'd' && !isNew && record && onDuplicate) {
+        e.preventDefault();
+        onDuplicate(record);
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowUp' && !isNew && record) {
+        const idx = siblingIds.indexOf(record.__id);
+        if (idx > 0) {
+          e.preventDefault();
+          onNavigateRecord(siblingIds[idx - 1]);
+        }
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowDown' && !isNew && record) {
+        const idx = siblingIds.indexOf(record.__id);
+        if (idx >= 0 && idx < siblingIds.length - 1) {
+          e.preventDefault();
+          onNavigateRecord(siblingIds[idx + 1]);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, calcFieldKey]);
+  }, [onClose, calcFieldKey, isNew, record, onDuplicate, siblingIds, onNavigateRecord]);
 
   const setVal = (key: string, value: CellValue) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -562,6 +606,12 @@ export function RecordDrawer({
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  handleSaveRef.current = () => {
+    if (!saving && (dirty || isNew)) {
+      void handleSave();
     }
   };
 
@@ -1304,13 +1354,21 @@ export function RecordDrawer({
                 borderRadius: formTheme?.borderRadius || undefined,
               }}
               className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+              title="Save record (Ctrl+S / Cmd+S · Ctrl+Enter)"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving
-                ? 'Saving…'
-                : isNew
-                  ? `Create ${library.singularName}`
-                  : 'Save Record'}
+              <span>
+                {saving
+                  ? 'Saving…'
+                  : isNew
+                    ? `Create ${library.singularName}`
+                    : 'Save Record'}
+              </span>
+              {!saving && (
+                <kbd className="hidden sm:inline-block ml-1 px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-mono font-medium">
+                  Ctrl+S
+                </kbd>
+              )}
             </button>
           </div>
         </div>
@@ -1376,6 +1434,7 @@ function FieldControl({
   const suffix = field.options?.suffix || '';
   const showVoice = field.options?.enableVoiceInput !== false;
   const showColorTile = Boolean(field.options?.enableColorTile);
+  const showIconTile = Boolean(field.options?.enableIconTile);
 
   // Autocomplete suggestions (current library column and/or cross-library source)
   const autocompleteId = `ac-${field.id}`;
@@ -1548,6 +1607,9 @@ function FieldControl({
               )}
               {showColorTile && !disabled && (
                 <ColorTilePicker onPick={(hex) => onChange(strVal ? `${strVal} ${hex}` : hex)} />
+              )}
+              {showIconTile && !disabled && (
+                <IconTilePicker onPick={(glyph) => onChange(strVal ? `${strVal} ${glyph}` : glyph)} />
               )}
             </div>
           </div>
@@ -2051,23 +2113,36 @@ function FieldControl({
 
       return (
         <div className="space-y-1.5">
-          <select
-            value={strVal}
-            disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
-            className={INPUT_BASE}
-            style={strVal ? getChoiceItemInlineStyle(field, strVal) : undefined}
-          >
-            <option value="">{field.options?.placeholder || '— Select —'}</option>
-            {choices.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt}
-              </option>
-            ))}
-            {strVal && !choices.includes(strVal) && (
-              <option value={strVal}>{strVal} (custom)</option>
+          <div className="flex items-center gap-1.5">
+            <select
+              value={strVal}
+              disabled={disabled}
+              onChange={(e) => onChange(e.target.value)}
+              className={`${INPUT_BASE} flex-1 min-w-0`}
+              style={strVal ? getChoiceItemInlineStyle(field, strVal) : undefined}
+            >
+              <option value="">{field.options?.placeholder || '— Select —'}</option>
+              {choices.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+              {strVal && !choices.includes(strVal) && (
+                <option value={strVal}>{strVal} (custom)</option>
+              )}
+            </select>
+            {showIconTile && !disabled && (
+              <IconTilePicker
+                title="Prefix selection with icon"
+                onPick={(glyph) => {
+                  const stripped = strVal.replace(/^(\p{Extended_Pictographic}|\uFE0F|\u200D)+\s*/u, '');
+                  const next = stripped ? `${glyph} ${stripped}` : glyph;
+                  onChange(next);
+                  if (!choices.includes(next) && allowCreate) onAddFieldChoice?.(field.id, next);
+                }}
+              />
             )}
-          </select>
+          </div>
           {allowCreate && (
             <div className="flex items-center gap-1.5">
               <input
@@ -2395,8 +2470,34 @@ function FieldControl({
     case 'rating':
       return (
         <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <RatingField value={strVal} min={field.options?.min ?? 1} max={field.options?.max ?? 5} disabled={disabled} onChange={(next) => onChange(next)} />
+          <RatingField
+            value={strVal}
+            min={field.options?.min ?? 1}
+            max={field.options?.max ?? 5}
+            labels={field.options?.ratingLabels}
+            disabled={disabled}
+            onChange={(next) => onChange(next)}
+          />
         </div>
+      );
+    case 'status':
+      return (
+        <StatusWorkflowField
+          field={field}
+          value={strVal}
+          disabled={disabled}
+          onChange={(next) => onChange(next)}
+        />
+      );
+    case 'subform':
+      return (
+        <SubformField
+          field={field}
+          value={strVal}
+          allLibraries={allLibraries}
+          disabled={disabled}
+          onChange={(next) => onChange(next)}
+        />
       );
     case 'duration':
       return (
@@ -2406,66 +2507,134 @@ function FieldControl({
       );
     case 'radio':
       return (
-        <RadioGroupField
-          value={strVal}
-          choices={getChoicesForField(field)}
-          field={field}
-          required={field.required}
-          disabled={disabled}
-          allowCreateOption={Boolean(field.options?.allowCreateOption)}
-          onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
-          onChange={(next) => onChange(next)}
-        />
+        <div className="flex items-start gap-1.5">
+          <div className="flex-1 min-w-0">
+            <RadioGroupField
+              value={strVal}
+              choices={getChoicesForField(field)}
+              field={field}
+              required={field.required}
+              disabled={disabled}
+              allowCreateOption={Boolean(field.options?.allowCreateOption)}
+              onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
+              onChange={(next) => onChange(next)}
+            />
+          </div>
+          {showIconTile && !disabled && (
+            <IconTilePicker
+              size="sm"
+              title="Prefix choice with icon"
+              onPick={(glyph) => {
+                const stripped = strVal.replace(/^(\p{Extended_Pictographic}|\uFE0F|\u200D)+\s*/u, '');
+                onChange(stripped ? `${glyph} ${stripped}` : glyph);
+              }}
+            />
+          )}
+        </div>
       );
     case 'checkbox_group':
       return (
-        <CheckboxGroupField
-          value={strVal}
-          choices={getChoicesForField(field)}
-          field={field}
-          disabled={disabled}
-          allowCreateOption={Boolean(field.options?.allowCreateOption)}
-          onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
-          onChange={(next) => onChange(next)}
-        />
+        <div className="flex items-start gap-1.5">
+          <div className="flex-1 min-w-0">
+            <CheckboxGroupField
+              value={strVal}
+              choices={getChoicesForField(field)}
+              field={field}
+              disabled={disabled}
+              allowCreateOption={Boolean(field.options?.allowCreateOption)}
+              onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
+              onChange={(next) => onChange(next)}
+            />
+          </div>
+          {showIconTile && !disabled && (
+            <IconTilePicker
+              size="sm"
+              title="Add icon item"
+              onPick={(glyph) => {
+                const items = parseMultiValues(strVal);
+                if (!items.includes(glyph)) onChange(JSON.stringify([...items, glyph]));
+              }}
+            />
+          )}
+        </div>
       );
     case 'list':
       return (
-        <ListItemsField
-          value={strVal}
-          suggestions={getChoicesForField(field)}
-          field={field}
-          disabled={disabled}
-          allowCreateOption={field.options?.allowCreateOption !== false}
-          onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
-          onChange={(next) => onChange(next)}
-        />
+        <div className="flex items-start gap-1.5">
+          <div className="flex-1 min-w-0">
+            <ListItemsField
+              value={strVal}
+              suggestions={getChoicesForField(field)}
+              field={field}
+              disabled={disabled}
+              allowCreateOption={field.options?.allowCreateOption !== false}
+              onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
+              onChange={(next) => onChange(next)}
+            />
+          </div>
+          {showIconTile && !disabled && (
+            <IconTilePicker
+              size="sm"
+              title="Add icon item"
+              onPick={(glyph) => {
+                const items = parseMultiValues(strVal);
+                onChange(JSON.stringify([...items, glyph]));
+              }}
+            />
+          )}
+        </div>
       );
     case 'multiselect': {
       const displayAs = field.options?.choiceDisplayAs || 'default';
       if (displayAs === 'checkbox' || displayAs === 'switch' || displayAs === 'pills' || displayAs === 'radio') {
         return (
-          <CheckboxGroupField
-            value={strVal}
-            choices={getChoicesForField(field)}
-            field={field}
-            disabled={disabled}
-            allowCreateOption={Boolean(field.options?.allowCreateOption)}
-            onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
-            onChange={(next) => onChange(next)}
-          />
+          <div className="flex items-start gap-1.5">
+            <div className="flex-1 min-w-0">
+              <CheckboxGroupField
+                value={strVal}
+                choices={getChoicesForField(field)}
+                field={field}
+                disabled={disabled}
+                allowCreateOption={Boolean(field.options?.allowCreateOption)}
+                onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
+                onChange={(next) => onChange(next)}
+              />
+            </div>
+            {showIconTile && !disabled && (
+              <IconTilePicker
+                size="sm"
+                title="Add icon tag"
+                onPick={(glyph) => {
+                  const items = parseMultiValues(strVal);
+                  if (!items.includes(glyph)) onChange(JSON.stringify([...items, glyph]));
+                }}
+              />
+            )}
+          </div>
         );
       }
       return (
-        <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <MultiSelectField
-            value={strVal}
-            choices={getChoicesForField(field)}
-            disabled={disabled}
-            allowCreateOption={Boolean(field.options?.allowCreateOption)}
-            onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
-            onChange={(next) => onChange(next)}
-          />
+        <div className="flex items-start gap-1.5">
+          <div className="flex-1 min-w-0 rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
+            <MultiSelectField
+              value={strVal}
+              choices={getChoicesForField(field)}
+              disabled={disabled}
+              allowCreateOption={Boolean(field.options?.allowCreateOption)}
+              onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
+              onChange={(next) => onChange(next)}
+            />
+          </div>
+          {showIconTile && !disabled && (
+            <IconTilePicker
+              size="sm"
+              title="Add icon tag"
+              onPick={(glyph) => {
+                const items = parseMultiValues(strVal);
+                if (!items.includes(glyph)) onChange(JSON.stringify([...items, glyph]));
+              }}
+            />
+          )}
         </div>
       );
     }
@@ -2554,6 +2723,11 @@ function FieldControl({
           )}
           {showColorTile && !disabled && (
             <ColorTilePicker onPick={(hex) => onChange(hex)} />
+          )}
+          {showIconTile && !disabled && (
+            <IconTilePicker
+              onPick={(glyph) => onChange(strVal ? `${glyph} ${strVal}` : glyph)}
+            />
           )}
           {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
             <button

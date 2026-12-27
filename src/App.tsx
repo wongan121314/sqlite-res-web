@@ -1676,6 +1676,10 @@ export default function App() {
           setNewLibOpen(true);
         }}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
+        driveConnected={driveConnected}
+        driveSyncing={driveSyncing}
+        driveSyncStatus={driveSyncStatus}
+        driveLastSynced={driveLastSynced}
       />
 
       {/* Main area */}

@@ -25,6 +25,7 @@ type ZoomMode = 'day' | 'week' | 'month' | 'quarter';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const CREATED_AT_KEY = '__createdAt';
 
 function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -53,6 +54,16 @@ function parseRecordDate(raw: CellValue | undefined): { date: Date; isRecurring:
   const dt = parseFlexibleDate(raw);
   if (!dt) return null;
   return { date: startOfDay(dt), isRecurring: false };
+}
+
+function parseDateForKey(row: RecordRow, key: string): { date: Date; isRecurring: boolean } | null {
+  if (key === CREATED_AT_KEY) {
+    if (!row.__createdAt) return null;
+    const dt = new Date(row.__createdAt);
+    if (Number.isNaN(dt.getTime())) return parseRecordDate(row.__createdAt);
+    return { date: startOfDay(dt), isRecurring: false };
+  }
+  return parseRecordDate(row[key]);
 }
 
 function hashColor(label: string, fallback: string): string {
@@ -92,11 +103,11 @@ export function TimelineGanttView({
   );
 
   const [startKey, setStartKey] = useState<string>(
-    library.timelineStartFieldKey || library.calendarFieldKey || dateFields[0]?.key || ''
+    library.timelineStartFieldKey || library.calendarFieldKey || dateFields[0]?.key || CREATED_AT_KEY
   );
   const [endKey, setEndKey] = useState<string>(
     library.timelineEndFieldKey ||
-      (dateFields.length > 1 ? dateFields[1].key : '')
+      (dateFields.length > 1 ? dateFields[1].key : dateFields.length === 1 && !library.timelineStartFieldKey ? '' : '')
   );
   const [groupKey, setGroupKey] = useState<string>(
     library.timelineGroupFieldKey || groupableFields[0]?.key || ''
@@ -104,10 +115,14 @@ export function TimelineGanttView({
   const [zoom, setZoom] = useState<ZoomMode>('week');
   const [search, setSearch] = useState('');
 
-  const activeStartField: FieldDef | undefined =
-    dateFields.find((f) => f.key === startKey) || dateFields[0];
+  const isStartCreatedAt = startKey === CREATED_AT_KEY;
+  const activeStartField: FieldDef | undefined = isStartCreatedAt
+    ? undefined
+    : dateFields.find((f) => f.key === startKey) || (dateFields.length > 0 ? dateFields[0] : undefined);
+  const activeStartKey = isStartCreatedAt ? CREATED_AT_KEY : activeStartField?.key || CREATED_AT_KEY;
+  const activeStartLabel = activeStartKey === CREATED_AT_KEY ? 'Created date' : activeStartField?.label || 'Created date';
   const activeEndField: FieldDef | undefined = dateFields.find(
-    (f) => f.key === endKey && f.key !== activeStartField?.key
+    (f) => f.key === endKey && f.key !== activeStartKey
   );
   const activeGroupField: FieldDef | undefined = groupableFields.find(
     (f) => f.key === groupKey
@@ -116,7 +131,6 @@ export function TimelineGanttView({
   const today = useMemo(() => startOfDay(new Date()), []);
 
   const items = useMemo(() => {
-    if (!activeStartField) return [];
     const q = search.trim().toLowerCase();
     const out: Array<{
       row: RecordRow;
@@ -133,10 +147,10 @@ export function TimelineGanttView({
       const title = summarizeRecordTitle(library, row);
       if (q && !title.toLowerCase().includes(q)) return;
 
-      const sParsed = parseRecordDate(row[activeStartField.key]);
+      const sParsed = parseDateForKey(row, activeStartKey);
       if (!sParsed) return;
 
-      const eParsed = activeEndField ? parseRecordDate(row[activeEndField.key]) : null;
+      const eParsed = activeEndField ? parseDateForKey(row, activeEndField.key) : null;
       let start = sParsed.date;
       let end = eParsed ? eParsed.date : sParsed.date;
       if (end.getTime() < start.getTime()) {
@@ -172,7 +186,7 @@ export function TimelineGanttView({
 
     out.sort((a, b) => a.start.getTime() - b.start.getTime());
     return out;
-  }, [activeStartField, activeEndField, activeGroupField, library, records, search]);
+  }, [activeStartKey, activeEndField, activeGroupField, library, records, search]);
 
   const { rangeStart, rangeEnd, totalDays } = useMemo(() => {
     const padBefore = zoom === 'day' ? 7 : zoom === 'week' ? 14 : 30;
@@ -279,15 +293,15 @@ export function TimelineGanttView({
     });
   };
 
-  if (dateFields.length === 0) {
+  if (dateFields.length === 0 && records.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
         <CalendarDays className="w-9 h-9 text-[var(--text-faint)] mb-3" />
         <p className="text-[15px] font-semibold text-[var(--text-primary)] mb-1">
-          No Date field available for Timeline / Gantt
+          No records available for Timeline / Gantt
         </p>
         <p className="text-[13px] text-[var(--text-muted)] max-w-sm">
-          Open Design Mode to add a Date or Date &amp; time field (and an optional End date field) to visualize schedules on a Gantt timeline.
+          Add records (or add Date fields in Design Mode) to visualize timelines from the created date to a target date.
         </p>
       </div>
     );
@@ -309,11 +323,12 @@ export function TimelineGanttView({
         </div>
 
         <select
-          value={activeStartField?.key || ''}
+          value={activeStartKey}
           onChange={(e) => setStartKey(e.target.value)}
           className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)]"
           aria-label="Start date field"
         >
+          <option value={CREATED_AT_KEY}>Start: Created date</option>
           {dateFields.map((f) => (
             <option key={f.id} value={f.key}>
               Start: {f.label}
@@ -329,7 +344,7 @@ export function TimelineGanttView({
         >
           <option value="">End: None (milestone)</option>
           {dateFields
-            .filter((f) => f.key !== activeStartField?.key)
+            .filter((f) => f.key !== activeStartKey)
             .map((f) => (
               <option key={f.id} value={f.key}>
                 End: {f.label}
@@ -492,7 +507,7 @@ export function TimelineGanttView({
 
                 {items.length === 0 ? (
                   <div className="p-6 text-[12.5px] text-[var(--text-muted)]">
-                    Add a date to records in &quot;{activeStartField?.label}&quot; to see them plotted here.
+                    Add a date to records in &quot;{activeStartLabel}&quot; to see them plotted here.
                   </div>
                 ) : (
                   items.map((it) => {

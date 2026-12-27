@@ -59,7 +59,9 @@ export type FieldType =
   | 'layout_page'
   | 'layout_collapse'
   | 'layout_spacer'
-  | 'layout_text';
+  | 'layout_text'
+  | 'status'
+  | 'subform';
 
 export const LAYOUT_FIELD_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
   'layout_row',
@@ -125,6 +127,14 @@ export interface FieldVisualStyle {
   padding?: string; // e.g. '10px'
   margin?: string; // e.g. '4px 0'
   placeholderColor?: string;
+  textAlign?: 'start' | 'center' | 'end';
+}
+
+export interface WorkflowStage {
+  label: string;
+  color?: string;
+  category?: 'todo' | 'in_progress' | 'done' | 'blocked';
+  allowedNext?: string[];
 }
 
 export type NumberValidationOp =
@@ -165,6 +175,7 @@ export interface FieldOptions {
   showValue?: boolean;
   showNumberInput?: boolean;
   unit?: string;
+  ratingLabels?: Record<number, string>;
 
   // Choice & Multi-choice
   choices?: string[];
@@ -229,6 +240,16 @@ export interface FieldOptions {
   enableVoiceInput?: boolean;
   enableColorTile?: boolean;
   enableContactPicker?: boolean;
+  enableIconTile?: boolean;
+
+  // Status / workflow field
+  statusStages?: WorkflowStage[];
+  statusStrictFlow?: boolean;
+
+  // Repeating group / subform field
+  subformLibraryId?: string;
+  subformColumns?: string[];
+  subformRepeatable?: boolean;
 
   // Lookup (pulls column from a related record)
   lookupRelationKey?: string;
@@ -411,6 +432,36 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'list', label: 'List items', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'full', description: 'Ordered list of custom items (add, remove, reorder)', defaultOptions: { choices: [] } },
   { type: 'range', label: 'Range slider', category: 'Choice & Scale', defaultSection: 'Measurements', defaultWidth: 'full', description: 'Slider with min, max, step/stage, unit & live value', defaultOptions: { min: 0, max: 100, step: 5, unit: '%', showValue: true, showNumberInput: true } },
   { type: 'rating', label: 'Star rating', category: 'Choice & Scale', defaultSection: 'Measurements', defaultWidth: 'half', description: 'Interactive star score (1–5 or 1–10)', defaultOptions: { min: 1, max: 5 } },
+  {
+    type: 'status',
+    label: 'Status / workflow',
+    category: 'Choice & Scale',
+    defaultSection: 'Details',
+    defaultWidth: 'full',
+    description: 'Configurable workflow stages with colors and optional step flow',
+    defaultOptions: {
+      statusStrictFlow: false,
+      directEdit: true,
+      statusStages: [
+        { label: 'To Do', color: '#64748b', category: 'todo' },
+        { label: 'In Progress', color: '#1d5ce0', category: 'in_progress' },
+        { label: 'Review', color: '#b45309', category: 'in_progress' },
+        { label: 'Done', color: '#15803d', category: 'done' },
+      ],
+    },
+  },
+  {
+    type: 'subform',
+    label: 'Repeating group / subform',
+    category: 'Links & Logic',
+    defaultSection: 'Details',
+    defaultWidth: 'full',
+    description: 'Embed rows from another table with selectable columns and optional repetition',
+    defaultOptions: {
+      subformRepeatable: true,
+      subformColumns: [],
+    },
+  },
   { type: 'color', label: 'Color swatch', category: 'Choice & Scale', defaultSection: 'Details', defaultWidth: 'half', description: 'Hex color picker (#RRGGBB)' },
 
   // Date & Time
@@ -765,7 +816,29 @@ export function fieldStyleToCss(style?: FieldVisualStyle): Record<string, string
   if (style.placeholderColor && style.placeholderColor.trim()) {
     out['--fb-placeholder-color'] = style.placeholderColor.trim();
   }
+  if (style.textAlign) {
+    out.textAlign = style.textAlign;
+  }
   return out;
+}
+
+export function getStatusStages(field: FieldDef): WorkflowStage[] {
+  const configured = field.options?.statusStages;
+  if (Array.isArray(configured) && configured.length > 0) {
+    return configured;
+  }
+  return [
+    { label: 'To Do', color: '#64748b', category: 'todo' },
+    { label: 'In Progress', color: '#1d5ce0', category: 'in_progress' },
+    { label: 'Review', color: '#b45309', category: 'in_progress' },
+    { label: 'Done', color: '#15803d', category: 'done' },
+  ];
+}
+
+export function getStatusStageColor(field: FieldDef, label: string): string {
+  const stages = getStatusStages(field);
+  const found = stages.find((s) => s.label === label);
+  return found?.color || CHOICE_DOT_COLORS[label] || '#64748b';
 }
 
 /**

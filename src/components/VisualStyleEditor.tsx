@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { RotateCcw } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, RotateCcw } from 'lucide-react';
 import { FieldVisualStyle } from '../types/database';
 
 interface VisualStyleEditorProps {
@@ -143,6 +143,37 @@ export function VisualStyleEditor({
             <option value="semibold">Semibold (600)</option>
             <option value="bold">Bold (700)</option>
           </select>
+        </div>
+      </div>
+
+      {/* Alignment */}
+      <div>
+        <label className={LABEL_CLS}>Alignment</label>
+        <div className="grid grid-cols-4 gap-1">
+          {([
+            { id: '', label: 'Default', icon: null },
+            { id: 'start', label: 'Start', icon: AlignLeft },
+            { id: 'center', label: 'Center', icon: AlignCenter },
+            { id: 'end', label: 'End', icon: AlignRight },
+          ] as const).map((opt) => {
+            const active = (style.textAlign || '') === opt.id;
+            const Icon = opt.icon;
+            return (
+              <button
+                key={opt.id || 'default'}
+                type="button"
+                onClick={() => patch({ textAlign: opt.id ? opt.id : undefined })}
+                className={`h-8 px-2 rounded-lg border text-[11.5px] font-medium inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 

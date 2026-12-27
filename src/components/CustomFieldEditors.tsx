@@ -464,14 +464,17 @@ export function RatingField({
   onChange,
   min = 1,
   max = 5,
+  labels,
   disabled,
 }: {
   value: string;
   onChange: (next: string) => void;
   min?: number;
   max?: number;
+  labels?: Record<number, string>;
   disabled?: boolean;
 }) {
+  const [hovered, setHovered] = React.useState<number | null>(null);
   const current = value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
   const starCount = Math.min(10, Math.max(1, Math.round(max - min + 1)));
   const useStars = min >= 0 && max <= 10 && Number.isInteger(min) && Number.isInteger(max);
@@ -490,18 +493,24 @@ export function RatingField({
     );
   }
 
+  const displayVal = hovered !== null ? hovered : current;
+  const activeLabel = displayVal !== null ? (labels?.[displayVal] || '').trim() : '';
+
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div className="flex flex-wrap items-center gap-1" onMouseLeave={() => setHovered(null)}>
       {Array.from({ length: starCount }, (_, i) => {
         const val = min + i;
-        const active = current !== null && val <= current;
+        const active = (hovered !== null ? val <= hovered : current !== null && val <= current);
+        const starLabel = (labels?.[val] || '').trim();
         return (
           <button
             key={val}
             type="button"
             disabled={disabled}
+            onMouseEnter={() => setHovered(val)}
             onClick={() => onChange(String(val))}
-            aria-label={`Rate ${val} out of ${max}`}
+            title={starLabel ? `${val} — ${starLabel}` : `Rate ${val} out of ${max}`}
+            aria-label={starLabel ? `Rate ${val} (${starLabel}) out of ${max}` : `Rate ${val} out of ${max}`}
             className={`p-1 rounded cursor-pointer disabled:opacity-40 ${
               active ? 'text-[#c98a10]' : 'text-[#cbc6bc] hover:text-[#9c8c68]'
             }`}
@@ -511,7 +520,8 @@ export function RatingField({
         );
       })}
       <span className="ml-2 text-xs font-mono text-[#5b6270]">
-        {current !== null ? `${current} / ${max}` : 'Unrated'}
+        {displayVal !== null ? `${displayVal} / ${max}` : 'Unrated'}
+        {activeLabel ? ` · ${activeLabel}` : ''}
       </span>
     </div>
   );

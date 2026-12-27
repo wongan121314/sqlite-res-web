@@ -21,6 +21,9 @@ import {
   Info,
   KeyRound,
   LayoutDashboard,
+  Cloud,
+  CloudOff,
+  Loader2,
 } from 'lucide-react';
 import { LibraryDef, RecordRow } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
@@ -40,6 +43,10 @@ interface WorkspaceSidebarProps {
   onSelectLibrary: (libraryId: string) => void;
   onOpenNewLibrary: () => void;
   onToggleDarkMode: () => void;
+  driveConnected?: boolean;
+  driveSyncing?: boolean;
+  driveSyncStatus?: 'idle' | 'syncing' | 'synced' | 'expired' | 'error';
+  driveLastSynced?: string | null;
 }
 
 export function WorkspaceSidebar({
@@ -54,10 +61,18 @@ export function WorkspaceSidebar({
   onSelectLibrary,
   onOpenNewLibrary,
   onToggleDarkMode,
+  driveConnected = false,
+  driveSyncing = false,
+  driveSyncStatus = 'idle',
+  driveLastSynced = null,
 }: WorkspaceSidebarProps) {
   const [query, setQuery] = useState('');
-  const [customOpen, setCustomOpen] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [starterOpen, setStarterOpen] = useState(true);
+
+  const toggleGroup = (groupName: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }));
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -70,8 +85,78 @@ export function WorkspaceSidebar({
     );
   }, [libraries, query]);
 
-  const myLibraries = useMemo(() => filtered.filter((l) => !l.isStarter), [filtered]);
+  const customGroups = useMemo(() => {
+    const map = new Map<string, LibraryDef[]>();
+    filtered
+      .filter((l) => !l.isStarter)
+      .forEach((l) => {
+        const g = (l.group || '').trim() || 'My Libraries';
+        if (!map.has(g)) map.set(g, []);
+        map.get(g)!.push(l);
+      });
+    // Ensure "My Libraries" appears first if present or if no custom libraries exist
+    const entries = Array.from(map.entries());
+    entries.sort(([a], [b]) => {
+      if (a === 'My Libraries') return -1;
+      if (b === 'My Libraries') return 1;
+      return a.localeCompare(b);
+    });
+    if (entries.length === 0) {
+      entries.push(['My Libraries', []]);
+    }
+    return entries;
+  }, [filtered]);
+
   const starterLibraries = useMemo(() => filtered.filter((l) => Boolean(l.isStarter)), [filtered]);
+
+  const syncTooltip = useMemo(() => {
+    if (driveSyncing || driveSyncStatus === 'syncing') return 'Syncing to Google Drive…';
+    if (driveSyncStatus === 'error') return 'Sync error — check Settings';
+    if (driveSyncStatus === 'expired') return 'Sync paused — reconnect in Settings';
+    if (driveConnected) {
+      return driveLastSynced
+        ? `Sync active · last synced ${new Date(driveLastSynced).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        : 'Sync active';
+    }
+    return 'Local only (sync inactive)';
+  }, [driveConnected, driveSyncing, driveSyncStatus, driveLastSynced]);
+
+  const renderSyncIndicator = () => {
+    if (driveSyncing || driveSyncStatus === 'syncing') {
+      return (
+        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+          <Loader2 className="w-3 h-3 animate-spin text-[#1d5ce0] dark:text-[#4f8bff]" />
+        </span>
+      );
+    }
+    if (driveSyncStatus === 'error' || driveSyncStatus === 'expired') {
+      return (
+        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+          <CloudOff className="w-3 h-3 text-amber-500" />
+        </span>
+      );
+    }
+    if (driveConnected) {
+      return (
+        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+          <Cloud
+            className={`w-3 h-3 ${
+              driveSyncStatus === 'synced'
+                ? 'text-emerald-500'
+                : 'text-[#1d5ce0] dark:text-[#4f8bff]'
+            }`}
+          />
+        </span>
+      );
+    }
+    return (
+      <span
+        title={syncTooltip}
+        aria-label={syncTooltip}
+        className="w-1.5 h-1.5 rounded-full bg-[#cbd5e1] dark:bg-[#475569] shrink-0"
+      />
+    );
+  };
 
   const navItemClass = (isActive: boolean) =>
     `w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
@@ -117,6 +202,7 @@ export function WorkspaceSidebar({
             aria-label="Locked against deletion"
           />
         )}
+        {renderSyncIndicator()}
         <span className="text-[11px] font-mono tabular-nums text-[#667085] dark:text-[#64748b] shrink-0">
           {count}
         </span>
@@ -237,50 +323,63 @@ export function WorkspaceSidebar({
           </button>
         </div>
 
-        {/* My Libraries (User-created) */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between px-1">
-            <button
-              type="button"
-              onClick={() => setCustomOpen((o) => !o)}
-              className="flex items-center gap-1 text-[11.5px] font-semibold text-[#667085] dark:text-[#94a3b8] hover:text-[#101828] dark:hover:text-[#f1f5f9] cursor-pointer"
-            >
-              {customOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              <span>My Libraries</span>
-              <span className="font-mono text-[10.5px] ml-1 text-[#98a2b3]">{myLibraries.length}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenNewLibrary();
-                onCloseMobile();
-              }}
-              className="p-1 rounded hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] text-[#475467] dark:text-[#94a3b8] cursor-pointer"
-              title="Create new library"
-              aria-label="Create new library"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          {customOpen && (
-            <div className="space-y-0.5 pt-0.5">
-              {myLibraries.length > 0 ? (
-                myLibraries.map(renderLibraryRow)
-              ) : (
+        {/* Custom Library Groups */}
+        {customGroups.map(([groupName, groupLibs], idx) => {
+          const isOpen = !collapsedGroups[groupName];
+          return (
+            <div key={groupName} className="space-y-1">
+              <div className="flex items-center justify-between px-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    onOpenNewLibrary();
-                    onCloseMobile();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg border border-dashed border-[#d0d5dd] dark:border-[#323e56] text-[12px] text-[#667085] dark:text-[#94a3b8] hover:border-[#1d5ce0] hover:text-[#1d5ce0] transition-colors cursor-pointer"
+                  onClick={() => toggleGroup(groupName)}
+                  className="flex items-center gap-1 text-[11.5px] font-semibold text-[#667085] dark:text-[#94a3b8] hover:text-[#101828] dark:hover:text-[#f1f5f9] cursor-pointer min-w-0"
                 >
-                  + Create your first library
+                  {isOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{groupName}</span>
+                  <span className="font-mono text-[10.5px] ml-1 text-[#98a2b3] shrink-0">
+                    {groupLibs.length}
+                  </span>
                 </button>
+                {idx === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenNewLibrary();
+                      onCloseMobile();
+                    }}
+                    className="p-1 rounded hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] text-[#475467] dark:text-[#94a3b8] cursor-pointer shrink-0"
+                    title="Create new library"
+                    aria-label="Create new library"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              {isOpen && (
+                <div className="space-y-0.5 pt-0.5">
+                  {groupLibs.length > 0 ? (
+                    groupLibs.map(renderLibraryRow)
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenNewLibrary();
+                        onCloseMobile();
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg border border-dashed border-[#d0d5dd] dark:border-[#323e56] text-[12px] text-[#667085] dark:text-[#94a3b8] hover:border-[#1d5ce0] hover:text-[#1d5ce0] transition-colors cursor-pointer"
+                    >
+                      + Create your first library
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
+          );
+        })}
 
         {/* Starter Libraries */}
         <div className="space-y-1">

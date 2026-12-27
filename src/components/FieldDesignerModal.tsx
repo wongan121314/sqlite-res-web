@@ -30,7 +30,9 @@ import {
   NumberValidationOp,
   ViewMode,
   VisibilityOp,
+  WorkflowStage,
   fieldStyleToCss,
+  getStatusStages,
   isContainerLayoutType,
   isLayoutFieldType,
   slugifyKey,
@@ -1484,52 +1486,326 @@ export function FieldDesignerModal({
                           />
                           Auto-increment on new records
                         </label>
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(selectedField.options?.usePreviousValue)}
-                            onChange={(e) =>
-                              updateFieldOptions(selectedField.id, {
-                                usePreviousValue: e.target.checked,
-                              })
-                            }
-                            className="accent-[var(--accent)]"
-                          />
-                          Pre-fill with previous record value
-                        </label>
                       </div>
                     </div>
                   )}
 
                   {/* RATING */}
                   {selectedField.type === 'rating' && (
-                    <div className="pt-3 border-t border-[var(--border-subtle)] grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Min</label>
-                        <input
-                          type="number"
-                          value={selectedField.options?.min ?? 1}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, { min: Number(e.target.value) })
-                          }
-                          className={`${INPUT_SM} font-mono`}
-                        />
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">Min</label>
+                          <input
+                            type="number"
+                            value={selectedField.options?.min ?? 1}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { min: Number(e.target.value) })
+                            }
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">Max</label>
+                          <input
+                            type="number"
+                            min="2"
+                            max="10"
+                            value={selectedField.options?.max ?? 5}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { max: Number(e.target.value) })
+                            }
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Max</label>
-                        <input
-                          type="number"
-                          min="2"
-                          max="10"
-                          value={selectedField.options?.max ?? 5}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, { max: Number(e.target.value) })
-                          }
-                          className={`${INPUT_SM} font-mono`}
-                        />
-                      </div>
+                      {(() => {
+                        const minVal = selectedField.options?.min ?? 1;
+                        const maxVal = selectedField.options?.max ?? 5;
+                        const count = Math.round(maxVal - minVal + 1);
+                        if (!Number.isInteger(minVal) || !Number.isInteger(maxVal) || count < 1 || count > 10) {
+                          return null;
+                        }
+                        const currentLabels = selectedField.options?.ratingLabels || {};
+                        return (
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5">
+                              <span>Star Labels</span>
+                              <InfoTooltip text="Optional label shown beside and on hover for each star rating value." />
+                            </div>
+                            <div className="space-y-1">
+                              {Array.from({ length: count }, (_, i) => {
+                                const starNum = minVal + i;
+                                return (
+                                  <div key={starNum} className="flex items-center gap-2">
+                                    <span className="w-12 text-[11.5px] font-mono text-[var(--text-muted)] shrink-0">
+                                      {starNum} ★
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={currentLabels[starNum] || ''}
+                                      onChange={(e) => {
+                                        const nextLabels: Record<number, string> = { ...currentLabels };
+                                        if (e.target.value) nextLabels[starNum] = e.target.value;
+                                        else delete nextLabels[starNum];
+                                        updateFieldOptions(selectedField.id, { ratingLabels: nextLabels });
+                                      }}
+                                      placeholder={`Label for ${starNum} star${starNum === 1 ? '' : 's'}...`}
+                                      className={INPUT_SM}
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
+
+                  {/* STATUS / WORKFLOW */}
+                  {selectedField.type === 'status' && (() => {
+                    const stages = getStatusStages(selectedField);
+                    const setStages = (next: WorkflowStage[]) =>
+                      updateFieldOptions(selectedField.id, { statusStages: next });
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5">
+                            <span>Workflow Stages</span>
+                            <InfoTooltip text="Define ordered status stages with colors and categories. Enable strict flow to restrict stage jumps." />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStages([
+                                ...stages,
+                                { label: `Stage ${stages.length + 1}`, color: '#1d5ce0', category: 'in_progress' },
+                              ])
+                            }
+                            className="h-6 px-2 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" /> Add stage
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {stages.map((st, idx) => (
+                            <div key={`stage-${idx}`} className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={st.color || '#64748b'}
+                                onChange={(e) =>
+                                  setStages(
+                                    stages.map((s, i) => (i === idx ? { ...s, color: e.target.value } : s))
+                                  )
+                                }
+                                className="w-7 h-7 rounded border border-[var(--border-default)] bg-transparent cursor-pointer shrink-0"
+                                title="Stage color"
+                              />
+                              <input
+                                type="text"
+                                value={st.label}
+                                onChange={(e) =>
+                                  setStages(
+                                    stages.map((s, i) => (i === idx ? { ...s, label: e.target.value } : s))
+                                  )
+                                }
+                                placeholder="Stage name"
+                                className={`${INPUT_SM} flex-1 min-w-0`}
+                              />
+                              <select
+                                value={st.category || 'in_progress'}
+                                onChange={(e) =>
+                                  setStages(
+                                    stages.map((s, i) =>
+                                      i === idx
+                                        ? { ...s, category: e.target.value as WorkflowStage['category'] }
+                                        : s
+                                    )
+                                  )
+                                }
+                                className="h-8 px-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] shrink-0"
+                                aria-label="Stage category"
+                              >
+                                <option value="todo">To Do</option>
+                                <option value="in_progress">Active</option>
+                                <option value="blocked">Blocked</option>
+                                <option value="done">Done</option>
+                              </select>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => {
+                                  const copy = [...stages];
+                                  [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                                  setStages(copy);
+                                }}
+                                className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] disabled:opacity-30 cursor-pointer shrink-0"
+                                title="Move up"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === stages.length - 1}
+                                onClick={() => {
+                                  const copy = [...stages];
+                                  [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
+                                  setStages(copy);
+                                }}
+                                className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] disabled:opacity-30 cursor-pointer shrink-0"
+                                title="Move down"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={stages.length <= 1}
+                                onClick={() => setStages(stages.filter((_, i) => i !== idx))}
+                                className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:opacity-30 cursor-pointer shrink-0"
+                                title="Remove stage"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.statusStrictFlow)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { statusStrictFlow: e.target.checked })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Enforce step-by-step workflow transitions</span>
+                          <InfoTooltip text="When enabled, records can only move one stage forward or backward at a time." />
+                        </label>
+                      </div>
+                    );
+                  })()}
+
+                  {/* REPEATING GROUP / SUBFORM */}
+                  {selectedField.type === 'subform' && (() => {
+                    const sourceLibId = selectedField.options?.subformLibraryId || '';
+                    const sourceLib = allLibraries.find((l) => l.id === sourceLibId);
+                    const sourceFields = sourceLib
+                      ? sourceLib.fields.filter(
+                          (f) =>
+                            !isLayoutFieldType(f.type) &&
+                            !['formula', 'lookup', 'rollup', 'subform'].includes(f.type)
+                        )
+                      : [];
+                    const selectedCols = selectedField.options?.subformColumns || [];
+                    const repeatable = selectedField.options?.subformRepeatable !== false;
+
+                    const toggleCol = (key: string) => {
+                      const next = selectedCols.includes(key)
+                        ? selectedCols.filter((k) => k !== key)
+                        : [...selectedCols, key];
+                      updateFieldOptions(selectedField.id, { subformColumns: next });
+                    };
+
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5">
+                          <span>Subform Settings</span>
+                          <InfoTooltip text="Choose a source table and the columns to display inline inside this record. Toggle repetition off to show only a single entry." />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Source table / library
+                          </label>
+                          <select
+                            value={sourceLibId}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                subformLibraryId: e.target.value || undefined,
+                                subformColumns: [],
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="">— Select source table —</option>
+                            {allLibraries.map((lib) => (
+                              <option key={lib.id} value={lib.id}>
+                                {lib.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={repeatable}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, { subformRepeatable: e.target.checked })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Enable repetition (allow multiple rows)</span>
+                          <InfoTooltip text="When unchecked, only a single inline entry is shown in the form." />
+                        </label>
+
+                        {sourceLib && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                              <span>Columns to display ({selectedCols.length || 'auto'})</span>
+                              {sourceFields.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateFieldOptions(selectedField.id, {
+                                      subformColumns:
+                                        selectedCols.length === sourceFields.length
+                                          ? []
+                                          : sourceFields.map((f) => f.key),
+                                    })
+                                  }
+                                  className="text-[var(--accent)] hover:underline cursor-pointer"
+                                >
+                                  {selectedCols.length === sourceFields.length ? 'Clear' : 'Select all'}
+                                </button>
+                              )}
+                            </div>
+                            <div className="max-h-40 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 space-y-1">
+                              {sourceFields.length === 0 ? (
+                                <div className="text-[11.5px] text-[var(--text-faint)] py-1">
+                                  No editable columns in this table.
+                                </div>
+                              ) : (
+                                sourceFields.map((f) => (
+                                  <label
+                                    key={f.id}
+                                    className="flex items-center gap-2 text-[12px] text-[var(--text-primary)] cursor-pointer py-0.5"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedCols.includes(f.key)}
+                                      onChange={() => toggleCol(f.key)}
+                                      className="accent-[var(--accent)]"
+                                    />
+                                    <span className="truncate">{f.label}</span>
+                                    <span className="ml-auto text-[10px] font-mono text-[var(--text-faint)]">
+                                      {f.type}
+                                    </span>
+                                  </label>
+                                ))
+                              )}
+                            </div>
+                            <p className="text-[10.5px] text-[var(--text-faint)]">
+                              Leave empty to automatically show the first 4 columns.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* BOOLEAN (internal type: checkbox) */}
                   {selectedField.type === 'checkbox' && (
@@ -2075,7 +2351,7 @@ export function FieldDesignerModal({
                   )}
 
                   {/* TEXT / MARKDOWN / INPUT TILES */}
-                  {['text', 'textarea', 'email', 'url', 'tel', 'barcode'].includes(selectedField.type) && (
+                  {['text', 'textarea', 'email', 'url', 'tel', 'barcode', 'list', 'select', 'multiselect', 'radio', 'checkbox_group'].includes(selectedField.type) && (
                     <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 text-[12px] text-[var(--text-secondary)]">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                         Input Tiles &amp; Formatting
@@ -2110,36 +2386,77 @@ export function FieldDesignerModal({
                           <InfoTooltip text="Allows bold, lists, links, and headings with a quick preview modal." />
                         </label>
                       )}
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedField.options?.enableVoiceInput !== false}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, {
-                              enableVoiceInput: e.target.checked,
-                            })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        <span>Show voice-to-text microphone tile</span>
-                        <InfoTooltip text="Adds a dictation microphone button inside the form field." />
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedField.options?.enableColorTile)}
-                          onChange={(e) =>
-                            updateFieldOptions(selectedField.id, {
-                              enableColorTile: e.target.checked,
-                            })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        <span>Show optional color picker tile</span>
-                        <InfoTooltip text="Adds a quick hex color swatch picker beside the input." />
-                      </label>
+                      {['text', 'textarea', 'email', 'url', 'tel', 'barcode'].includes(selectedField.type) && (
+                        <>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedField.options?.enableVoiceInput !== false}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableVoiceInput: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show voice-to-text microphone tile</span>
+                            <InfoTooltip text="Adds a dictation microphone button inside the form field." />
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.enableColorTile)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableColorTile: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show optional color picker tile</span>
+                            <InfoTooltip text="Adds a quick hex color swatch picker beside the input." />
+                          </label>
+                        </>
+                      )}
+                      {['text', 'textarea', 'list', 'select', 'multiselect', 'radio', 'checkbox_group'].includes(selectedField.type) && (
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.enableIconTile)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableIconTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show icon tile picker</span>
+                          <InfoTooltip text="Adds a quick icon/symbol picker button beside this field to insert or tag icons while entering data." />
+                        </label>
+                      )}
                     </div>
                   )}
+
+                  {/* UNIVERSAL DEFAULT IS PREVIOUS VALUE */}
+                  {!isLayoutFieldType(selectedField.type) &&
+                    !['formula', 'lookup', 'rollup'].includes(selectedField.type) && (
+                      <div className="pt-3 border-t border-[var(--border-subtle)]">
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.usePreviousValue)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                usePreviousValue: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Default is previous value</span>
+                          <InfoTooltip text="Automatically pre-fill this field on new records using the value from the most recently created record." />
+                        </label>
+                      </div>
+                    )}
 
                   {/* VALIDATION, DEFAULTS, PREFIX/SUFFIX, AUTO-GEN, AUTOCOMPLETE, CUSTOM CSS */}
                   {!['formula', 'lookup', 'rollup', 'file', 'camera', 'audio', 'video', 'signature'].includes(

@@ -8,6 +8,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Bookmark,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -50,6 +51,8 @@ import {
   formatNumberDisplay,
   getBooleanLabels,
   getChoicesForField,
+  getStatusStageColor,
+  getStatusStages,
   getTitleField,
   isIsoDateLike,
   isLayoutFieldType,
@@ -59,6 +62,7 @@ import {
   summarizeRecordTitle,
   uid,
 } from '../types/database';
+import { parseSubformEntries } from './WorkflowSubformEditors';
 import { loadAttachmentBlob } from '../utils/persistence';
 import { getDisplayAttachmentName } from '../utils/attachmentFetcher';
 import { evaluateSafeFormula, formatDuration } from '../utils/safeFormula';
@@ -147,6 +151,9 @@ export function resolveFieldDisplayValue(
 }
 
 function getChoiceDotColor(field: FieldDef, value: string): string {
+  if (field.type === 'status') {
+    return getStatusStageColor(field, value);
+  }
   return field.options?.choiceColors?.[value] || CHOICE_DOT_COLORS[value] || '#667085';
 }
 
@@ -590,39 +597,132 @@ function CompactCell({
     );
   }
 
+  if (field.type === 'status') {
+    const stages = getStatusStages(field);
+    const hasVal = raw !== null && raw !== undefined && raw !== '';
+    const text = hasVal ? String(raw) : '';
+    const color = hasVal ? getStatusStageColor(field, text) : '#94a3b8';
+
+    if (canDirectEdit) {
+      return (
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (stages.length === 0) return;
+            const idx = hasVal ? stages.findIndex((s) => s.label === text) : -1;
+            const next = stages[(idx + 1) % stages.length];
+            onUpdateRecordField?.(row.__id, field.key, next.label);
+          }}
+          style={{
+            backgroundColor: hasVal ? `${color}18` : 'transparent',
+            borderColor: `${color}55`,
+            color: hasVal ? color : 'var(--text-faint)',
+            ...customStyle,
+          }}
+          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[12px] font-semibold hover:opacity-85 transition-opacity whitespace-nowrap cursor-pointer"
+          title="Click to advance workflow stage"
+        >
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+          <span>{hasVal ? text : 'Set stage…'}</span>
+        </button>
+      );
+    }
+
+    if (!hasVal) return <span className="text-[var(--text-faint)]">—</span>;
+    return (
+      <span
+        style={{
+          backgroundColor: `${color}18`,
+          borderColor: `${color}55`,
+          color,
+          ...customStyle,
+        }}
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[12px] font-semibold whitespace-nowrap"
+      >
+        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+        <span>{text}</span>
+      </span>
+    );
+  }
+
+  if (field.type === 'subform') {
+    const entries = parseSubformEntries(raw);
+    const repeatable = field.options?.subformRepeatable !== false;
+    if (entries.length === 0) {
+      return <span className="text-[var(--text-faint)]">—</span>;
+    }
+    const targetLib = allLibraries.find((l) => l.id === field.options?.subformLibraryId);
+    const firstSummary = Object.entries(entries[0])
+      .filter(([k, v]) => k !== '__rowId' && String(v).trim())
+      .slice(0, 2)
+      .map(([, v]) => String(v))
+      .join(' · ');
+    return (
+      <span
+        style={customStyle}
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--text-secondary)] max-w-[200px]"
+        title={firstSummary || (targetLib ? `${targetLib.name}` : 'Subform entries')}
+      >
+        <span className="font-mono font-semibold text-[var(--text-primary)]">{entries.length}</span>
+        <span className="truncate">
+          {repeatable
+            ? entries.length === 1
+              ? targetLib?.singularName || 'entry'
+              : `${targetLib?.name || 'entries'}`
+            : firstSummary || 'entry'}
+        </span>
+      </span>
+    );
+  }
+
   if (field.type === 'rating' && canDirectEdit) {
     const num = Math.max(0, Math.round(Number(raw) || 0));
     const max = field.options?.max ?? 5;
+    const labels = field.options?.ratingLabels;
+    const activeLbl = num > 0 ? (labels?.[num] || '').trim() : '';
     return (
       <span
         onPointerDown={stopBubble}
         onMouseDown={stopBubble}
         onClick={stopBubble}
         className="inline-flex items-center gap-0.5 text-[12.5px]"
-        title={`Click a star to rate (${num} / ${max})`}
+        title={`Click a star to rate (${num} / ${max}${activeLbl ? ` · ${activeLbl}` : ''})`}
       >
-        {Array.from({ length: Math.min(max, 5) }).map((_, i) => (
-          <button
-            key={i}
-            type="button"
-            onPointerDown={stopBubble}
-            onMouseDown={stopBubble}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              const target = i + 1;
-              onUpdateRecordField?.(row.__id, field.key, target === num ? 0 : target);
-            }}
-            className="p-0.5 cursor-pointer hover:scale-110 transition-transform"
-            aria-label={`Set ${field.label} to ${i + 1}`}
-          >
-            <Star
-              className={`w-3.5 h-3.5 ${
-                i < num ? 'fill-amber-400 text-amber-400' : 'text-[var(--border-strong)]'
-              }`}
-            />
-          </button>
-        ))}
+        {Array.from({ length: Math.min(max, 5) }).map((_, i) => {
+          const val = i + 1;
+          const starLbl = (labels?.[val] || '').trim();
+          return (
+            <button
+              key={i}
+              type="button"
+              onPointerDown={stopBubble}
+              onMouseDown={stopBubble}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onUpdateRecordField?.(row.__id, field.key, val === num ? 0 : val);
+              }}
+              title={starLbl ? `${val} — ${starLbl}` : `${val} / ${max}`}
+              className="p-0.5 cursor-pointer hover:scale-110 transition-transform"
+              aria-label={`Set ${field.label} to ${val}${starLbl ? ` (${starLbl})` : ''}`}
+            >
+              <Star
+                className={`w-3.5 h-3.5 ${
+                  i < num ? 'fill-amber-400 text-amber-400' : 'text-[var(--border-strong)]'
+                }`}
+              />
+            </button>
+          );
+        })}
+        {activeLbl && (
+          <span className="ml-1 text-[11px] text-[var(--text-muted)] truncate max-w-[90px]">
+            {activeLbl}
+          </span>
+        )}
       </span>
     );
   }
@@ -897,8 +997,13 @@ function CompactCell({
   if (field.type === 'rating') {
     const num = Math.max(0, Math.round(Number(raw) || 0));
     const max = field.options?.max ?? 5;
+    const activeLbl = num > 0 ? (field.options?.ratingLabels?.[num] || '').trim() : '';
     return (
-      <span className="inline-flex items-center gap-0.5 text-[12.5px]" title={`${num} / ${max}`}>
+      <span
+        style={customStyle}
+        className="inline-flex items-center gap-0.5 text-[12.5px]"
+        title={`${num} / ${max}${activeLbl ? ` · ${activeLbl}` : ''}`}
+      >
         {Array.from({ length: Math.min(max, 5) }).map((_, i) => (
           <Star
             key={i}
@@ -910,6 +1015,11 @@ function CompactCell({
         {max > 5 && (
           <span className="ml-1 font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
             {num}/{max}
+          </span>
+        )}
+        {activeLbl && (
+          <span className="ml-1 text-[11px] text-[var(--text-muted)] truncate max-w-[90px]">
+            {activeLbl}
           </span>
         )}
       </span>
@@ -1445,6 +1555,68 @@ function ViewToolbar({
 }) {
   const [filterOpen, setFilterOpen] = useState(false);
   const [colOpen, setColOpen] = useState(false);
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [presetName, setPresetName] = useState('');
+
+  type ViewPreset = {
+    id: string;
+    name: string;
+    search: string;
+    filters: FilterCondition[];
+    sort: SortRule | null;
+  };
+  const presetStorageKey = `fb_v2_presets_${library.id}`;
+  const [presets, setPresets] = useState<ViewPreset[]>(() => {
+    try {
+      const raw = localStorage.getItem(presetStorageKey);
+      return raw ? (JSON.parse(raw) as ViewPreset[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(presetStorageKey);
+      setPresets(raw ? (JSON.parse(raw) as ViewPreset[]) : []);
+    } catch {
+      setPresets([]);
+    }
+  }, [presetStorageKey]);
+
+  const persistPresets = (next: ViewPreset[]) => {
+    setPresets(next);
+    try {
+      localStorage.setItem(presetStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
+  const handleSavePreset = () => {
+    const clean = presetName.trim();
+    if (!clean) return;
+    const newPreset: ViewPreset = {
+      id: uid('prs'),
+      name: clean,
+      search,
+      filters,
+      sort,
+    };
+    persistPresets([newPreset, ...presets.filter((p) => p.name.toLowerCase() !== clean.toLowerCase())]);
+    setPresetName('');
+  };
+
+  const handleApplyPreset = (p: ViewPreset) => {
+    onSearchChange(p.search || '');
+    onFiltersChange(Array.isArray(p.filters) ? p.filters : []);
+    onSortChange(p.sort || null);
+    setPresetOpen(false);
+  };
+
+  const handleDeletePreset = (id: string) => {
+    persistPresets(presets.filter((p) => p.id !== id));
+  };
 
   const addFilter = () => {
     const first = library.fields.find((f) => !isLayoutFieldType(f.type));
@@ -1515,6 +1687,91 @@ function ViewToolbar({
             >
               {sort.dir === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
             </button>
+          )}
+        </div>
+
+        {/* Presets control */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setPresetOpen((o) => !o)}
+            className={`h-8 px-2.5 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+              presetOpen || presets.length > 0
+                ? 'border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Save or apply filter & sort presets"
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+            <span>Presets</span>
+            {presets.length > 0 && (
+              <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                {presets.length}
+              </span>
+            )}
+          </button>
+          {presetOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setPresetOpen(false)} />
+              <div className="absolute left-0 top-9 z-30 w-64 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-lg p-2.5 space-y-2">
+                <div className="text-[11.5px] font-semibold text-[var(--text-secondary)] px-0.5">
+                  View presets
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={presetName}
+                    onChange={(e) => setPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSavePreset();
+                      }
+                    }}
+                    placeholder="Preset name..."
+                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={!presetName.trim()}
+                    onClick={handleSavePreset}
+                    className="h-8 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[11.5px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
+                <div className="max-h-52 overflow-y-auto space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                  {presets.length === 0 ? (
+                    <div className="text-[11.5px] text-[var(--text-faint)] px-1 py-2">
+                      Save your current search, filters, and sort order for one-click reuse.
+                    </div>
+                  ) : (
+                    presets.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center gap-1 rounded-lg hover:bg-[var(--bg-hover)] px-1.5 py-1"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleApplyPreset(p)}
+                          className="flex-1 min-w-0 text-left text-[12.5px] text-[var(--text-primary)] truncate cursor-pointer"
+                        >
+                          {p.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePreset(p.id)}
+                          className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                          title="Delete preset"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </>
           )}
         </div>
 
@@ -2179,7 +2436,10 @@ export function LibraryKanbanView({
   const [previewAsset, setPreviewAsset] = useState<{ asset: MediaAsset; label: string } | null>(null);
   const [previewMd, setPreviewMd] = useState<{ title: string; content: string; row: RecordRow } | null>(null);
 
-  const selectFields = useMemo(() => library.fields.filter((f) => f.type === 'select'), [library.fields]);
+  const selectFields = useMemo(
+    () => library.fields.filter((f) => f.type === 'select' || f.type === 'status'),
+    [library.fields]
+  );
   const [selectedGroupKey, setSelectedGroupKey] = useState<string>(
     library.kanbanFieldKey || selectFields[0]?.key || ''
   );
@@ -2208,16 +2468,19 @@ export function LibraryKanbanView({
       <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
         <SlidersHorizontal className="w-9 h-9 text-[var(--text-faint)] mb-3" />
         <p className="text-[15px] font-semibold text-[var(--text-primary)] mb-1">
-          No Single Choice field for Board grouping
+          No Single Choice or Status field for Board grouping
         </p>
         <p className="text-[13px] text-[var(--text-muted)] max-w-sm">
-          Open Design Mode to add a Single Choice field (such as Status or Stage) to organize records into Kanban columns.
+          Open Design Mode to add a Status / Workflow or Single Choice field to organize records into Kanban columns.
         </p>
       </div>
     );
   }
 
-  const choices = getChoicesForField(groupField);
+  const choices =
+    groupField.type === 'status'
+      ? getStatusStages(groupField).map((s) => s.label)
+      : getChoicesForField(groupField);
   const columns = [...choices];
   const hasUncategorized = filtered.some((r) => {
     const v = String(r[groupField.key] ?? '').trim();
