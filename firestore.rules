@@ -1,0 +1,475 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -----------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
+        && request.auth.token.email.size() <= 254;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() > 0
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMemberKey(key) {
+      return key is string
+        && key.size() > 0
+        && key.size() <= 256
+        && key.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(val) {
+      return val is string
+        && val.size() >= 3
+        && val.size() <= 254
+        && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    // Deterministic bijective email-to-document-ID encoding matching client helper
+    function emailToKey(email) {
+      return email.lower()
+        .replace('_', '__')
+        .replace('@', '_a_')
+        .replace('[.]', '_d_')
+        .replace('[+]', '_p_')
+        .replace('%', '_c_');
+    }
+
+    function myEmailKey() {
+      return emailToKey(request.auth.token.email);
+    }
+
+    // -----------------------------------------------------------------------
+    // Relational / RBAC Helpers (Master Gate)
+    // -----------------------------------------------------------------------
+    function libraryPath(libraryId) {
+      return /databases/$(database)/documents/sharedLibraries/$(libraryId);
+    }
+
+    function memberPath(libraryId, memberKey) {
+      return /databases/$(database)/documents/sharedLibraries/$(libraryId)/members/$(memberKey);
+    }
+
+    function userIndexPath(memberKey, libraryId) {
+      return /databases/$(database)/documents/userSharedIndex/$(memberKey)/libraries/$(libraryId);
+    }
+
+    function libraryExists(libraryId) {
+      return exists(libraryPath(libraryId));
+    }
+
+    function libraryDoc(libraryId) {
+      return get(libraryPath(libraryId));
+    }
+
+    function isLibraryOwner(libraryId) {
+      return isVerifiedUser()
+        && libraryExists(libraryId)
+        && libraryDoc(libraryId).data.ownerUid == request.auth.uid;
+    }
+
+    function myMemberExists(libraryId) {
+      return isVerifiedUser() && exists(memberPath(libraryId, myEmailKey()));
+    }
+
+    function myMemberData(libraryId) {
+      return get(memberPath(libraryId, myEmailKey())).data;
+    }
+
+    function canViewLibrary(libraryId) {
+      return isLibraryOwner(libraryId)
+        || (myMemberExists(libraryId) && myMemberData(libraryId).canView == true);
+    }
+
+    function canAddRecord(libraryId) {
+      return isLibraryOwner(libraryId)
+        || (myMemberExists(libraryId)
+            && myMemberData(libraryId).canView == true
+            && myMemberData(libraryId).canAdd == true);
+    }
+
+    function canEditRecord(libraryId) {
+      return isLibraryOwner(libraryId)
+        || (myMemberExists(libraryId)
+            && myMemberData(libraryId).canView == true
+            && myMemberData(libraryId).canEdit == true);
+    }
+
+    function canDeleteRecord(libraryId) {
+      return isLibraryOwner(libraryId)
+        || (myMemberExists(libraryId)
+            && myMemberData(libraryId).canView == true
+            && myMemberData(libraryId).canDelete == true);
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -----------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && data.email.lower() == request.auth.token.email.lower()
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedLibrary(data, libraryId) {
+      return data.keys().hasAll([
+          'libraryId', 'ownerUid', 'ownerEmail', 'ownerName',
+          'name', 'singularName', 'description', 'icon', 'color',
+          'fields', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'libraryId', 'ownerUid', 'ownerEmail', 'ownerName',
+          'name', 'singularName', 'description', 'icon', 'color',
+          'group', 'fields', 'structureLocked', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.libraryId)
+        && data.libraryId == libraryId
+        && isValidId(data.ownerUid)
+        && isValidEmail(data.ownerEmail)
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.singularName is string && data.singularName.size() >= 1 && data.singularName.size() <= 80
+        && data.description is string && data.description.size() <= 1000
+        && data.icon is string && data.icon.size() <= 60
+        && data.color is string && data.color.size() <= 32
+        && (!('group' in data) || (data.group is string && data.group.size() <= 80))
+        && (!('structureLocked' in data) || data.structureLocked is bool)
+        && data.fields is list
+        && data.fields.size() <= 120
+        && (data.fields.size() == 0 || data.fields[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryMember(data, libraryId, memberKey) {
+      return data.keys().hasAll([
+          'memberKey', 'libraryId', 'ownerUid', 'email', 'role',
+          'canView', 'canAdd', 'canEdit', 'canDelete',
+          'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberKey', 'libraryId', 'ownerUid', 'email', 'role',
+          'canView', 'canAdd', 'canEdit', 'canDelete',
+          'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidMemberKey(data.memberKey)
+        && data.memberKey == memberKey
+        && isValidId(data.libraryId)
+        && data.libraryId == libraryId
+        && isValidId(data.ownerUid)
+        && isValidEmail(data.email)
+        && emailToKey(data.email) == memberKey
+        && data.role in ['viewer', 'editor', 'contributor', 'custom']
+        && data.canView is bool
+        && data.canAdd is bool
+        && data.canEdit is bool
+        && data.canDelete is bool
+        && isValidId(data.invitedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedRecord(data, libraryId, recordId) {
+      return data.keys().hasAll([
+          'recordId', 'libraryId', 'ownerUid', 'data',
+          'createdByUid', 'createdByEmail',
+          'updatedByUid', 'updatedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'recordId', 'libraryId', 'ownerUid', 'data',
+          'createdByUid', 'createdByEmail',
+          'updatedByUid', 'updatedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.recordId)
+        && data.recordId == recordId
+        && isValidId(data.libraryId)
+        && data.libraryId == libraryId
+        && isValidId(data.ownerUid)
+        && data.data is map
+        && data.data.keys().size() <= 150
+        && isValidId(data.createdByUid)
+        && isValidEmail(data.createdByEmail)
+        && isValidId(data.updatedByUid)
+        && isValidEmail(data.updatedByEmail)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSharedIndex(data, memberKey, libraryId) {
+      return data.keys().hasAll([
+          'libraryId', 'memberKey', 'ownerUid', 'ownerEmail', 'ownerName',
+          'libraryName', 'libraryIcon', 'libraryColor',
+          'role', 'canView', 'canAdd', 'canEdit', 'canDelete',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'libraryId', 'memberKey', 'ownerUid', 'ownerEmail', 'ownerName',
+          'libraryName', 'libraryIcon', 'libraryColor',
+          'role', 'canView', 'canAdd', 'canEdit', 'canDelete',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.libraryId)
+        && data.libraryId == libraryId
+        && isValidMemberKey(data.memberKey)
+        && data.memberKey == memberKey
+        && isValidId(data.ownerUid)
+        && isValidEmail(data.ownerEmail)
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.libraryName is string && data.libraryName.size() >= 1 && data.libraryName.size() <= 120
+        && data.libraryIcon is string && data.libraryIcon.size() <= 60
+        && data.libraryColor is string && data.libraryColor.size() <= 32
+        && data.role in ['viewer', 'editor', 'contributor', 'custom']
+        && data.canView is bool
+        && data.canAdd is bool
+        && data.canEdit is bool
+        && data.canDelete is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection: /users/{userId} (Strictly Owner-Only PII Isolation)
+    // -----------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection: /sharedLibraries/{libraryId}
+    // -----------------------------------------------------------------------
+    match /sharedLibraries/{libraryId} {
+      allow get: if isVerifiedUser() && isValidId(libraryId) && (
+        existing().ownerUid == request.auth.uid
+        || (myMemberExists(libraryId) && myMemberData(libraryId).canView == true)
+      );
+
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(libraryId)
+        && isValidSharedLibrary(incoming(), libraryId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail.lower() == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(libraryId)
+        && isValidSharedLibrary(incoming(), libraryId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().libraryId == existing().libraryId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'singularName', 'description', 'icon', 'color',
+          'group', 'fields', 'structureLocked', 'ownerName', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(libraryId)
+        && existing().ownerUid == request.auth.uid;
+
+      // Subcollection: /sharedLibraries/{libraryId}/members/{memberKey}
+      match /members/{memberKey} {
+        allow get: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidMemberKey(memberKey)
+          && (isLibraryOwner(libraryId) || memberKey == myEmailKey());
+
+        allow list: if isVerifiedUser()
+          && isLibraryOwner(libraryId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidMemberKey(memberKey)
+          && isValidLibraryMember(incoming(), libraryId, memberKey)
+          && isLibraryOwner(libraryId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(userIndexPath(memberKey, libraryId))
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canView == incoming().canView
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canAdd == incoming().canAdd
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canEdit == incoming().canEdit
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canDelete == incoming().canDelete;
+
+        allow update: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidMemberKey(memberKey)
+          && isValidLibraryMember(incoming(), libraryId, memberKey)
+          && isLibraryOwner(libraryId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().libraryId == existing().libraryId
+          && incoming().memberKey == existing().memberKey
+          && incoming().email == existing().email
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'canView', 'canAdd', 'canEdit', 'canDelete', 'updatedAt'
+          ])
+          && incoming().updatedAt == request.time
+          && existsAfter(userIndexPath(memberKey, libraryId))
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canView == incoming().canView
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canAdd == incoming().canAdd
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canEdit == incoming().canEdit
+          && getAfter(userIndexPath(memberKey, libraryId)).data.canDelete == incoming().canDelete;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidMemberKey(memberKey)
+          && isLibraryOwner(libraryId)
+          && !existsAfter(userIndexPath(memberKey, libraryId));
+      }
+
+      // Subcollection: /sharedLibraries/{libraryId}/records/{recordId}
+      match /records/{recordId} {
+        allow get: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(recordId)
+          && canViewLibrary(libraryId);
+
+        allow list: if isVerifiedUser()
+          && canViewLibrary(libraryId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(recordId)
+          && isValidSharedRecord(incoming(), libraryId, recordId)
+          && canAddRecord(libraryId)
+          && incoming().ownerUid == libraryDoc(libraryId).data.ownerUid
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdByEmail.lower() == request.auth.token.email.lower()
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedByEmail.lower() == request.auth.token.email.lower()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(recordId)
+          && isValidSharedRecord(incoming(), libraryId, recordId)
+          && canEditRecord(libraryId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().libraryId == existing().libraryId
+          && incoming().recordId == existing().recordId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByEmail == existing().createdByEmail
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedByEmail.lower() == request.auth.token.email.lower()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'data', 'updatedByUid', 'updatedByEmail', 'updatedAt'
+          ])
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(recordId)
+          && canDeleteRecord(libraryId);
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection: /userSharedIndex/{memberKey}/libraries/{libraryId}
+    // -----------------------------------------------------------------------
+    match /userSharedIndex/{memberKey}/libraries/{libraryId} {
+      allow get: if isVerifiedUser()
+        && isValidMemberKey(memberKey)
+        && isValidId(libraryId)
+        && (memberKey == myEmailKey() || existing().ownerUid == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && isValidMemberKey(memberKey)
+        && memberKey == myEmailKey();
+
+      allow create: if isVerifiedUser()
+        && isValidMemberKey(memberKey)
+        && isValidId(libraryId)
+        && isValidUserSharedIndex(incoming(), memberKey, libraryId)
+        && existsAfter(libraryPath(libraryId))
+        && getAfter(libraryPath(libraryId)).data.ownerUid == request.auth.uid
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(libraryId, memberKey));
+
+      allow update: if isVerifiedUser()
+        && isValidMemberKey(memberKey)
+        && isValidId(libraryId)
+        && isValidUserSharedIndex(incoming(), memberKey, libraryId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().libraryId == existing().libraryId
+        && incoming().memberKey == existing().memberKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'libraryName', 'libraryIcon', 'libraryColor', 'ownerName',
+          'role', 'canView', 'canAdd', 'canEdit', 'canDelete', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isVerifiedUser()
+        && isValidMemberKey(memberKey)
+        && isValidId(libraryId)
+        && (existing().ownerUid == request.auth.uid || memberKey == myEmailKey());
+    }
+  }
+}

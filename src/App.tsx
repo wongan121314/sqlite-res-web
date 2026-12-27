@@ -18,8 +18,29 @@ import {
   Plus,
   RefreshCw,
   Table2,
+  Users,
   Wrench,
 } from 'lucide-react';
+import { User, onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase/config';
+import {
+  SharedLibraryIndexEntry,
+  SharedLibraryMeta,
+  createSharedRecord,
+  deleteSharedRecord,
+  formatPermissionSummary,
+  sharedLibraryMetaToLibraryDef,
+  signInWithGoogle,
+  subscribeMyOwnedSharedLibraryIds,
+  subscribeMySharedLibraries,
+  subscribeSharedLibraryMeta,
+  subscribeSharedLibraryRecords,
+  syncUserProfile,
+  toSafeFirestoreId,
+  updateSharedRecord,
+  publishLibraryToCloud,
+} from './services/firestoreSharing';
+import { ShareLibraryModal } from './components/ShareLibraryModal';
 import {
   CellValue,
   LibraryDef,
@@ -198,6 +219,16 @@ export default function App() {
     libraryId: string;
     recordIds: string[];
   } | null>(null);
+
+  // Firebase Auth & Firestore Library Sharing state
+  const [fbUser, setFbUser] = useState<User | null>(null);
+  const [fbAuthReady, setFbAuthReady] = useState(false);
+  const [sharedIndexEntries, setSharedIndexEntries] = useState<SharedLibraryIndexEntry[]>([]);
+  const [ownedSharedIds, setOwnedSharedIds] = useState<Set<string>>(() => new Set());
+  const [activeSharedEntry, setActiveSharedEntry] = useState<SharedLibraryIndexEntry | null>(null);
+  const [sharedLibMeta, setSharedLibMeta] = useState<SharedLibraryMeta | null>(null);
+  const [sharedLibRecords, setSharedLibRecords] = useState<RecordRow[]>([]);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
 
   // Online status & optional manual Google Drive Sync (token persisted until expiry so account settings stay saved)
   const isOnline = useOnlineStatus();
@@ -468,17 +499,122 @@ export default function App() {
     }
   }, [darkMode]);
 
-  const activeLibrary = useMemo(
-    () => libraries.find((l) => l.id === activeLibraryId) || null,
-    [libraries, activeLibraryId]
-  );
+  // Firebase Auth readiness listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFbUser(user);
+      setFbAuthReady(true);
+      if (user) {
+        void syncUserProfile(user).catch(() => {});
+      } else {
+        setSharedIndexEntries([]);
+        setOwnedSharedIds(new Set());
+        setActiveSharedEntry(null);
+        setSharedLibMeta(null);
+        setSharedLibRecords([]);
+      }
+    });
+    return () => unsub();
+  }, []);
 
-  const drawerLibrary = useMemo(
-    () => (drawerState ? libraries.find((l) => l.id === drawerState.libraryId) || null : null),
-    [libraries, drawerState]
-  );
+  // Subscribe to libraries shared with me & my own published shared libraries
+  const fbUid = fbUser?.uid || null;
+  const fbEmail = fbUser?.email || null;
+  useEffect(() => {
+    if (!fbAuthReady || !fbUser || !fbUid || !fbEmail) return;
+    const unsubShared = subscribeMySharedLibraries(fbUser, (entries) => {
+      setSharedIndexEntries(entries);
+    });
+    const unsubOwned = subscribeMyOwnedSharedLibraryIds(fbUser, (ids) => {
+      setOwnedSharedIds(ids);
+    });
+    return () => {
+      unsubShared();
+      unsubOwned();
+    };
+  }, [fbAuthReady, fbUser, fbUid, fbEmail]);
 
-  const drawerRecords = drawerLibrary ? recordsByLibrary[drawerLibrary.id] || [] : [];
+  // Keep activeSharedEntry permissions in sync or close if revoked
+  const activeSharedId = activeSharedEntry?.libraryId || null;
+  useEffect(() => {
+    if (!activeSharedId) {
+      setSharedLibMeta(null);
+      setSharedLibRecords([]);
+      return;
+    }
+    const stillPresent = sharedIndexEntries.find((e) => e.libraryId === activeSharedId);
+    if (sharedIndexEntries.length > 0 && !stillPresent) {
+      setActiveSharedEntry(null);
+      setActivePage('home');
+      showToast('Access to that shared library was removed.');
+      return;
+    }
+    if (stillPresent && stillPresent !== activeSharedEntry) {
+      setActiveSharedEntry(stillPresent);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedIndexEntries, activeSharedId]);
+
+  // Live subscribe to active shared library schema & records
+  useEffect(() => {
+    if (!fbAuthReady || !fbUser || !activeSharedId) return;
+    const unsubMeta = subscribeSharedLibraryMeta(activeSharedId, (meta) => {
+      setSharedLibMeta(meta);
+    });
+    const unsubRecords = subscribeSharedLibraryRecords(activeSharedId, (rows) => {
+      setSharedLibRecords(rows);
+    });
+    return () => {
+      unsubMeta();
+      unsubRecords();
+    };
+  }, [fbAuthReady, fbUser, activeSharedId]);
+
+  const activeSharedLibraryDef = useMemo<LibraryDef | null>(() => {
+    if (!activeSharedEntry) return null;
+    if (sharedLibMeta) return sharedLibraryMetaToLibraryDef(sharedLibMeta);
+    return {
+      id: activeSharedEntry.libraryId,
+      name: activeSharedEntry.libraryName,
+      singularName: activeSharedEntry.libraryName,
+      description: `Shared by ${activeSharedEntry.ownerEmail}`,
+      icon: (activeSharedEntry.libraryIcon || 'database') as LibraryDef['icon'],
+      color: activeSharedEntry.libraryColor || '#1d5ce0',
+      group: 'Shared',
+      defaultView: 'table',
+      fields: [],
+      isStarter: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  }, [activeSharedEntry, sharedLibMeta]);
+
+  const isViewingShared = Boolean(activeSharedEntry);
+
+  const activeLibrary = useMemo(() => {
+    if (activeSharedLibraryDef) return activeSharedLibraryDef;
+    return libraries.find((l) => l.id === activeLibraryId) || null;
+  }, [activeSharedLibraryDef, libraries, activeLibraryId]);
+
+  const effectiveRecordsByLibrary = useMemo(() => {
+    if (!activeSharedEntry) return recordsByLibrary;
+    return { ...recordsByLibrary, [activeSharedEntry.libraryId]: sharedLibRecords };
+  }, [activeSharedEntry, recordsByLibrary, sharedLibRecords]);
+
+  const effectiveLibraries = useMemo(() => {
+    if (!activeSharedLibraryDef) return libraries;
+    return [...libraries.filter((l) => l.id !== activeSharedLibraryDef.id), activeSharedLibraryDef];
+  }, [activeSharedLibraryDef, libraries]);
+
+  const drawerLibrary = useMemo(() => {
+    if (!drawerState) return null;
+    if (activeSharedLibraryDef && drawerState.libraryId === activeSharedLibraryDef.id) {
+      return activeSharedLibraryDef;
+    }
+    return libraries.find((l) => l.id === drawerState.libraryId) || null;
+  }, [libraries, drawerState, activeSharedLibraryDef]);
+
+  const drawerRecords = drawerLibrary ? effectiveRecordsByLibrary[drawerLibrary.id] || [] : [];
   const drawerRecord =
     drawerState && !drawerState.isNew && drawerState.recordId
       ? drawerRecords.find((r) => r.__id === drawerState.recordId) || null
@@ -1193,6 +1329,42 @@ export default function App() {
     isNew: boolean,
     existingId?: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    // Route directly to Firestore when editing an invited shared library
+    if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+      if (!fbUser) {
+        return { ok: false, error: 'Please sign in with Google to save changes.' };
+      }
+      if (isNew && !activeSharedEntry.canAdd) {
+        showToast('You do not have permission to add records.');
+        return { ok: false, error: 'Missing Add permission.' };
+      }
+      if (!isNew && !activeSharedEntry.canEdit) {
+        showToast('You do not have permission to edit records.');
+        return { ok: false, error: 'Missing Edit permission.' };
+      }
+      const now = new Date().toISOString();
+      const row: RecordRow = {
+        __id: isNew || !existingId ? uid('rec') : existingId,
+        __createdAt: now,
+        __updatedAt: now,
+        ...draft,
+      };
+      try {
+        if (isNew || !existingId) {
+          await createSharedRecord(fbUser, libraryId, activeSharedEntry.ownerUid, row);
+        } else {
+          await updateSharedRecord(fbUser, libraryId, row);
+        }
+        setDrawerState(null);
+        showToast(isNew ? 'Shared record added' : 'Shared record updated');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save shared record.';
+        showToast('Save failed — check your permissions');
+        return { ok: false, error: msg };
+      }
+    }
+
     // 1. Write all attachment binaries to IndexedDB attachments_store FIRST and verify completion.
     const attResult = await persistRecordAttachments(draft as Record<string, unknown>);
     if (!attResult.ok) {
@@ -1206,20 +1378,23 @@ export default function App() {
     const now = new Date().toISOString();
     const prevRecords = recordsByLibraryRef.current;
     const current = prevRecords[libraryId] || [];
+    const savedRow: RecordRow =
+      isNew || !existingId
+        ? ({
+            __id: uid('rec'),
+            __createdAt: now,
+            __updatedAt: now,
+            ...cleanDraft,
+          } as RecordRow)
+        : ({
+            ...(current.find((r) => r.__id === existingId) || { __id: existingId, __createdAt: now }),
+            ...cleanDraft,
+            __updatedAt: now,
+          } as RecordRow);
     const nextRows =
       isNew || !existingId
-        ? [
-            {
-              __id: uid('rec'),
-              __createdAt: now,
-              __updatedAt: now,
-              ...cleanDraft,
-            } as RecordRow,
-            ...current,
-          ]
-        : current.map((r) =>
-            r.__id === existingId ? { ...r, ...cleanDraft, __updatedAt: now } : r
-          );
+        ? [savedRow, ...current]
+        : current.map((r) => (r.__id === existingId ? savedRow : r));
     const nextRecordsByLibrary: Record<string, RecordRow[]> = {
       ...prevRecords,
       [libraryId]: nextRows,
@@ -1249,6 +1424,15 @@ export default function App() {
     setPersistenceError(null);
     setDrawerState(null);
     showToast(isNew ? 'Record & attachments saved' : 'Record saved');
+
+    // Mirror to Firestore if this owned library is shared
+    if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+      void (isNew || !existingId
+        ? createSharedRecord(fbUser, libraryId, fbUser.uid, savedRow)
+        : updateSharedRecord(fbUser, libraryId, savedRow)
+      ).catch(() => {});
+    }
+
     return { ok: true };
   };
 
@@ -1258,14 +1442,37 @@ export default function App() {
     fieldKey: string,
     value: CellValue
   ) => {
+    // Route directly to Firestore for shared libraries
+    if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+      if (!fbUser || !activeSharedEntry.canEdit) {
+        showToast('You do not have permission to edit records.');
+        return;
+      }
+      const existingRow = sharedLibRecords.find((r) => r.__id === rowId);
+      if (!existingRow) return;
+      const updatedRow: RecordRow = {
+        ...existingRow,
+        [fieldKey]: value,
+        __updatedAt: new Date().toISOString(),
+      };
+      void updateSharedRecord(fbUser, libraryId, updatedRow).catch(() => {
+        showToast('Could not update shared record.');
+      });
+      return;
+    }
+
     const now = new Date().toISOString();
     const applyUpdate = (val: CellValue) => {
+      const existingRow = (recordsByLibraryRef.current[libraryId] || []).find((r) => r.__id === rowId);
       setRecordsByLibrary((prev) => ({
         ...prev,
         [libraryId]: (prev[libraryId] || []).map((r) =>
           r.__id === rowId ? { ...r, [fieldKey]: val, __updatedAt: now } : r
         ),
       }));
+      if (existingRow && fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+        void updateSharedRecord(fbUser, libraryId, { ...existingRow, [fieldKey]: val, __updatedAt: now }).catch(() => {});
+      }
     };
     if (isMediaAsset(value)) {
       void persistRecordAttachments({ [fieldKey]: value } as Record<string, unknown>).then((res) => {
@@ -1282,6 +1489,20 @@ export default function App() {
   };
 
   const handleDeleteRecord = (libraryId: string, recordId: string) => {
+    if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+      if (!fbUser || !activeSharedEntry.canDelete) {
+        showToast('You do not have permission to delete records.');
+        return;
+      }
+      void deleteSharedRecord(libraryId, recordId)
+        .then(() => {
+          setDrawerState(null);
+          showToast('Shared record deleted');
+        })
+        .catch(() => showToast('Could not delete shared record.'));
+      return;
+    }
+
     const now = new Date().toISOString();
     const nextRecTombstones = {
       ...driveTombstones.records,
@@ -1315,12 +1536,26 @@ export default function App() {
       return next;
     });
     persistTombstones({ ...driveTombstones, records: nextRecTombstones });
+    if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+      void deleteSharedRecord(libraryId, recordId).catch(() => {});
+    }
     setDrawerState(null);
     showToast('Record deleted');
   };
 
   const handleBulkDelete = (libraryId: string, recordIds: string[]) => {
     if (recordIds.length === 0) return;
+    if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+      if (!fbUser || !activeSharedEntry.canDelete) {
+        showToast('You do not have permission to delete records.');
+        return;
+      }
+      Promise.all(recordIds.map((rid) => deleteSharedRecord(libraryId, rid)))
+        .then(() => showToast(`Deleted ${recordIds.length} shared record${recordIds.length === 1 ? '' : 's'}`))
+        .catch(() => showToast('Some shared records could not be deleted.'));
+      return;
+    }
+
     const now = new Date().toISOString();
     const idSet = new Set(recordIds);
     const nextRecTombstones = { ...driveTombstones.records };
@@ -1354,6 +1589,9 @@ export default function App() {
       return next;
     });
     persistTombstones({ ...driveTombstones, records: nextRecTombstones });
+    if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+      recordIds.forEach((rid) => void deleteSharedRecord(libraryId, rid).catch(() => {}));
+    }
     if (drawerState && drawerState.libraryId === libraryId && drawerState.recordId && idSet.has(drawerState.recordId)) {
       setDrawerState(null);
     }
@@ -1366,6 +1604,25 @@ export default function App() {
     if (recordIds.length === 0) return;
     const now = new Date().toISOString();
     const idSet = new Set(recordIds);
+    if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+      if (!fbUser || !activeSharedEntry.canAdd) {
+        showToast('You do not have permission to add records.');
+        return;
+      }
+      const clones: RecordRow[] = sharedLibRecords
+        .filter((r) => idSet.has(r.__id))
+        .map((r) => ({
+          ...JSON.parse(JSON.stringify(r)),
+          __id: uid('rec'),
+          __createdAt: now,
+          __updatedAt: now,
+        }));
+      Promise.all(clones.map((c) => createSharedRecord(fbUser, libraryId, activeSharedEntry.ownerUid, c)))
+        .then(() => showToast(`Copied ${clones.length} shared record${clones.length === 1 ? '' : 's'}`))
+        .catch(() => showToast('Could not copy shared records.'));
+      return;
+    }
+
     setRecordsByLibrary((prev) => {
       const current = prev[libraryId] || [];
       const clones: RecordRow[] = current
@@ -1376,6 +1633,9 @@ export default function App() {
           __createdAt: now,
           __updatedAt: now,
         }));
+      if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+        clones.forEach((c) => void createSharedRecord(fbUser, libraryId, fbUser.uid, c).catch(() => {}));
+      }
       return { ...prev, [libraryId]: [...clones, ...current] };
     });
     showToast(`Copied ${recordIds.length} record${recordIds.length === 1 ? '' : 's'}`);
@@ -1508,6 +1768,9 @@ export default function App() {
     const stamped = { ...updated, updatedAt: new Date().toISOString() };
     setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
     logActivity('library', `Updated design of "${stamped.name}"`);
+    if (fbUser && ownedSharedIds.has(toSafeFirestoreId(stamped.id))) {
+      void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || []).catch(() => {});
+    }
   };
 
   const handleAddFieldChoice = useCallback(
@@ -1678,9 +1941,13 @@ export default function App() {
             setSettingsInitialTab('libraries');
             setSettingsKey((k) => k + 1);
           }
+          setActiveSharedEntry(null);
           handleNavigate(page);
         }}
-        onSelectLibrary={handleSelectLibrary}
+        onSelectLibrary={(id) => {
+          setActiveSharedEntry(null);
+          handleSelectLibrary(id);
+        }}
         onOpenNewLibrary={() => {
           setNewLibTemplateId(null);
           setNewLibOpen(true);
@@ -1690,6 +1957,21 @@ export default function App() {
         driveSyncing={driveSyncing}
         driveSyncStatus={driveSyncStatus}
         driveLastSynced={driveLastSynced}
+        sharedLibraries={sharedIndexEntries}
+        ownedSharedIds={ownedSharedIds}
+        activeSharedLibraryId={activeSharedEntry?.libraryId || null}
+        fbUserEmail={fbUser?.email || null}
+        onSelectSharedLibrary={(entry) => {
+          setActiveSharedEntry(entry);
+          setActiveLibraryId(null);
+          setActivePage('library');
+          setActiveView('table');
+        }}
+        onSignInCloud={() => {
+          void signInWithGoogle()
+            .then(() => showToast('Signed in with Google.'))
+            .catch(() => showToast('Google sign-in was cancelled.'));
+        }}
       />
 
       {/* Main area */}
@@ -1864,30 +2146,56 @@ export default function App() {
                 </nav>
 
                 <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  {isViewingShared && activeSharedEntry && (
+                    <span
+                      className="hidden sm:inline-flex items-center px-2 h-7 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-semibold"
+                      title={`Shared by ${activeSharedEntry.ownerEmail}`}
+                    >
+                      {formatPermissionSummary(activeSharedEntry)}
+                    </span>
+                  )}
+
                   <button
                     type="button"
-                    disabled={driveSyncing}
-                    onClick={handleLibraryManualSync}
-                    className={`h-8 px-2 sm:px-2.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors ${
-                      driveConnected
+                    onClick={() => setShareModalOpen(true)}
+                    className={`h-8 px-2 sm:px-2.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                      isViewingShared || ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id))
                         ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90'
                         : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
-                    title={
-                      driveConnected
-                        ? `Sync only "${activeLibrary.name}" to Google Drive (use Settings → Device Sync to sync all libraries)`
-                        : 'Connect Google Drive to sync manually'
-                    }
-                    aria-label="Sync library to Google Drive"
+                    title="Share library & manage View / Add / Edit / Delete permissions"
+                    aria-label="Share library"
                   >
-                    {driveSyncing ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Cloud className="w-3.5 h-3.5" />
-                    )}
-                    <span className="hidden sm:inline">{driveSyncing ? 'Syncing…' : 'Sync'}</span>
+                    <Users className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Share</span>
                   </button>
-                  {activeLibrary.passwordHash && (
+
+                  {!isViewingShared && (
+                    <button
+                      type="button"
+                      disabled={driveSyncing}
+                      onClick={handleLibraryManualSync}
+                      className={`h-8 px-2 sm:px-2.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                        driveConnected
+                          ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90'
+                          : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                      title={
+                        driveConnected
+                          ? `Sync only "${activeLibrary.name}" to Google Drive (use Settings → Device Sync to sync all libraries)`
+                          : 'Connect Google Drive to sync manually'
+                      }
+                      aria-label="Sync library to Google Drive"
+                    >
+                      {driveSyncing ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Cloud className="w-3.5 h-3.5" />
+                      )}
+                      <span className="hidden sm:inline">{driveSyncing ? 'Syncing…' : 'Sync'}</span>
+                    </button>
+                  )}
+                  {!isViewingShared && activeLibrary.passwordHash && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1905,30 +2213,34 @@ export default function App() {
                       <span className="hidden sm:inline">Lock</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setDesignerLibId(activeLibrary.id)}
-                    className="h-8 px-2 sm:px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
-                    title="Edit fields and library settings"
-                  >
-                    <Wrench className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Design</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDrawerState({
-                        libraryId: activeLibrary.id,
-                        recordId: null,
-                        isNew: true,
-                      })
-                    }
-                    className="h-8 px-2.5 sm:px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0"
-                    aria-label={`New ${activeLibrary.singularName}`}
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span className="hidden sm:inline">New {activeLibrary.singularName}</span>
-                  </button>
+                  {!isViewingShared && (
+                    <button
+                      type="button"
+                      onClick={() => setDesignerLibId(activeLibrary.id)}
+                      className="h-8 px-2 sm:px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      title="Edit fields and library settings"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Design</span>
+                    </button>
+                  )}
+                  {(!isViewingShared || activeSharedEntry?.canAdd) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDrawerState({
+                          libraryId: activeLibrary.id,
+                          recordId: null,
+                          isNew: true,
+                        })
+                      }
+                      className="h-8 px-2.5 sm:px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+                      aria-label={`New ${activeLibrary.singularName}`}
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span className="hidden sm:inline">New {activeLibrary.singularName}</span>
+                    </button>
+                  )}
                 </div>
               </header>
 
@@ -1956,9 +2268,9 @@ export default function App() {
                 {activeView === 'table' && (
                   <LibraryTableView
                     library={activeLibrary}
-                    records={recordsByLibrary[activeLibrary.id] || []}
-                    allLibraries={libraries}
-                    allRecords={recordsByLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={effectiveLibraries}
+                    allRecords={effectiveRecordsByLibrary}
                     activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
                     onSelectRecord={(row) =>
                       setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
@@ -1970,8 +2282,16 @@ export default function App() {
                       handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
                     }
                     onJumpToRecord={handleJumpToRecord}
-                    onBulkDelete={(ids) => handleBulkDelete(activeLibrary.id, ids)}
-                    onBulkDuplicate={(ids) => handleBulkDuplicate(activeLibrary.id, ids)}
+                    onBulkDelete={
+                      !isViewingShared || activeSharedEntry?.canDelete
+                        ? (ids) => handleBulkDelete(activeLibrary.id, ids)
+                        : undefined
+                    }
+                    onBulkDuplicate={
+                      !isViewingShared || activeSharedEntry?.canAdd
+                        ? (ids) => handleBulkDuplicate(activeLibrary.id, ids)
+                        : undefined
+                    }
                     onPrintRecords={(rows, includeAttachments) =>
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
@@ -1990,9 +2310,9 @@ export default function App() {
                 {activeView === 'kanban' && (
                   <LibraryKanbanView
                     library={activeLibrary}
-                    records={recordsByLibrary[activeLibrary.id] || []}
-                    allLibraries={libraries}
-                    allRecords={recordsByLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={effectiveLibraries}
+                    allRecords={effectiveRecordsByLibrary}
                     activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
                     onSelectRecord={(row) =>
                       setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
@@ -2011,9 +2331,9 @@ export default function App() {
                 {activeView === 'gallery' && (
                   <LibraryGalleryView
                     library={activeLibrary}
-                    records={recordsByLibrary[activeLibrary.id] || []}
-                    allLibraries={libraries}
-                    allRecords={recordsByLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={effectiveLibraries}
+                    allRecords={effectiveRecordsByLibrary}
                     activeRecordId={drawerState?.libraryId === activeLibrary.id ? drawerState.recordId : null}
                     onSelectRecord={(row) =>
                       setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
@@ -2025,8 +2345,16 @@ export default function App() {
                       handleUpdateRecordField(activeLibrary.id, rowId, fieldKey, value)
                     }
                     onJumpToRecord={handleJumpToRecord}
-                    onBulkDelete={(ids) => handleBulkDelete(activeLibrary.id, ids)}
-                    onBulkDuplicate={(ids) => handleBulkDuplicate(activeLibrary.id, ids)}
+                    onBulkDelete={
+                      !isViewingShared || activeSharedEntry?.canDelete
+                        ? (ids) => handleBulkDelete(activeLibrary.id, ids)
+                        : undefined
+                    }
+                    onBulkDuplicate={
+                      !isViewingShared || activeSharedEntry?.canAdd
+                        ? (ids) => handleBulkDuplicate(activeLibrary.id, ids)
+                        : undefined
+                    }
                     onPrintRecords={(rows, includeAttachments) =>
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
@@ -2046,8 +2374,8 @@ export default function App() {
                   <CalendarView
                     mode="library"
                     library={activeLibrary}
-                    allLibraries={libraries}
-                    allRecords={recordsByLibrary}
+                    allLibraries={effectiveLibraries}
+                    allRecords={effectiveRecordsByLibrary}
                     onOpenRecord={(libId, row) => handleJumpToRecord(libId, row.__id)}
                     onNewRecordForDate={(libId, fieldKey, isoDate) =>
                       setDrawerState({
@@ -2063,7 +2391,7 @@ export default function App() {
                 {activeView === 'timeline' && (
                   <TimelineGanttView
                     library={activeLibrary}
-                    records={recordsByLibrary[activeLibrary.id] || []}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
                     onSelectRecord={(row) =>
                       setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
                     }
@@ -2076,9 +2404,9 @@ export default function App() {
                 {activeView === 'reports' && (
                   <ReportsView
                     library={activeLibrary}
-                    records={recordsByLibrary[activeLibrary.id] || []}
-                    allLibraries={libraries}
-                    allRecords={recordsByLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    allLibraries={effectiveLibraries}
+                    allRecords={effectiveRecordsByLibrary}
                     fileManifest={driveFileManifest}
                     selectedRecordIds={
                       reportScope?.libraryId === activeLibrary.id ? reportScope.recordIds : null
@@ -2200,8 +2528,8 @@ export default function App() {
           isNew={drawerState.isNew}
           initialPreset={drawerState.preset}
           siblingIds={drawerRecords.map((r) => r.__id)}
-          allLibraries={libraries}
-          allRecords={recordsByLibrary}
+          allLibraries={effectiveLibraries}
+          allRecords={effectiveRecordsByLibrary}
           onClose={() => setDrawerState(null)}
           onSave={(draft, isNew, existingId) =>
             handleSaveRecord(drawerLibrary.id, draft, isNew, existingId)
@@ -2237,6 +2565,33 @@ export default function App() {
           onClose={() => setDesignerLibId(null)}
           onSaveLibrary={handleSaveLibraryDesign}
           onDeleteLibrary={handleDeleteLibrary}
+        />
+      )}
+
+      {/* Share Library & Permissions Modal (Firestore) */}
+      {shareModalOpen && activeLibrary && (
+        <ShareLibraryModal
+          library={activeLibrary}
+          records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+          user={fbUser}
+          isPublished={isViewingShared || ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id))}
+          sharedEntry={isViewingShared ? activeSharedEntry : null}
+          onClose={() => setShareModalOpen(false)}
+          onPublished={(libId) => {
+            setOwnedSharedIds((prev) => new Set(prev).add(libId));
+          }}
+          onUnshared={(libId) => {
+            setOwnedSharedIds((prev) => {
+              const next = new Set(prev);
+              next.delete(libId);
+              return next;
+            });
+          }}
+          onLeftShared={() => {
+            setActiveSharedEntry(null);
+            setActivePage('home');
+          }}
+          onNotify={showToast}
         />
       )}
 

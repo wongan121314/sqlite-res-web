@@ -1,0 +1,377 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user profile isolated to the owning authenticated account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "SharedLibrary": {
+      "title": "Shared Library",
+      "description": "Master definition and schema for a Fieldbase library shared with other accounts.",
+      "type": "object",
+      "properties": {
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "singularName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "fields": {
+          "type": "array",
+          "description": "Bounded array (max 120) of FieldDef objects defining library columns."
+        },
+        "structureLocked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "libraryId",
+        "ownerUid",
+        "ownerEmail",
+        "ownerName",
+        "name",
+        "singularName",
+        "description",
+        "icon",
+        "color",
+        "fields",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LibraryMember": {
+      "title": "Library Member",
+      "description": "Per-account invite and granular permissions for a shared library.",
+      "type": "object",
+      "properties": {
+        "memberKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["viewer", "editor", "contributor", "custom"]
+        },
+        "canView": {
+          "type": "boolean"
+        },
+        "canAdd": {
+          "type": "boolean"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "canDelete": {
+          "type": "boolean"
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "memberKey",
+        "libraryId",
+        "ownerUid",
+        "email",
+        "role",
+        "canView",
+        "canAdd",
+        "canEdit",
+        "canDelete",
+        "invitedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedRecord": {
+      "title": "Shared Record",
+      "description": "Single record document belonging to a shared library. Attachments store metadata only (no base64 blobs).",
+      "type": "object",
+      "properties": {
+        "recordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "data": {
+          "type": "object",
+          "description": "Map of field keys to record cell values."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "recordId",
+        "libraryId",
+        "ownerUid",
+        "data",
+        "createdByUid",
+        "createdByEmail",
+        "updatedByUid",
+        "updatedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserSharedLibraryIndex": {
+      "title": "User Shared Library Index Entry",
+      "description": "Denormalized index allowing invited users to list libraries shared with their verified email without collectionGroup queries.",
+      "type": "object",
+      "properties": {
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "libraryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "libraryIcon": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "libraryColor": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "role": {
+          "type": "string",
+          "enum": ["viewer", "editor", "contributor", "custom"]
+        },
+        "canView": {
+          "type": "boolean"
+        },
+        "canAdd": {
+          "type": "boolean"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "canDelete": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "libraryId",
+        "memberKey",
+        "ownerUid",
+        "ownerEmail",
+        "ownerName",
+        "libraryName",
+        "libraryIcon",
+        "libraryColor",
+        "role",
+        "canView",
+        "canAdd",
+        "canEdit",
+        "canDelete",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile readable and writable only by the owning user."
+    },
+    "/sharedLibraries/{libraryId}": {
+      "schema": { "$ref": "#/entities/SharedLibrary" },
+      "description": "Shared library schema and ownership metadata."
+    },
+    "/sharedLibraries/{libraryId}/members/{memberKey}": {
+      "schema": { "$ref": "#/entities/LibraryMember" },
+      "description": "Invited members and granular view/add/edit/delete permissions."
+    },
+    "/sharedLibraries/{libraryId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/SharedRecord" },
+      "description": "Records belonging to a shared library, gated by parent library ownership or active member permissions."
+    },
+    "/userSharedIndex/{memberKey}/libraries/{libraryId}": {
+      "schema": { "$ref": "#/entities/UserSharedLibraryIndex" },
+      "description": "Per-email index of shared libraries written atomically with member invites."
+    }
+  }
+}

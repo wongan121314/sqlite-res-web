@@ -24,10 +24,13 @@ import {
   Cloud,
   CloudOff,
   Loader2,
+  Users,
+  LogIn,
 } from 'lucide-react';
 import { LibraryDef, RecordRow } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
+import type { SharedLibraryIndexEntry } from '../services/firestoreSharing';
 
 export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about';
 
@@ -47,6 +50,12 @@ interface WorkspaceSidebarProps {
   driveSyncing?: boolean;
   driveSyncStatus?: 'idle' | 'syncing' | 'synced' | 'expired' | 'error';
   driveLastSynced?: string | null;
+  sharedLibraries?: SharedLibraryIndexEntry[];
+  ownedSharedIds?: Set<string>;
+  activeSharedLibraryId?: string | null;
+  fbUserEmail?: string | null;
+  onSelectSharedLibrary?: (entry: SharedLibraryIndexEntry) => void;
+  onSignInCloud?: () => void;
 }
 
 export function WorkspaceSidebar({
@@ -65,10 +74,17 @@ export function WorkspaceSidebar({
   driveSyncing = false,
   driveSyncStatus = 'idle',
   driveLastSynced = null,
+  sharedLibraries = [],
+  ownedSharedIds,
+  activeSharedLibraryId = null,
+  fbUserEmail = null,
+  onSelectSharedLibrary,
+  onSignInCloud,
 }: WorkspaceSidebarProps) {
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [starterOpen, setStarterOpen] = useState(true);
+  const [sharedOpen, setSharedOpen] = useState(true);
 
   const toggleGroup = (groupName: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }));
@@ -202,6 +218,12 @@ export function WorkspaceSidebar({
             aria-label="Locked against deletion"
           />
         )}
+        {ownedSharedIds?.has(lib.id) && (
+          <Users
+            className="w-3 h-3 text-[#1d5ce0] dark:text-[#4f8bff] shrink-0"
+            aria-label="Shared with collaborators"
+          />
+        )}
         {renderSyncIndicator()}
         <span className="text-[11px] font-mono tabular-nums text-[#667085] dark:text-[#64748b] shrink-0">
           {count}
@@ -321,6 +343,79 @@ export function WorkspaceSidebar({
             <Info className="w-4 h-4 shrink-0" />
             <span>About</span>
           </button>
+        </div>
+
+        {/* Shared Section (below All Libraries, Calendar, Charts, Settings, About) */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setSharedOpen((o) => !o)}
+            className="flex items-center gap-1 px-1 text-[11.5px] font-semibold text-[#667085] dark:text-[#94a3b8] hover:text-[#101828] dark:hover:text-[#f1f5f9] cursor-pointer"
+          >
+            {sharedOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <Users className="w-3 h-3 shrink-0" />
+            <span>Shared</span>
+            <span className="font-mono text-[10.5px] ml-1 text-[#98a2b3]">
+              {sharedLibraries.length}
+            </span>
+          </button>
+          {sharedOpen && (
+            <div className="space-y-0.5 pt-0.5">
+              {!fbUserEmail ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSignInCloud?.();
+                    onCloseMobile();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-dashed border-[#d0d5dd] dark:border-[#323e56] text-[12px] text-[#475467] dark:text-[#94a3b8] hover:border-[#1d5ce0] hover:text-[#1d5ce0] transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Sign in for shared</span>
+                </button>
+              ) : sharedLibraries.length === 0 ? (
+                <div className="px-2.5 py-1.5 text-[11.5px] text-[#98a2b3] dark:text-[#64748b] truncate">
+                  No shared libraries yet
+                </div>
+              ) : (
+                sharedLibraries.map((entry) => {
+                  const isActive = activePage === 'library' && activeSharedLibraryId === entry.libraryId;
+                  return (
+                    <button
+                      key={entry.libraryId}
+                      type="button"
+                      onClick={() => {
+                        onSelectSharedLibrary?.(entry);
+                        onCloseMobile();
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#eef4ff] text-[#1d5ce0] font-semibold dark:bg-[#172642] dark:text-[#699cff]'
+                          : 'text-[#344054] hover:bg-[#f1f3f6] font-medium dark:text-[#cbd5e1] dark:hover:bg-[#1b2333]'
+                      }`}
+                      title={`Shared by ${entry.ownerEmail}`}
+                    >
+                      <span
+                        className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 text-white"
+                        style={{ backgroundColor: entry.libraryColor || '#1d5ce0' }}
+                        aria-hidden="true"
+                      >
+                        <LibraryIcon name={(entry.libraryIcon || 'database') as LibraryDef['icon']} className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate flex-1 text-left">{entry.libraryName}</span>
+                      <span className="text-[10px] font-medium uppercase tracking-wide text-[#667085] dark:text-[#94a3b8] shrink-0">
+                        {entry.canEdit ? 'Edit' : entry.canAdd ? 'Add' : 'View'}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
 
         {/* Custom Library Groups */}
