@@ -193,6 +193,12 @@ export default function App() {
     includeAttachments: boolean;
   } | null>(null);
 
+  // Selected library records connected to the Reports Designer
+  const [reportScope, setReportScope] = useState<{
+    libraryId: string;
+    recordIds: string[];
+  } | null>(null);
+
   // Online status & optional manual Google Drive Sync (token persisted until expiry so account settings stay saved)
   const isOnline = useOnlineStatus();
   const [driveUserEmail, setDriveUserEmail] = useState<string | null>(() => {
@@ -1969,6 +1975,13 @@ export default function App() {
                     onPrintRecords={(rows, includeAttachments) =>
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
+                    onOpenReport={(rows) => {
+                      setReportScope({
+                        libraryId: activeLibrary.id,
+                        recordIds: rows.map((r) => r.__id),
+                      });
+                      setActiveView('reports');
+                    }}
                     onNotify={showToast}
                     fileManifest={driveFileManifest}
                   />
@@ -2017,6 +2030,13 @@ export default function App() {
                     onPrintRecords={(rows, includeAttachments) =>
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
+                    onOpenReport={(rows) => {
+                      setReportScope({
+                        libraryId: activeLibrary.id,
+                        recordIds: rows.map((r) => r.__id),
+                      });
+                      setActiveView('reports');
+                    }}
                     onNotify={showToast}
                     fileManifest={driveFileManifest}
                   />
@@ -2060,6 +2080,10 @@ export default function App() {
                     allLibraries={libraries}
                     allRecords={recordsByLibrary}
                     fileManifest={driveFileManifest}
+                    selectedRecordIds={
+                      reportScope?.libraryId === activeLibrary.id ? reportScope.recordIds : null
+                    }
+                    onClearSelectedRecords={() => setReportScope(null)}
                   />
                 )}
 

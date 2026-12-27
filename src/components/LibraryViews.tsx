@@ -107,6 +107,7 @@ export interface SharedViewProps {
   onBulkDelete?: (recordIds: string[]) => void;
   onBulkDuplicate?: (recordIds: string[]) => void;
   onPrintRecords?: (rows: RecordRow[], includeAttachments: boolean) => void;
+  onOpenReport?: (rows: RecordRow[]) => void;
   onNotify?: (message: string) => void;
   fileManifest?: Record<string, SyncedFileEntry>;
 }
@@ -1848,6 +1849,7 @@ function SelectionActionBar({
   onDuplicate,
   onDelete,
   onPrint,
+  onOpenReport,
   onNotify,
 }: {
   library: LibraryDef;
@@ -1860,6 +1862,7 @@ function SelectionActionBar({
   onDuplicate?: (ids: string[]) => void;
   onDelete?: (ids: string[]) => void;
   onPrint?: (rows: RecordRow[], includeAttachments: boolean) => void;
+  onOpenReport?: (rows: RecordRow[]) => void;
   onNotify?: (msg: string) => void;
 }) {
   const [includeAttachments, setIncludeAttachments] = useState(true);
@@ -1957,6 +1960,17 @@ function SelectionActionBar({
           className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
         >
           <FileText className="w-3.5 h-3.5" /> PDF
+        </button>
+      )}
+
+      {onOpenReport && (
+        <button
+          type="button"
+          onClick={() => onOpenReport(selectedRows)}
+          className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white border border-[var(--accent)] text-[12px] font-medium hover:bg-[var(--accent-hover)] inline-flex items-center gap-1 cursor-pointer"
+          title="Open selected records directly in Reports Designer"
+        >
+          <FileText className="w-3.5 h-3.5" /> Report
         </button>
       )}
 
@@ -2491,6 +2505,7 @@ export function LibraryTableView({
   onBulkDelete,
   onBulkDuplicate,
   onPrintRecords,
+  onOpenReport,
   onNotify,
   fileManifest,
 }: SharedViewProps) {
@@ -2708,6 +2723,7 @@ export function LibraryTableView({
           onDuplicate={onBulkDuplicate}
           onDelete={onBulkDelete}
           onPrint={onPrintRecords}
+          onOpenReport={onOpenReport}
           onNotify={onNotify}
         />
       )}
@@ -3192,6 +3208,7 @@ export function LibraryGalleryView({
   onBulkDelete,
   onBulkDuplicate,
   onPrintRecords,
+  onOpenReport,
   onNotify,
   fileManifest,
 }: SharedViewProps) {
@@ -3274,6 +3291,7 @@ export function LibraryGalleryView({
           onDuplicate={onBulkDuplicate}
           onDelete={onBulkDelete}
           onPrint={onPrintRecords}
+          onOpenReport={onOpenReport}
           onNotify={onNotify}
         />
       )}
