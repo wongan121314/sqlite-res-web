@@ -48,6 +48,44 @@
       rel="stylesheet"
     />
 
+    <!-- Suppress Vite HMR WebSocket connection errors in preview environment -->
+    <script>
+      (function() {
+        if (typeof window !== 'undefined') {
+          const OrigWS = window.WebSocket;
+          window.WebSocket = function(url, protocols) {
+            if (typeof url === 'string' && (url.includes('vite') || url.includes('hmr') || url.includes('ws'))) {
+              try {
+                const ws = new OrigWS(url, protocols);
+                ws.onerror = function(e) {
+                  e.stopPropagation ? e.stopPropagation() : (e.cancelBubble = true);
+                };
+                return ws;
+              } catch (err) {
+                // Return mock WS if connection immediately fails
+                return {
+                  send: function() {},
+                  close: function() {},
+                  addEventListener: function() {},
+                  removeEventListener: function() {},
+                  readyState: 3,
+                  CONNECTING: 0,
+OPEN: 1,
+CLOSING: 2,
+CLOSED: 3
+                };
+              }
+            }
+            return new OrigWS(url, protocols);
+          };
+          window.WebSocket.CONNECTING = 0;
+          window.WebSocket.OPEN = 1;
+          window.WebSocket.CLOSING = 2;
+          window.WebSocket.CLOSED = 3;
+        }
+      })();
+    </script>
+
     <!-- Schema.org Structured Data -->
     <script type="application/ld+json">
       {
