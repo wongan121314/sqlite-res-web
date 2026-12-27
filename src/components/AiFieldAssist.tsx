@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { Sparkles, X, Loader2, Wand2, FileText, Heading1, Send } from 'lucide-react';
+import { requestFieldAssist } from '../services/aiClient';
 
 export interface AiFieldAssistProps {
   fieldLabel: string;

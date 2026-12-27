@@ -21,6 +21,7 @@ import {
   formatNumberDisplay,
 } from '../types/database';
 import { evaluateSafeFormula } from '../utils/safeFormula';
+import { requestAssistant } from '../services/aiClient';
 
 interface ChatMessage {
   id: string;
@@ -200,45 +201,27 @@ export function AIAssistantView({ libraries, recordsByLibrary }: AIAssistantView
         scopeLibId
       );
 
-      const resp = await fetch('/api/ai/assistant', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          question,
-          history: messages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
-          workspaceContext,
-        }),
+      const reply = await requestAssistant({
+        question,
+        history: messages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+        workspaceContext,
       });
-      const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        const preview = (await resp.text().catch(() => '')).slice(0, 120);
-        console.error('[AI Assistant] Non-JSON response:', resp.status, contentType, preview);
-        setError(
-          `Received an unexpected response from the server (HTTP ${resp.status}). Please hard-refresh your browser (Ctrl+Shift+R) or clear site cache so the latest version loads.`
-        );
-        return;
-      }
-      const data = (await resp.json().catch(() => null)) as { reply?: string; error?: string } | null;
-      if (!resp.ok || !data?.reply) {
-        console.error('[AI Assistant] Error response:', resp.status, data);
-        setError(data?.error || `Could not get a response from the assistant (HTTP ${resp.status}).`);
-        return;
-      }
+
       const assistantMsg: ChatMessage = {
         id: `a_${Date.now()}`,
         role: 'assistant',
-        content: data.reply,
+        content: reply,
         createdAt: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, assistantMsg]);
       setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
     } catch (err) {
-      console.error('[AI Assistant] Network error:', err);
-      setError('Could not connect to the AI assistant. Check your connection and try again.');
+      console.error('[AI Assistant] Error:', err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not connect to the AI assistant. Check your connection and try again.'
+      );
     } finally {
       setLoading(false);
     }
