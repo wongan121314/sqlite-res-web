@@ -42,43 +42,24 @@ export function AiFieldAssist({
     setLoading(true);
     setError(null);
     try {
-      const resp = await fetch('/api/ai/field-assist', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          fieldLabel,
-          fieldType,
-          currentValue,
-          fieldContext,
-          action,
-          customPrompt: action === 'custom' ? customPrompt.trim() : undefined,
-        }),
+      const text = await requestFieldAssist({
+        fieldLabel,
+        fieldType,
+        currentValue,
+        fieldContext,
+        action,
+        customPrompt: action === 'custom' ? customPrompt.trim() : undefined,
       });
-      const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        const preview = (await resp.text().catch(() => '')).slice(0, 120);
-        console.error('[AI Field Assist] Non-JSON response:', resp.status, contentType, preview);
-        setError(
-          `Unexpected response (HTTP ${resp.status}). Please hard-refresh (Ctrl+Shift+R) so the latest version loads.`
-        );
-        return;
-      }
-      const data = (await resp.json().catch(() => null)) as { text?: string; error?: string } | null;
-      if (!resp.ok || !data?.text) {
-        console.error('[AI Field Assist] Error response:', resp.status, data);
-        setError(data?.error || `Could not generate a suggestion (HTTP ${resp.status}).`);
-        return;
-      }
-      onApply(data.text);
+      onApply(text);
       setCustomPrompt('');
       setOpen(false);
     } catch (err) {
-      console.error('[AI Field Assist] Network error:', err);
-      setError('Could not reach the AI service. Check your connection and try again.');
+      console.error('[AI Field Assist] Error:', err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not reach the AI service. Check your connection and try again.'
+      );
     } finally {
       setLoading(false);
     }

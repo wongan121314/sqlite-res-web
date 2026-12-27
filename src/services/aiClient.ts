@@ -23,6 +23,7 @@ export async function requestFieldAssist(payload: {
   action: string;
   customPrompt?: string;
 }): Promise<string> {
+  let serverFallbackReason: string | null = null;
   try {
     const resp = await fetch('/api/ai/field-assist', {
       method: 'POST',
@@ -35,36 +36,29 @@ export async function requestFieldAssist(payload: {
     });
 
     const contentType = resp.headers.get('content-type') || '';
-    if (resp.ok && contentType.includes('application/json')) {
+    if (contentType.includes('application/json')) {
       const data = (await resp.json().catch(() => null)) as { text?: string; error?: string } | null;
-      if (data?.text) return data.text;
-      if (data?.error) throw new Error(data.error);
-    }
-
-    if ([404, 405, 502, 503].includes(resp.status)) {
-      const ai = getClientAi();
-      if (ai) {
-        return await runClientFieldAssist(ai, payload);
+      if (resp.ok && data?.text) return data.text;
+      if (data?.error && ![404, 405, 502, 503].includes(resp.status)) {
+        throw new Error(data.error);
       }
-      throw new Error(
-        'AI backend server is not running on this static URL (HTTP 405). To use AI features in static deployment mode, configure VITE_GEMINI_API_KEY or run the Node.js server.'
-      );
     }
 
-    const text = await resp.text().catch(() => '');
-    throw new Error(`Server returned HTTP ${resp.status}${text ? `: ${text.slice(0, 100)}` : ''}`);
+    serverFallbackReason = `HTTP ${resp.status}`;
   } catch (err) {
-    const ai = getClientAi();
-    if (ai) {
-      return await runClientFieldAssist(ai, payload);
-    }
-    if (err instanceof Error && err.message.includes('AI backend server')) {
+    if (err instanceof Error && !/Failed to fetch|NetworkError|Load failed/i.test(err.message) && serverFallbackReason === null) {
       throw err;
     }
-    throw new Error(
-      'Could not reach AI backend (HTTP 405 / static mode). Please run using the development server or configure an API key.'
-    );
+    serverFallbackReason = err instanceof Error ? err.message : 'Network error';
   }
+
+  const ai = getClientAi();
+  if (ai) {
+    return await runClientFieldAssist(ai, payload);
+  }
+  throw new Error(
+    `AI backend server is unavailable on this URL (${serverFallbackReason || 'static deployment'}). Configure VITE_GEMINI_API_KEY and redeploy, or run the Node.js server.`
+  );
 }
 
 async function runClientFieldAssist(
@@ -116,6 +110,7 @@ export async function requestAssistant(payload: {
   history: Array<{ role: string; content: string }>;
   workspaceContext: string;
 }): Promise<string> {
+  let serverFallbackReason: string | null = null;
   try {
     const resp = await fetch('/api/ai/assistant', {
       method: 'POST',
@@ -128,36 +123,29 @@ export async function requestAssistant(payload: {
     });
 
     const contentType = resp.headers.get('content-type') || '';
-    if (resp.ok && contentType.includes('application/json')) {
+    if (contentType.includes('application/json')) {
       const data = (await resp.json().catch(() => null)) as { reply?: string; error?: string } | null;
-      if (data?.reply) return data.reply;
-      if (data?.error) throw new Error(data.error);
-    }
-
-    if ([404, 405, 502, 503].includes(resp.status)) {
-      const ai = getClientAi();
-      if (ai) {
-        return await runClientAssistant(ai, payload);
+      if (resp.ok && data?.reply) return data.reply;
+      if (data?.error && ![404, 405, 502, 503].includes(resp.status)) {
+        throw new Error(data.error);
       }
-      throw new Error(
-        'AI backend server is not running on this static URL (HTTP 405). To use AI assistant in static deployment mode, configure VITE_GEMINI_API_KEY or run the Node.js server.'
-      );
     }
 
-    const text = await resp.text().catch(() => '');
-    throw new Error(`Server returned HTTP ${resp.status}${text ? `: ${text.slice(0, 100)}` : ''}`);
+    serverFallbackReason = `HTTP ${resp.status}`;
   } catch (err) {
-    const ai = getClientAi();
-    if (ai) {
-      return await runClientAssistant(ai, payload);
-    }
-    if (err instanceof Error && err.message.includes('AI backend server')) {
+    if (err instanceof Error && !/Failed to fetch|NetworkError|Load failed/i.test(err.message) && serverFallbackReason === null) {
       throw err;
     }
-    throw new Error(
-      'Could not reach AI assistant (HTTP 405 / static deployment mode). Please run using the development server or configure an API key.'
-    );
+    serverFallbackReason = err instanceof Error ? err.message : 'Network error';
   }
+
+  const ai = getClientAi();
+  if (ai) {
+    return await runClientAssistant(ai, payload);
+  }
+  throw new Error(
+    `AI backend server is unavailable on this URL (${serverFallbackReason || 'static deployment'}). Configure VITE_GEMINI_API_KEY and redeploy, or run the Node.js server.`
+  );
 }
 
 async function runClientAssistant(
