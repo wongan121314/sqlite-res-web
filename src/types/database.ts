@@ -190,6 +190,8 @@ export interface FieldOptions {
   // Number formatting & validation
   displayFormat?: 'plain' | 'currency' | 'percent';
   currencySymbol?: string;
+  decimalPlaces?: number;
+  thousandsSeparator?: boolean;
   numberValidation?: NumberValidationRule;
 
   // Text validation
@@ -218,6 +220,7 @@ export interface FieldOptions {
 
   // Formula (safe AST expression)
   expression?: string;
+  formulaRealtime?: boolean;
 
   // Markdown (for textarea / notes)
   markdown?: boolean;
@@ -241,6 +244,8 @@ export interface FieldOptions {
   enableColorTile?: boolean;
   enableContactPicker?: boolean;
   enableIconTile?: boolean;
+  enableCalculatorTile?: boolean;
+  enableAiAssist?: boolean;
 
   // Status / workflow field
   statusStages?: WorkflowStage[];
@@ -608,18 +613,31 @@ export function formatNumberDisplay(
   opts?: FieldOptions
 ): string {
   if (value === null || value === undefined || value === '') return '';
-  const n = Number(value);
+  const n = Number(typeof value === 'string' ? value.replace(/,/g, '') : value);
   if (!Number.isFinite(n)) return applyPrefixSuffix(String(value), opts);
+  const hasFixedDecimals = typeof opts?.decimalPlaces === 'number' && Number.isFinite(opts.decimalPlaces);
+  const dec = hasFixedDecimals ? Math.max(0, Math.min(10, Math.floor(opts!.decimalPlaces!))) : undefined;
+  const useGrouping =
+    typeof opts?.thousandsSeparator === 'boolean'
+      ? opts.thousandsSeparator
+      : true;
+  const fmt = (minDec: number, maxDec: number) =>
+    n.toLocaleString(undefined, {
+      useGrouping,
+      minimumFractionDigits: minDec,
+      maximumFractionDigits: maxDec,
+    });
+
   let core: string;
   if (opts?.displayFormat === 'currency') {
     const sym = opts.currencySymbol || '$';
-    core = `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+    core = `${sym}${fmt(dec ?? 0, dec ?? 2)}`;
   } else if (opts?.displayFormat === 'percent') {
-    core = `${n}%`;
+    core = `${fmt(dec ?? 0, dec ?? 4)}%`;
   } else if (opts?.unit) {
-    core = `${n}${opts.unit}`;
+    core = `${fmt(dec ?? 0, dec ?? 4)}${opts.unit}`;
   } else {
-    core = n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+    core = fmt(dec ?? 0, dec ?? 4);
   }
   return applyPrefixSuffix(core, opts);
 }

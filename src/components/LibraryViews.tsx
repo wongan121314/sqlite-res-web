@@ -125,7 +125,8 @@ export function resolveFieldDisplayValue(
   if (field.type === 'formula') {
     const expr = field.options?.expression || '';
     if (!expr.trim()) return '';
-    const res = evaluateSafeFormula(expr, row as Record<string, unknown>);
+    const ownerLib = allLibraries.find((l) => l.fields.some((f) => f.id === field.id));
+    const res = evaluateSafeFormula(expr, row as Record<string, unknown>, ownerLib?.fields);
     if (res.error) return `#ERR`;
     if (typeof res.value === 'boolean') return res.value ? 1 : 0;
     return res.value ?? '';

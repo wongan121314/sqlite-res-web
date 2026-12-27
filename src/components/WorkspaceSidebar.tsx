@@ -26,13 +26,14 @@ import {
   Loader2,
   Users,
   LogIn,
+  Bot,
 } from 'lucide-react';
 import { LibraryDef, RecordRow } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { SharedLibraryIndexEntry } from '../services/firestoreSharing';
 
-export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about';
+export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about' | 'assistant';
 
 interface WorkspaceSidebarProps {
   libraries: LibraryDef[];
@@ -342,6 +343,17 @@ export function WorkspaceSidebar({
           >
             <Info className="w-4 h-4 shrink-0" />
             <span>About</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate('assistant');
+              onCloseMobile();
+            }}
+            className={navItemClass(activePage === 'assistant')}
+          >
+            <Bot className="w-4 h-4 shrink-0" />
+            <span>AI Assistant</span>
           </button>
         </div>
 

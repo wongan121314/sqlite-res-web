@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
   Download,
@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   Image as ImageIcon,
   LayoutDashboard,
+  Maximize2,
   Pin,
   PinOff,
   Plus,
@@ -138,6 +139,21 @@ export function DashboardView({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [openExportId, setOpenExportId] = useState<string | null>(null);
   const [showUnpinned, setShowUnpinned] = useState(false);
+  const [previewChartId, setPreviewChartId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!previewChartId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewChartId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewChartId]);
+
+  const previewChart = useMemo(
+    () => savedCharts.find((c) => c.id === previewChartId) || null,
+    [savedCharts, previewChartId]
+  );
 
   const dashboardCharts = useMemo(
     () => savedCharts.filter((c) => c.onDashboard !== false),
@@ -487,6 +503,15 @@ export function DashboardView({
                         )}
                         <button
                           type="button"
+                          onClick={() => setPreviewChartId(chart.id)}
+                          className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          title="Preview full screen"
+                          aria-label="Preview chart full screen"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onToggleDashboard(chart.id)}
                           className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                           title="Remove from dashboard"
@@ -505,7 +530,23 @@ export function DashboardView({
                     )}
                   </div>
 
-                  <div className="p-4 bg-white text-[#1f2937]">
+                  <div
+                    role={!selectMode ? 'button' : undefined}
+                    tabIndex={!selectMode ? 0 : undefined}
+                    onClick={!selectMode ? () => setPreviewChartId(chart.id) : undefined}
+                    onKeyDown={
+                      !selectMode
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setPreviewChartId(chart.id);
+                            }
+                          }
+                        : undefined
+                    }
+                    title={!selectMode ? 'Click to preview full screen' : undefined}
+                    className={`p-4 bg-white text-[#1f2937] ${!selectMode ? 'cursor-zoom-in hover:bg-[#f9fafb] transition-colors' : ''}`}
+                  >
                     <SvgChart
                       svgId={svgId}
                       chartType={chart.chartType}
@@ -578,6 +619,107 @@ export function DashboardView({
           </section>
         )}
       </div>
+
+      {/* Full-screen Chart Preview Modal */}
+      {previewChart && (() => {
+        const lib = allLibraries.find((l) => l.id === previewChart.libraryId);
+        const data = aggregateChartData(previewChart, lib, allLibraries, allRecords);
+        const fullSvgId = `fb-dash-chart-full-${previewChart.id}`;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Full-screen preview of ${previewChart.title}`}
+            onClick={() => setPreviewChartId(null)}
+          >
+            <div
+              className="w-full max-w-6xl max-h-[92vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h2 className="text-[17px] font-bold text-[var(--text-primary)] truncate">
+                    {previewChart.title}
+                  </h2>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    {lib?.name || 'Unknown library'} · {previewChart.chartType} · {previewChart.agg}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportChartSvg(fullSvgId, previewChart.title);
+                      onNotify?.('Exported chart as SVG');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> SVG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await exportChartPng(fullSvgId, previewChart.title);
+                      onNotify?.(ok ? 'Exported chart as PNG' : 'Could not export PNG');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" /> PNG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportChartCsv(previewChart, data);
+                      onNotify?.('Exported chart data as CSV');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerDownload(
+                        new Blob([JSON.stringify({ ...previewChart, data }, null, 2)], {
+                          type: 'application/json;charset=utf-8',
+                        }),
+                        `${safeFileName(previewChart.title)}.json`
+                      );
+                      onNotify?.('Exported chart as JSON');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileJson className="w-3.5 h-3.5" /> JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewChartId(null)}
+                    className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] inline-flex items-center justify-center ml-1 cursor-pointer"
+                    title="Close full-screen preview (Esc)"
+                    aria-label="Close full-screen preview"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-auto bg-white text-[#1f2937] p-6">
+                <SvgChart
+                  svgId={fullSvgId}
+                  chartType={previewChart.chartType}
+                  points={data.points}
+                  scatterPoints={data.scatterPoints}
+                  boxStats={data.boxStats}
+                  seriesNames={data.seriesNames}
+                  palette={previewChart.palette}
+                  showValues={previewChart.showValues}
+                  height={480}
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </main>
   );
 }

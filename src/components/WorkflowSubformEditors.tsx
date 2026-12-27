@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo } from 'react';
-import { Check, Copy, Plus, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Calculator, Check, Copy, Plus, Trash2 } from 'lucide-react';
 import {
   FieldDef,
   LibraryDef,
@@ -13,6 +13,7 @@ import {
   isLayoutFieldType,
   uid,
 } from '../types/database';
+import { CalculatorModal } from './CustomFieldEditors';
 
 /* -------------------------------------------------------------------------- */
 /* Status / Workflow Field                                                    */
@@ -176,9 +177,17 @@ export function SubformField({
   }, [targetLib, field.options?.subformColumns]);
 
   const repeatable = field.options?.subformRepeatable !== false;
+  const [calcTarget, setCalcTarget] = useState<{
+    rowIdx: number;
+    colKey: string;
+    isInteger: boolean;
+    initialValue: string;
+  } | null>(null);
 
   const entries = useMemo(() => {
-    const parsed = parseSubformEntries(value);
+    const parsed = parseSubformEntries(value).map((e) =>
+      e.__rowId ? e : { ...e, __rowId: uid('sf') }
+    );
     if (!repeatable) {
       return parsed.length > 0 ? [parsed[0]] : [createEmptyEntry(visibleColumns)];
     }
@@ -331,15 +340,35 @@ export function SubformField({
                           </span>
                         </label>
                       ) : col.type === 'integer' || col.type === 'real' ? (
-                        <input
-                          type="number"
-                          step={col.type === 'integer' ? '1' : 'any'}
-                          disabled={disabled}
-                          value={val}
-                          onChange={(e) => updateCell(idx, col.key, e.target.value)}
-                          placeholder={col.options?.placeholder || ''}
-                          className={`${inputCls} font-mono`}
-                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            step={col.type === 'integer' ? '1' : 'any'}
+                            disabled={disabled}
+                            value={val}
+                            onChange={(e) => updateCell(idx, col.key, e.target.value)}
+                            placeholder={col.options?.placeholder || ''}
+                            className={`${inputCls} font-mono flex-1 min-w-0`}
+                          />
+                          {!disabled && col.options?.enableCalculatorTile !== false && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCalcTarget({
+                                  rowIdx: idx,
+                                  colKey: col.key,
+                                  isInteger: col.type === 'integer',
+                                  initialValue: val,
+                                })
+                              }
+                              className="h-8 w-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
+                              title="Open calculator"
+                              aria-label={`Open calculator for ${col.label}`}
+                            >
+                              <Calculator className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       ) : col.type === 'date' ? (
                         <input
                           type="date"
@@ -374,6 +403,17 @@ export function SubformField({
             </div>
           ))}
         </div>
+      )}
+      {calcTarget && (
+        <CalculatorModal
+          initialValue={calcTarget.initialValue}
+          isInteger={calcTarget.isInteger}
+          onUseValue={(nextVal) => {
+            updateCell(calcTarget.rowIdx, calcTarget.colKey, nextVal);
+            setCalcTarget(null);
+          }}
+          onClose={() => setCalcTarget(null)}
+        />
       )}
     </div>
   );

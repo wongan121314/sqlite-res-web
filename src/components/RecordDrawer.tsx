@@ -51,6 +51,7 @@ import {
   evaluateFieldVisibility,
   fieldStyleToCss,
   findUniqueConflict,
+  formatNumberDisplay,
   getBooleanLabels,
   getChoicesForField,
   isLayoutFieldType,
@@ -64,6 +65,7 @@ import { evaluateSafeFormula } from '../utils/safeFormula';
 import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
 import { getChoiceItemInlineStyle } from './ListCheckboxRadioEditors';
 import { IconTilePicker } from './IconTilePicker';
+import { AiFieldAssist } from './AiFieldAssist';
 import { StatusWorkflowField, SubformField } from './WorkflowSubformEditors';
 import {
   formatDateScheduleSummary,
@@ -1199,6 +1201,7 @@ export function RecordDrawer({
                     field={field}
                     currentLibraryId={library.id}
                     recordId={record?.__id}
+                    savedRecord={record}
                     value={draft[field.key]}
                     draft={draft}
                     allLibraries={allLibraries}
@@ -1397,6 +1400,7 @@ function FieldControl({
   field,
   currentLibraryId,
   recordId,
+  savedRecord,
   value,
   draft,
   allLibraries,
@@ -1409,6 +1413,7 @@ function FieldControl({
   field: FieldDef;
   currentLibraryId: string;
   recordId?: string;
+  savedRecord?: RecordRow | null;
   value: CellValue | undefined;
   draft: Record<string, CellValue>;
   allLibraries: LibraryDef[];
@@ -1435,6 +1440,27 @@ function FieldControl({
   const showVoice = field.options?.enableVoiceInput !== false;
   const showColorTile = Boolean(field.options?.enableColorTile);
   const showIconTile = Boolean(field.options?.enableIconTile);
+  const showAiAssist = field.options?.enableAiAssist !== false;
+  const showCalcTile = field.options?.enableCalculatorTile !== false;
+
+  const currentLibrary = useMemo(
+    () => allLibraries.find((l) => l.id === currentLibraryId),
+    [allLibraries, currentLibraryId]
+  );
+
+  const buildAiContext = () => {
+    const fields = currentLibrary?.fields || [];
+    const lines: string[] = [];
+    for (const f of fields) {
+      if (f.id === field.id || isLayoutFieldType(f.type)) continue;
+      const v = draft[f.key];
+      if (v === null || v === undefined || v === '' || typeof v === 'object') continue;
+      const s = String(v).trim();
+      if (s) lines.push(`${f.label}: ${s.slice(0, 180)}`);
+      if (lines.length >= 10) break;
+    }
+    return lines.join('\n');
+  };
 
   // Autocomplete suggestions (current library column and/or cross-library source)
   const autocompleteId = `ac-${field.id}`;
@@ -1599,6 +1625,16 @@ function FieldControl({
               <span />
             )}
             <div className="flex items-center gap-1.5">
+              {showAiAssist && !disabled && (
+                <AiFieldAssist
+                  fieldLabel={field.label}
+                  fieldType={field.type}
+                  currentValue={strVal}
+                  fieldContext={buildAiContext()}
+                  size="sm"
+                  onApply={(txt) => onChange(txt)}
+                />
+              )}
               {showVoice && !disabled && !mdPreview && (
                 <VoiceTileButton
                   disabled={disabled}
@@ -1847,32 +1883,49 @@ function FieldControl({
     }
 
     case 'integer':
-    case 'real':
+    case 'real': {
+      const showFormattedHint =
+        strVal !== '' &&
+        Number.isFinite(Number(strVal.replace(/,/g, ''))) &&
+        (field.type === 'real' ||
+          field.options?.displayFormat === 'currency' ||
+          field.options?.displayFormat === 'percent' ||
+          field.options?.thousandsSeparator !== false ||
+          field.options?.decimalPlaces !== undefined);
       return (
-        <div className="flex items-center gap-1.5">
-          {wrapPrefixSuffix(
-            <input
-              type="number"
-              step={field.options?.step ? String(field.options.step) : field.type === 'integer' ? '1' : 'any'}
-              value={strVal}
-              disabled={disabled}
-              onChange={(e) => onChange(e.target.value)}
-              placeholder={field.options?.placeholder || '0'}
-              className={`${INPUT_BASE} font-mono tabular-nums ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
-            />
-          )}
-          {!disabled && (
-            <button
-              type="button"
-              onClick={onOpenCalc}
-              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
-              title="Open calculator"
-            >
-              <Calculator className="w-4 h-4" />
-            </button>
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            {wrapPrefixSuffix(
+              <input
+                type="number"
+                step={field.options?.step ? String(field.options.step) : field.type === 'integer' ? '1' : 'any'}
+                value={strVal}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder={field.options?.placeholder || '0'}
+                className={`${INPUT_BASE} font-mono tabular-nums ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+              />
+            )}
+            {!disabled && showCalcTile && (
+              <button
+                type="button"
+                onClick={onOpenCalc}
+                className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] flex items-center justify-center shrink-0 cursor-pointer"
+                title="Open calculator"
+                aria-label={`Open calculator for ${field.label}`}
+              >
+                <Calculator className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          {showFormattedHint && (
+            <div className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] px-0.5">
+              Display: <span className="font-semibold text-[var(--text-secondary)]">{formatNumberDisplay(strVal, field.options)}</span>
+            </div>
           )}
         </div>
       );
+    }
 
     case 'range': {
       const min = field.options?.min ?? 0;
@@ -1914,6 +1967,17 @@ function FieldControl({
                 onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
                 className="w-20 h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] font-mono text-[12.5px] tabular-nums text-right text-[var(--text-primary)]"
               />
+            )}
+            {!disabled && showCalcTile && (
+              <button
+                type="button"
+                onClick={onOpenCalc}
+                className="h-8 w-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] flex items-center justify-center shrink-0 cursor-pointer"
+                title="Open calculator"
+                aria-label={`Open calculator for ${field.label}`}
+              >
+                <Calculator className="w-3.5 h-3.5" />
+              </button>
             )}
           </div>
           <div className="flex justify-between text-[11px] font-mono tabular-nums text-[var(--text-faint)]">
@@ -2446,23 +2510,37 @@ function FieldControl({
     }
 
     case 'formula': {
+      const isRealtime = field.options?.formulaRealtime !== false;
+      const sourceObj = isRealtime
+        ? (draft as Record<string, unknown>)
+        : ((savedRecord || draft) as Record<string, unknown>);
       const res = evaluateSafeFormula(
         field.options?.expression || '',
-        draft as Record<string, unknown>
+        sourceObj,
+        currentLibrary?.fields
       );
+      const formattedOutput =
+        res.value === null || res.value === undefined
+          ? ''
+          : typeof res.value === 'number'
+            ? formatNumberDisplay(res.value, field.options)
+            : `${prefix}${String(res.value)}${suffix}`;
       return (
-        <div className="px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] font-mono text-[13.5px] tabular-nums">
-          {res.error ? (
-            <span className="text-[var(--danger)] text-[12px]">{res.error}</span>
-          ) : res.value === null || res.value === undefined ? (
-            <span className="text-[var(--text-faint)]">—</span>
-          ) : (
-            <span className="text-[var(--text-primary)] font-medium">
-              {prefix}
-              {String(res.value)}
-              {suffix}
-            </span>
-          )}
+        <div className="px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] font-mono text-[13.5px] tabular-nums flex items-center justify-between gap-2">
+          <div className="min-w-0 truncate">
+            {res.error ? (
+              <span className="text-[var(--danger)] text-[12px]">{res.error}</span>
+            ) : !formattedOutput ? (
+              <span className="text-[var(--text-faint)]">—</span>
+            ) : (
+              <span className="text-[var(--text-primary)] font-medium">
+                {formattedOutput}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] font-sans uppercase tracking-wide text-[var(--text-faint)] shrink-0">
+            {isRealtime ? 'Live' : 'On save'}
+          </span>
         </div>
       );
     }
@@ -2572,6 +2650,20 @@ function FieldControl({
               onChange={(next) => onChange(next)}
             />
           </div>
+          {showAiAssist && !disabled && (
+            <AiFieldAssist
+              fieldLabel={field.label}
+              fieldType={field.type}
+              currentValue={parseMultiValues(strVal).join(', ')}
+              fieldContext={buildAiContext()}
+              size="sm"
+              onApply={(txt) => {
+                const existing = parseMultiValues(strVal);
+                const nextItem = txt.trim();
+                if (nextItem) onChange(JSON.stringify([...existing, nextItem]));
+              }}
+            />
+          )}
           {showIconTile && !disabled && (
             <IconTilePicker
               size="sm"
@@ -2716,6 +2808,15 @@ function FieldControl({
               onChange={(e) => onChange(e.target.value)}
               placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
               className={`${INPUT_BASE} ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+            />
+          )}
+          {showAiAssist && !disabled && ['text', 'email', 'url', 'tel'].includes(field.type) && (
+            <AiFieldAssist
+              fieldLabel={field.label}
+              fieldType={field.type}
+              currentValue={strVal}
+              fieldContext={buildAiContext()}
+              onApply={(txt) => onChange(txt)}
             />
           )}
           {showVoice && !disabled && (

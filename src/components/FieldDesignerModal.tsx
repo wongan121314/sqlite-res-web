@@ -41,6 +41,7 @@ import {
 import { hashLibraryPassword } from '../utils/security';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
 import { VisualStyleEditor } from './VisualStyleEditor';
+import { FORMULA_FUNCTION_GROUPS } from '../utils/safeFormula';
 
 interface FieldDesignerModalProps {
   library: LibraryDef;
@@ -1472,7 +1473,64 @@ export function FieldDesignerModal({
                           />
                         )}
                       </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Decimal places
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={10}
+                            step={1}
+                            value={
+                              selectedField.options?.decimalPlaces !== undefined
+                                ? selectedField.options.decimalPlaces
+                                : ''
+                            }
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              updateFieldOptions(selectedField.id, {
+                                decimalPlaces:
+                                  raw === ''
+                                    ? undefined
+                                    : Math.max(0, Math.min(10, Math.floor(Number(raw)))),
+                              });
+                            }}
+                            placeholder="Auto"
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                        <div className="flex items-end pb-1">
+                          <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedField.options?.thousandsSeparator !== false}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  thousandsSeparator: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Thousands sep. (1,000)</span>
+                          </label>
+                        </div>
+                      </div>
                       <div className="space-y-1.5 text-[12px] text-[var(--text-secondary)]">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableCalculatorTile !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableCalculatorTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Show calculator tile
+                        </label>
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input
                             type="checkbox"
@@ -2330,25 +2388,248 @@ export function FieldDesignerModal({
                   })()}
 
                   {/* FORMULA */}
-                  {selectedField.type === 'formula' && (
-                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                        Safe Formula Expression
+                  {selectedField.type === 'formula' && (() => {
+                    const currentExpr = selectedField.options?.expression || '';
+                    const insertToken = (snippet: string) => {
+                      const next = currentExpr ? `${currentExpr}${currentExpr.endsWith(' ') || currentExpr.endsWith('(') || currentExpr.endsWith(',') ? '' : ' '}${snippet}` : snippet;
+                      updateFieldOptions(selectedField.id, { expression: next });
+                    };
+                    const availableFields = draftLib.fields.filter(
+                      (f) => f.id !== selectedField.id && !isLayoutFieldType(f.type)
+                    );
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Safe Formula Expression
+                        </div>
+
+                        <textarea
+                          rows={4}
+                          value={currentExpr}
+                          onChange={(e) =>
+                            updateFieldOptions(selectedField.id, { expression: e.target.value })
+                          }
+                          placeholder='e.g. ROUND({hours} * {rate}, 2) or "INV-" + PADSTART({id}, 4, "0")'
+                          className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] font-mono outline-none focus:border-[var(--accent)]"
+                        />
+
+                        {/* Field & Function Pickers */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Insert Field
+                            </label>
+                            <select
+                              defaultValue=""
+                              onChange={(e) => {
+                                if (!e.target.value) return;
+                                insertToken(`{${e.target.value}}`);
+                                e.target.value = '';
+                              }}
+                              className={INPUT_SM}
+                            >
+                              <option value="">+ Choose field…</option>
+                              {availableFields.map((f) => (
+                                <option key={f.id} value={f.key}>
+                                  {f.label} ({`{${f.key}}`})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Insert Function
+                            </label>
+                            <select
+                              defaultValue=""
+                              onChange={(e) => {
+                                if (!e.target.value) return;
+                                insertToken(e.target.value);
+                                e.target.value = '';
+                              }}
+                              className={INPUT_SM}
+                            >
+                              <option value="">+ Choose function…</option>
+                              {FORMULA_FUNCTION_GROUPS.map((grp) => (
+                                <optgroup key={grp.id} label={grp.label}>
+                                  {grp.functions.map((fn) => (
+                                    <option
+                                      key={fn.name}
+                                      value={fn.snippet}
+                                      title={fn.description}
+                                    >
+                                      {fn.signature} — {fn.description}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Quick operators */}
+                        <div className="flex flex-wrap gap-1">
+                          {['+', '-', '*', '/', '%', '==', '!=', '<', '>', '&&', '||', '!', '"text" + '].map((op) => (
+                            <button
+                              key={op}
+                              type="button"
+                              onClick={() => insertToken(op)}
+                              className="h-6 px-2 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-mono text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              {op.trim() || op}
+                            </button>
+                          ))}
+                        </div>
+
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.formulaRealtime !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                formulaRealtime: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Execute in real time while editing</span>
+                          <InfoTooltip text="When enabled, the formula updates immediately as you type in any referenced field inside the record form." />
+                        </label>
+
+                        {/* Result formatting: Prefix / Suffix / Currency / Decimals / Thousands */}
+                        <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                            Result Formatting
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Prefix
+                              </label>
+                              <input
+                                type="text"
+                                value={selectedField.options?.prefix || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, { prefix: e.target.value })
+                                }
+                                placeholder="e.g. $, INV-"
+                                className={`${INPUT_SM} font-mono`}
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Suffix
+                              </label>
+                              <input
+                                type="text"
+                                value={selectedField.options?.suffix || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, { suffix: e.target.value })
+                                }
+                                placeholder="e.g. %, USD, kg"
+                                className={`${INPUT_SM} font-mono`}
+                              />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
+                              value={selectedField.options?.displayFormat || 'plain'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  displayFormat: e.target.value as 'plain' | 'currency' | 'percent',
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="plain">Plain / Text</option>
+                              <option value="currency">Currency</option>
+                              <option value="percent">Percent</option>
+                            </select>
+                            {selectedField.options?.displayFormat === 'currency' ? (
+                              <input
+                                type="text"
+                                value={selectedField.options?.currencySymbol || '$'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    currencySymbol: e.target.value,
+                                  })
+                                }
+                                placeholder="$"
+                                className={`${INPUT_SM} font-mono`}
+                              />
+                            ) : (
+                              <input
+                                type="number"
+                                min={0}
+                                max={10}
+                                step={1}
+                                value={
+                                  selectedField.options?.decimalPlaces !== undefined
+                                    ? selectedField.options.decimalPlaces
+                                    : ''
+                                }
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updateFieldOptions(selectedField.id, {
+                                    decimalPlaces:
+                                      raw === ''
+                                        ? undefined
+                                        : Math.max(0, Math.min(10, Math.floor(Number(raw)))),
+                                  });
+                                }}
+                                placeholder="Decimals (auto)"
+                                title="Decimal places (0–10)"
+                                className={`${INPUT_SM} font-mono`}
+                              />
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 items-center">
+                            {selectedField.options?.displayFormat === 'currency' && (
+                              <input
+                                type="number"
+                                min={0}
+                                max={10}
+                                step={1}
+                                value={
+                                  selectedField.options?.decimalPlaces !== undefined
+                                    ? selectedField.options.decimalPlaces
+                                    : ''
+                                }
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updateFieldOptions(selectedField.id, {
+                                    decimalPlaces:
+                                      raw === ''
+                                        ? undefined
+                                        : Math.max(0, Math.min(10, Math.floor(Number(raw)))),
+                                  });
+                                }}
+                                placeholder="Decimals (auto)"
+                                className={`${INPUT_SM} font-mono`}
+                              />
+                            )}
+                            <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer col-span-1">
+                              <input
+                                type="checkbox"
+                                checked={selectedField.options?.thousandsSeparator !== false}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    thousandsSeparator: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              <span>Thousands sep.</span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-[var(--text-faint)] leading-relaxed">
+                          Reference fields by key or label, e.g. {'{price}'} or {'{Unit Price}'}. Supports string concatenation like &quot;Item #&quot; + 3, Math, Date/Time, Strings, and Logical functions.
+                        </p>
                       </div>
-                      <textarea
-                        rows={3}
-                        value={selectedField.options?.expression || ''}
-                        onChange={(e) =>
-                          updateFieldOptions(selectedField.id, { expression: e.target.value })
-                        }
-                        placeholder="e.g. ROUND({hours} * {rate}, 2)"
-                        className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] font-mono outline-none focus:border-[var(--accent)]"
-                      />
-                      <p className="text-[11px] text-[var(--text-faint)]">
-                        Reference fields with {'{field_key}'}. Supports + - * /, ROUND, ABS, MIN, MAX, IF, UPPER, LOWER.
-                      </p>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* TEXT / MARKDOWN / INPUT TILES */}
                   {['text', 'textarea', 'email', 'url', 'tel', 'barcode', 'list', 'select', 'multiselect', 'radio', 'checkbox_group'].includes(selectedField.type) && (
@@ -2432,6 +2713,22 @@ export function FieldDesignerModal({
                           />
                           <span>Show icon tile picker</span>
                           <InfoTooltip text="Adds a quick icon/symbol picker button beside this field to insert or tag icons while entering data." />
+                        </label>
+                      )}
+                      {['text', 'textarea', 'email', 'url', 'list'].includes(selectedField.type) && (
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableAiAssist !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableAiAssist: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show AI assist tile</span>
+                          <InfoTooltip text="Adds a sparkles button beside this field to suggest titles, draft values, polish, or summarize text." />
                         </label>
                       )}
                     </div>

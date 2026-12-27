@@ -78,6 +78,8 @@ import {
   computeChecksum,
 } from './components/WorkspaceSettings';
 import { AboutPage } from './components/AboutPage';
+import { AIAssistantView } from './components/AIAssistantView';
+import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -1391,14 +1393,109 @@ export default function App() {
             ...cleanDraft,
             __updatedAt: now,
           } as RecordRow);
+
+    const nextRecordsByLibrary: Record<string, RecordRow[]> = { ...prevRecords };
+    const touchedChildSyncs: Array<{ childLibId: string; row: RecordRow; isNewChild: boolean }> = [];
+    const deletedChildSyncs: Array<{ childLibId: string; rowId: string }> = [];
+
+    // 2b. Sync any subform fields into their linked child library records
+    const parentLib = librariesRef.current.find((l) => l.id === libraryId);
+    if (parentLib) {
+      const subformFields = parentLib.fields.filter(
+        (f) => f.type === 'subform' && f.options?.subformLibraryId && f.options.subformLibraryId !== libraryId
+      );
+      for (const sf of subformFields) {
+        const childLibId = sf.options!.subformLibraryId!;
+        const childLib = librariesRef.current.find((l) => l.id === childLibId);
+        if (!childLib) continue;
+
+        const parsedEntries = parseSubformEntries(savedRow[sf.key]);
+        const backRelField = childLib.fields.find(
+          (f) => f.type === 'relation' && f.options?.targetLibraryId === libraryId
+        );
+
+        const existingChildRows = nextRecordsByLibrary[childLibId]
+          ? [...nextRecordsByLibrary[childLibId]]
+          : [];
+        const activeChildIds = new Set<string>();
+        const normalizedEntries: Array<Record<string, string>> = [];
+        const newChildRows: RecordRow[] = [];
+
+        for (const entry of parsedEntries) {
+          const childId = entry.__rowId && entry.__rowId.trim() ? entry.__rowId.trim() : uid('sf');
+          const normEntry: Record<string, string> = { ...entry, __rowId: childId };
+          normalizedEntries.push(normEntry);
+
+          // Skip completely blank entries so empty single-entry forms don't clutter child table
+          const hasUserData = Object.entries(normEntry).some(
+            ([k, v]) => k !== '__rowId' && String(v ?? '').trim() !== '' && String(v ?? '') !== '0'
+          );
+          const existingIdx = existingChildRows.findIndex((r) => r.__id === childId);
+          if (!hasUserData && existingIdx === -1) {
+            continue;
+          }
+
+          activeChildIds.add(childId);
+          const entryValues: Record<string, CellValue> = {};
+          for (const [k, v] of Object.entries(normEntry)) {
+            if (k === '__rowId') continue;
+            entryValues[k] = v;
+          }
+          if (backRelField) {
+            entryValues[backRelField.key] = savedRow.__id;
+          }
+
+          if (existingIdx >= 0) {
+            const updatedChild: RecordRow = {
+              ...existingChildRows[existingIdx],
+              ...entryValues,
+              __updatedAt: now,
+              __parentLibraryId: libraryId,
+              __parentRecordId: savedRow.__id,
+              __subformFieldKey: sf.key,
+            };
+            existingChildRows[existingIdx] = updatedChild;
+            touchedChildSyncs.push({ childLibId, row: updatedChild, isNewChild: false });
+          } else {
+            const createdChild: RecordRow = {
+              __id: childId,
+              __createdAt: now,
+              __updatedAt: now,
+              __parentLibraryId: libraryId,
+              __parentRecordId: savedRow.__id,
+              __subformFieldKey: sf.key,
+              ...entryValues,
+            };
+            newChildRows.push(createdChild);
+            touchedChildSyncs.push({ childLibId, row: createdChild, isNewChild: true });
+          }
+        }
+
+        // Remove child records that were previously created by this exact parent subform and removed
+        const keptExisting = existingChildRows.filter((r) => {
+          const isOwnedHere =
+            r.__parentLibraryId === libraryId &&
+            r.__parentRecordId === savedRow.__id &&
+            r.__subformFieldKey === sf.key;
+          if (isOwnedHere && !activeChildIds.has(r.__id)) {
+            deletedChildSyncs.push({ childLibId, rowId: r.__id });
+            return false;
+          }
+          return true;
+        });
+
+        nextRecordsByLibrary[childLibId] = [...newChildRows, ...keptExisting];
+        if (parsedEntries.length > 0) {
+          savedRow[sf.key] = JSON.stringify(normalizedEntries);
+        }
+      }
+    }
+
     const nextRows =
       isNew || !existingId
         ? [savedRow, ...current]
         : current.map((r) => (r.__id === existingId ? savedRow : r));
-    const nextRecordsByLibrary: Record<string, RecordRow[]> = {
-      ...prevRecords,
-      [libraryId]: nextRows,
-    };
+    nextRecordsByLibrary[libraryId] = nextRows;
 
     // 3. Commit the full snapshot to IndexedDB BEFORE reporting success or closing the drawer.
     if (!idbLoadFailedRef.current) {
@@ -1431,6 +1528,21 @@ export default function App() {
         ? createSharedRecord(fbUser, libraryId, fbUser.uid, savedRow)
         : updateSharedRecord(fbUser, libraryId, savedRow)
       ).catch(() => {});
+    }
+    if (fbUser) {
+      for (const item of touchedChildSyncs) {
+        if (ownedSharedIds.has(toSafeFirestoreId(item.childLibId))) {
+          void (item.isNewChild
+            ? createSharedRecord(fbUser, item.childLibId, fbUser.uid, item.row)
+            : updateSharedRecord(fbUser, item.childLibId, item.row)
+          ).catch(() => {});
+        }
+      }
+      for (const del of deletedChildSyncs) {
+        if (ownedSharedIds.has(toSafeFirestoreId(del.childLibId))) {
+          void deleteSharedRecord(del.childLibId, del.rowId).catch(() => {});
+        }
+      }
     }
 
     return { ok: true };
@@ -2518,6 +2630,14 @@ export default function App() {
 
         {/* ABOUT & SUPPORT */}
         {activePage === 'about' && <AboutPage />}
+
+        {/* AI ASSISTANT */}
+        {activePage === 'assistant' && (
+          <AIAssistantView
+            libraries={libraries}
+            recordsByLibrary={recordsByLibrary}
+          />
+        )}
       </div>
 
       {/* Ninox-style slide-over Record Inspector Drawer */}
