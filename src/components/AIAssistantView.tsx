@@ -202,16 +202,30 @@ export function AIAssistantView({ libraries, recordsByLibrary }: AIAssistantView
 
       const resp = await fetch('/api/ai/assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
           question,
           history: messages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
           workspaceContext,
         }),
       });
-      const data = (await resp.json().catch(() => ({}))) as { reply?: string; error?: string };
-      if (!resp.ok || !data.reply) {
-        setError(data.error || 'Could not get a response from the assistant.');
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        const preview = (await resp.text().catch(() => '')).slice(0, 120);
+        console.error('[AI Assistant] Non-JSON response:', resp.status, contentType, preview);
+        setError(
+          `Received an unexpected response from the server (HTTP ${resp.status}). Please hard-refresh your browser (Ctrl+Shift+R) or clear site cache so the latest version loads.`
+        );
+        return;
+      }
+      const data = (await resp.json().catch(() => null)) as { reply?: string; error?: string } | null;
+      if (!resp.ok || !data?.reply) {
+        console.error('[AI Assistant] Error response:', resp.status, data);
+        setError(data?.error || `Could not get a response from the assistant (HTTP ${resp.status}).`);
         return;
       }
       const assistantMsg: ChatMessage = {
@@ -222,8 +236,9 @@ export function AIAssistantView({ libraries, recordsByLibrary }: AIAssistantView
       };
       setMessages((prev) => [...prev, assistantMsg]);
       setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
-    } catch {
-      setError('Could not connect to the AI assistant. Please try again.');
+    } catch (err) {
+      console.error('[AI Assistant] Network error:', err);
+      setError('Could not connect to the AI assistant. Check your connection and try again.');
     } finally {
       setLoading(false);
     }

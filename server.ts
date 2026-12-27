@@ -38,6 +38,13 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  // Prevent browser/service-worker caching of dynamic API responses
+  app.use('/api', (_req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
   // Lightweight health endpoint
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
@@ -162,6 +169,11 @@ async function startServer() {
       console.error('[/api/ai/assistant] error:', message);
       res.status(500).json({ error: 'Could not reach the AI assistant right now. Please try again.' });
     }
+  });
+
+  // Unknown /api routes always return JSON (never fall through to index.html)
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   // Frontend serving: Vite middleware in development, static dist/ in production

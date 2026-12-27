@@ -142,8 +142,9 @@ export function sanitizeValueForFirestore(value: unknown): unknown {
     return value;
   }
   if (isMediaAsset(value)) {
+    // Firestore forbids document field names starting and ending with "__"
     const cleanAsset: Record<string, unknown> = {
-      __media__: true,
+      _fbMedia: true,
       kind: value.kind || 'file',
       name: String(value.name || 'attachment').slice(0, 240),
       mime: String(value.mime || 'application/octet-stream').slice(0, 120),
@@ -164,11 +165,52 @@ export function sanitizeValueForFirestore(value: unknown): unknown {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (v === undefined) continue;
       if (k === 'blob' || k === 'dataUrl') continue;
+      if (k === '__media__') {
+        out._fbMedia = sanitizeValueForFirestore(v);
+        continue;
+      }
+      if (k === '__blob__') {
+        out._fbBlob = sanitizeValueForFirestore(v);
+        continue;
+      }
+      if (/^__.*__$/.test(k)) {
+        // Rename any other reserved __key__ to _fb_key_
+        const safeKey = `_fb_${k.slice(2, -2)}_`;
+        out[safeKey] = sanitizeValueForFirestore(v);
+        continue;
+      }
       out[k] = sanitizeValueForFirestore(v);
     }
     return out;
   }
   return String(value);
+}
+
+/**
+ * Restore Firestore-safe marker keys (_fbMedia, _fbBlob, _fb_*_) back to
+ * in-app conventions (__media__, __blob__, __*__) after reading from Firestore.
+ */
+export function restoreValueFromFirestore(value: unknown): unknown {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => restoreValueFromFirestore(item));
+  }
+  const obj = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === '_fbMedia') {
+      out.__media__ = v;
+    } else if (k === '_fbBlob') {
+      out.__blob__ = v;
+    } else if (/^_fb_.+_$/.test(k)) {
+      out[`__${k.slice(4, -1)}__`] = restoreValueFromFirestore(v);
+    } else {
+      out[k] = restoreValueFromFirestore(v);
+    }
+  }
+  return out;
 }
 
 export function sanitizeRecordDataForFirestore(row: RecordRow): Record<string, unknown> {
@@ -178,7 +220,8 @@ export function sanitizeRecordDataForFirestore(row: RecordRow): Record<string, u
     if (k === '__id' || k === '__createdAt' || k === '__updatedAt') continue;
     if (v === undefined) continue;
     if (count >= 150) break;
-    out[k] = sanitizeValueForFirestore(v);
+    const safeKey = /^__.*__$/.test(k) ? `_fb_${k.slice(2, -2)}_` : k;
+    out[safeKey] = sanitizeValueForFirestore(v);
     count += 1;
   }
   return out;
@@ -595,8 +638,11 @@ export function subscribeSharedLibraryRecords(
         };
         const createdIso = raw.createdAt ? raw.createdAt.toDate().toISOString() : new Date().toISOString();
         const updatedIso = raw.updatedAt ? raw.updatedAt.toDate().toISOString() : createdIso;
+        const restoredData = raw.data
+          ? (restoreValueFromFirestore(raw.data) as Record<string, CellValue>)
+          : {};
         return {
-          ...(raw.data || {}),
+          ...restoredData,
           __id: raw.recordId || d.id,
           __createdAt: createdIso,
           __updatedAt: updatedIso,

@@ -43,7 +43,11 @@ export function AiFieldAssist({
     try {
       const resp = await fetch('/api/ai/field-assist', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
           fieldLabel,
           fieldType,
@@ -53,16 +57,27 @@ export function AiFieldAssist({
           customPrompt: action === 'custom' ? customPrompt.trim() : undefined,
         }),
       });
-      const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string };
-      if (!resp.ok || !data.text) {
-        setError(data.error || 'Could not generate a suggestion.');
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        const preview = (await resp.text().catch(() => '')).slice(0, 120);
+        console.error('[AI Field Assist] Non-JSON response:', resp.status, contentType, preview);
+        setError(
+          `Unexpected response (HTTP ${resp.status}). Please hard-refresh (Ctrl+Shift+R) so the latest version loads.`
+        );
+        return;
+      }
+      const data = (await resp.json().catch(() => null)) as { text?: string; error?: string } | null;
+      if (!resp.ok || !data?.text) {
+        console.error('[AI Field Assist] Error response:', resp.status, data);
+        setError(data?.error || `Could not generate a suggestion (HTTP ${resp.status}).`);
         return;
       }
       onApply(data.text);
       setCustomPrompt('');
       setOpen(false);
-    } catch {
-      setError('Could not reach the AI service. Please try again.');
+    } catch (err) {
+      console.error('[AI Field Assist] Network error:', err);
+      setError('Could not reach the AI service. Check your connection and try again.');
     } finally {
       setLoading(false);
     }
