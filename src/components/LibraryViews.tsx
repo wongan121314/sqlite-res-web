@@ -4,6 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -62,6 +63,11 @@ import {
   summarizeRecordTitle,
   uid,
 } from '../types/database';
+import {
+  isListItemDone,
+  stripListItemPrefix,
+  toggleListItemDone,
+} from './ListCheckboxRadioEditors';
 import { parseSubformEntries } from './WorkflowSubformEditors';
 import { loadAttachmentBlob } from '../utils/persistence';
 import { getDisplayAttachmentName } from '../utils/attachmentFetcher';
@@ -447,6 +453,8 @@ function CompactCell({
 }) {
   const [isEditingInline, setIsEditingInline] = useState(false);
   const [inlineDraft, setInlineDraft] = useState('');
+  const [listModalOpen, setListModalOpen] = useState(false);
+  const [listNewItem, setListNewItem] = useState('');
   const raw = row[field.key];
   const display = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
   const customStyle = {
@@ -895,6 +903,134 @@ function CompactCell({
         </button>
       );
     }
+    if (
+      canDirectEdit &&
+      (field.type === 'list' || field.type === 'checkbox_group' || field.type === 'multiselect')
+    ) {
+      return (
+        <>
+          <button
+            type="button"
+            onPointerDown={stopBubble}
+            onMouseDown={stopBubble}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              setListModalOpen(true);
+            }}
+            title="Click to add or select items inline"
+            className="px-1.5 py-0.5 rounded text-[12px] text-[var(--text-faint)] hover:text-[var(--accent)] hover:bg-[var(--accent-soft)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Add items</span>
+          </button>
+          {listModalOpen &&
+            createPortal(
+              <div
+                className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/45 backdrop-blur-[1px]"
+                onPointerDown={stopBubble}
+                onMouseDown={stopBubble}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setListModalOpen(false);
+                }}
+              >
+                <div
+                  role="dialog"
+                  aria-label={field.label}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+                >
+                  <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
+                        {field.label}
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">0 items · Direct edit</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setListModalOpen(false)}
+                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      aria-label="Close"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="p-4 space-y-3 overflow-y-auto">
+                    {field.type === 'list' ? (
+                      <>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={listNewItem}
+                            onChange={(e) => setListNewItem(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && listNewItem.trim()) {
+                                e.preventDefault();
+                                onUpdateRecordField?.(row.__id, field.key, JSON.stringify([listNewItem.trim()]));
+                                setListNewItem('');
+                              }
+                            }}
+                            placeholder="Add item..."
+                            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                          />
+                          <button
+                            type="button"
+                            disabled={!listNewItem.trim()}
+                            onClick={() => {
+                              if (!listNewItem.trim()) return;
+                              onUpdateRecordField?.(row.__id, field.key, JSON.stringify([listNewItem.trim()]));
+                              setListNewItem('');
+                            }}
+                            className="h-9 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add
+                          </button>
+                        </div>
+                        {getChoicesForField(field).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {getChoicesForField(field).map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() => onUpdateRecordField?.(row.__id, field.key, JSON.stringify([s]))}
+                                className="px-2.5 py-1 rounded-lg border border-dashed border-[var(--border-strong)] hover:border-[var(--accent)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" /> {s}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {getChoicesForField(field).length === 0 ? (
+                          <p className="text-[12.5px] text-[var(--text-faint)]">No options configured yet.</p>
+                        ) : (
+                          getChoicesForField(field).map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => onUpdateRecordField?.(row.__id, field.key, JSON.stringify([opt]))}
+                              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--accent-soft)] text-left text-[13px] text-[var(--text-primary)] cursor-pointer transition-colors"
+                            >
+                              <span className="w-4 h-4 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] shrink-0" />
+                              <span className="truncate">{opt}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+        </>
+      );
+    }
     return <span className="text-[var(--text-faint)]">—</span>;
   }
 
@@ -951,27 +1087,397 @@ function CompactCell({
   if (field.type === 'multiselect' || field.type === 'checkbox_group' || field.type === 'list') {
     const items = parseMultiValues(raw);
     if (items.length === 0) return <span className="text-[var(--text-faint)]">—</span>;
+    const isList = field.type === 'list';
     const hasCustomItemStyles =
       field.options?.choiceItemStyles && Object.keys(field.options.choiceItemStyles).length > 0;
-    if (hasCustomItemStyles) {
-      return (
-        <div className="flex flex-wrap gap-1 max-w-[260px]">
-          {items.map((item, idx) => (
-            <span
-              key={`${item}-${idx}`}
-              style={fieldStyleToCss(field.options?.choiceItemStyles?.[item]) as React.CSSProperties}
-              className="px-1.5 py-0.5 rounded text-[11.5px] bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"
+    const choices = getChoicesForField(field);
+    const doneCount = isList ? items.filter((it) => isListItemDone(it)).length : 0;
+
+    const commitItems = (next: string[]) => {
+      onUpdateRecordField?.(row.__id, field.key, next.length > 0 ? JSON.stringify(next) : '');
+    };
+
+    const toggleListIdx = (idx: number) => {
+      const next = items.map((it, i) => (i === idx ? toggleListItemDone(it) : it));
+      commitItems(next);
+    };
+
+    const moveListIdx = (idx: number, delta: -1 | 1) => {
+      const target = idx + delta;
+      if (target < 0 || target >= items.length) return;
+      const next = [...items];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      commitItems(next);
+    };
+
+    const removeListIdx = (idx: number) => {
+      commitItems(items.filter((_, i) => i !== idx));
+    };
+
+    const addListItem = (val: string) => {
+      const clean = val.trim();
+      if (!clean) return;
+      commitItems([...items, clean]);
+      setListNewItem('');
+    };
+
+    const toggleChoiceOpt = (opt: string) => {
+      const has = items.includes(opt);
+      commitItems(has ? items.filter((x) => x !== opt) : [...items, opt]);
+    };
+
+    const renderModal = () =>
+      listModalOpen
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/45 backdrop-blur-[1px]"
+              onPointerDown={stopBubble}
+              onMouseDown={stopBubble}
+              onClick={(e) => {
+                e.stopPropagation();
+                setListModalOpen(false);
+              }}
             >
-              {item}
-            </span>
-          ))}
-        </div>
+              <div
+                role="dialog"
+                aria-label={field.label}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+              >
+                <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
+                      {field.label}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      {items.length} {items.length === 1 ? 'item' : 'items'}
+                      {isList && doneCount > 0 ? ` · ${doneCount} done` : ''}
+                      {canDirectEdit ? ' · Click item to toggle' : ' · Preview'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setListModalOpen(false)}
+                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    aria-label="Close preview"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-4 space-y-3 overflow-y-auto">
+                  {canDirectEdit && isList && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={listNewItem}
+                        onChange={(e) => setListNewItem(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addListItem(listNewItem);
+                          }
+                        }}
+                        placeholder="Add new item..."
+                        className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                      <button
+                        type="button"
+                        disabled={!listNewItem.trim()}
+                        onClick={() => addListItem(listNewItem)}
+                        className="h-9 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add
+                      </button>
+                    </div>
+                  )}
+
+                  {isList ? (
+                    <ul className="space-y-1.5">
+                      {items.map((item, idx) => {
+                        const done = isListItemDone(item);
+                        const label = stripListItemPrefix(item);
+                        const optColor =
+                          field.options?.choiceColors?.[label] || field.options?.choiceColors?.[item];
+                        const optStyle = field.options?.choiceItemStyles?.[label]
+                          ? (fieldStyleToCss(field.options.choiceItemStyles[label]) as React.CSSProperties)
+                          : field.options?.choiceItemStyles?.[item]
+                            ? (fieldStyleToCss(field.options.choiceItemStyles[item]) as React.CSSProperties)
+                            : undefined;
+                        return (
+                          <li
+                            key={`${item}-${idx}`}
+                            style={optStyle}
+                            className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
+                          >
+                            {canDirectEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleListIdx(idx)}
+                                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                  done
+                                    ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                                }`}
+                                title={done ? 'Mark as incomplete' : 'Mark as done'}
+                                aria-label={done ? `Uncheck ${label}` : `Check ${label}`}
+                              >
+                                {done && <Check className="w-3 h-3 stroke-[3]" />}
+                              </button>
+                            ) : (
+                              <span
+                                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                  done
+                                    ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                                    : 'border-[var(--border-subtle)] bg-transparent'
+                                }`}
+                              >
+                                {done ? (
+                                  <Check className="w-3 h-3 stroke-[3]" />
+                                ) : (
+                                  <span className="font-mono text-[10px] text-[var(--text-faint)]">
+                                    {idx + 1}
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                            {optColor && (
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: optColor }}
+                              />
+                            )}
+                            <span
+                              onClick={canDirectEdit ? () => toggleListIdx(idx) : undefined}
+                              className={`flex-1 min-w-0 break-words ${
+                                canDirectEdit ? 'cursor-pointer select-none' : ''
+                              } ${done ? 'line-through text-[var(--text-muted)]' : ''}`}
+                            >
+                              {label}
+                            </span>
+                            {canDirectEdit && (
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => moveListIdx(idx, -1)}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25 cursor-pointer"
+                                  aria-label="Move up"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === items.length - 1}
+                                  onClick={() => moveListIdx(idx, 1)}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25 cursor-pointer"
+                                  aria-label="Move down"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeListIdx(idx)}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                  aria-label="Remove item"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {(canDirectEdit ? Array.from(new Set([...choices, ...items])) : items).map((opt) => {
+                        const checked = items.includes(opt);
+                        const optColor = field.options?.choiceColors?.[opt];
+                        const optStyle = field.options?.choiceItemStyles?.[opt]
+                          ? (fieldStyleToCss(field.options.choiceItemStyles[opt]) as React.CSSProperties)
+                          : undefined;
+                        return canDirectEdit ? (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => toggleChoiceOpt(opt)}
+                            style={optStyle}
+                            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--accent-soft)] text-left text-[13px] text-[var(--text-primary)] cursor-pointer transition-colors"
+                          >
+                            <span
+                              className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                                checked
+                                  ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                              }`}
+                            >
+                              {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
+                            {optColor && (
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: optColor }}
+                              />
+                            )}
+                            <span className="flex-1 min-w-0 break-words">{opt}</span>
+                          </button>
+                        ) : (
+                          <div
+                            key={opt}
+                            style={optStyle}
+                            className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
+                          >
+                            {optColor && (
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: optColor }}
+                              />
+                            )}
+                            <span className="flex-1 min-w-0 break-words">{opt}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {canDirectEdit &&
+                    isList &&
+                    choices.filter((s) => s.trim() && !items.some((it) => stripListItemPrefix(it) === s.trim())).length >
+                      0 && (
+                      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">Quick add</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {choices
+                            .filter((s) => s.trim() && !items.some((it) => stripListItemPrefix(it) === s.trim()))
+                            .map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() => addListItem(s)}
+                                className="px-2 py-0.5 rounded-md border border-dashed border-[var(--border-strong)] hover:border-[var(--accent)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" /> {s}
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                </div>
+
+                <div className="px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 flex justify-end shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setListModalOpen(false)}
+                    className="h-8 px-3.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null;
+
+    if (hasCustomItemStyles || isList || canDirectEdit) {
+      return (
+        <>
+          <div
+            onPointerDown={stopBubble}
+            onMouseDown={stopBubble}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              setListModalOpen(true);
+            }}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                setListModalOpen(true);
+              }
+            }}
+            title={
+              canDirectEdit
+                ? `Click to preview & edit ${items.length} items inline`
+                : `Click to preview all ${items.length} items`
+            }
+            className="flex flex-wrap items-center gap-1 max-w-[260px] rounded-md px-1 py-0.5 -mx-1 hover:bg-[var(--accent-soft)] transition-colors cursor-pointer"
+          >
+            {items.slice(0, 4).map((item, idx) => {
+              const done = isList && isListItemDone(item);
+              const label = isList ? stripListItemPrefix(item) : item;
+              const styleObj = field.options?.choiceItemStyles?.[label]
+                ? (fieldStyleToCss(field.options.choiceItemStyles[label]) as React.CSSProperties)
+                : field.options?.choiceItemStyles?.[item]
+                  ? (fieldStyleToCss(field.options.choiceItemStyles[item]) as React.CSSProperties)
+                  : undefined;
+              return (
+                <span
+                  key={`${item}-${idx}`}
+                  onClick={
+                    canDirectEdit
+                      ? (e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          if (isList) toggleListIdx(idx);
+                          else toggleChoiceOpt(item);
+                        }
+                      : undefined
+                  }
+                  style={styleObj}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.5px] bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)] ${
+                    canDirectEdit ? 'hover:border-[var(--accent)]' : ''
+                  } ${done ? 'line-through opacity-70' : ''}`}
+                >
+                  {isList && canDirectEdit && (
+                    <span
+                      className={`w-3 h-3 rounded-sm border inline-flex items-center justify-center shrink-0 ${
+                        done
+                          ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
+                      {done && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                  )}
+                  <span className="truncate max-w-[140px]">{label}</span>
+                </span>
+              );
+            })}
+            {items.length > 4 && (
+              <span className="px-1.5 py-0.5 rounded text-[11px] font-mono text-[var(--text-muted)]">
+                +{items.length - 4}
+              </span>
+            )}
+          </div>
+          {renderModal()}
+        </>
       );
     }
+
     return (
-      <span className="text-[12.5px] text-[var(--text-secondary)] truncate block max-w-[240px]">
-        {items.join(' · ')}
-      </span>
+      <>
+        <button
+          type="button"
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            setListModalOpen(true);
+          }}
+          title={`Click to preview all ${items.length} items`}
+          className="text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--accent)] truncate block max-w-[240px] text-left cursor-pointer"
+        >
+          {items.join(' · ')}
+        </button>
+        {renderModal()}
+      </>
     );
   }
 

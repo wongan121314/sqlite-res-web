@@ -4,9 +4,22 @@
  */
 
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Plus, X } from 'lucide-react';
 import { FieldVisualStyle, fieldStyleToCss, parseMultiValues } from '../types/database';
 import { parseSafeInlineCss } from '../utils/security';
+
+export function isListItemDone(item: string): boolean {
+  return /^(\[x\]|\[X\]|✓|☑)\s+/.test(item);
+}
+
+export function stripListItemPrefix(item: string): string {
+  return item.replace(/^(\[x\]|\[X\]|\[ \]|✓|☑)\s+/, '');
+}
+
+export function toggleListItemDone(item: string): string {
+  const clean = stripListItemPrefix(item);
+  return isListItemDone(item) ? clean : `[x] ${clean}`;
+}
 
 export interface StyledChoiceFieldLike {
   options?: {
@@ -453,21 +466,47 @@ export function ListItemsField({
       ) : (
         <ul className="space-y-1">
           {items.map((item, idx) => {
-            const optColor = field?.options?.choiceColors?.[item];
-            const optStyle = getChoiceItemInlineStyle(field, item);
+            const done = isListItemDone(item);
+            const label = stripListItemPrefix(item);
+            const optColor = field?.options?.choiceColors?.[label] || field?.options?.choiceColors?.[item];
+            const optStyle = getChoiceItemInlineStyle(field, label) || getChoiceItemInlineStyle(field, item);
+            const toggleDone = () => {
+              const next = items.map((x, i) => (i === idx ? toggleListItemDone(x) : x));
+              commit(next);
+            };
             return (
               <li
                 key={`${item}-${idx}`}
                 style={optStyle}
                 className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)]"
               >
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={toggleDone}
+                  title={done ? 'Mark as incomplete' : 'Mark as done'}
+                  aria-label={done ? `Mark ${label} incomplete` : `Mark ${label} done`}
+                  className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-default ${
+                    done
+                      ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                      : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  {done && <Check className="w-3 h-3 stroke-[3]" />}
+                </button>
                 <span className="font-mono text-[10.5px] text-[var(--text-faint)] w-4 shrink-0">
                   {idx + 1}.
                 </span>
                 {optColor && (
                   <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: optColor }} />
                 )}
-                <span className="flex-1 min-w-0 break-words">{item}</span>
+                <span
+                  className={`flex-1 min-w-0 break-words ${
+                    done ? 'line-through text-[var(--text-muted)]' : ''
+                  }`}
+                >
+                  {label}
+                </span>
                 {!disabled && (
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
