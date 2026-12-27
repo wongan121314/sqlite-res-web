@@ -8,6 +8,7 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
+  Columns3,
   Database,
   ExternalLink,
   Loader2,
@@ -54,6 +55,36 @@ interface ChatMessage {
   content: string;
   actions?: ProposedRecordAction[];
   createdAt: string;
+}
+
+interface MentionItem {
+  id: string;
+  kind: 'library' | 'field';
+  libraryId: string;
+  label: string;
+  sublabel: string;
+  insertText: string;
+  meta: string;
+  libNameLower: string;
+  fieldLabelLower: string;
+  fieldKeyLower: string;
+  searchText: string;
+}
+
+interface MentionState {
+  query: string;
+  start: number;
+  end: number;
+}
+
+function detectMention(text: string, cursor: number): MentionState | null {
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  const before = text.slice(0, safeCursor);
+  const match = before.match(/(^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[2] ?? '';
+  const start = safeCursor - query.length - 1;
+  return { query, start, end: safeCursor };
 }
 
 interface AIAssistantViewProps {
@@ -333,12 +364,132 @@ export function AIAssistantView({
   const [scopeLibId, setScopeLibId] = useState<string>('__all__');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mentionState, setMentionState] = useState<MentionState | null>(null);
+  const [activeMentionIdx, setActiveMentionIdx] = useState(0);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const totalRecords = useMemo(
     () => Object.values(recordsByLibrary).reduce((acc, rows) => acc + rows.length, 0),
     [recordsByLibrary]
   );
+
+  const allMentions = useMemo<MentionItem[]>(() => {
+    const items: MentionItem[] = [];
+    for (const lib of libraries) {
+      const rowCount = (recordsByLibrary[lib.id] || []).length;
+      const libNameLower = lib.name.toLowerCase();
+      items.push({
+        id: `lib:${lib.id}`,
+        kind: 'library',
+        libraryId: lib.id,
+        label: lib.name,
+        sublabel: lib.group || 'Library',
+        insertText: `@${lib.name}`,
+        meta: `${rowCount} ${rowCount === 1 ? 'record' : 'records'}`,
+        libNameLower,
+        fieldLabelLower: '',
+        fieldKeyLower: '',
+        searchText: `${lib.name} ${lib.singularName} ${lib.group || ''}`.toLowerCase(),
+      });
+      for (const f of lib.fields) {
+        if (isLayoutFieldType(f.type)) continue;
+        const fieldLabelLower = f.label.toLowerCase();
+        const fieldKeyLower = f.key.toLowerCase();
+        items.push({
+          id: `fld:${lib.id}:${f.key}`,
+          kind: 'field',
+          libraryId: lib.id,
+          label: `${lib.name}.${f.label}`,
+          sublabel: f.key,
+          insertText: `@${lib.name}.${f.label}`,
+          meta: f.type,
+          libNameLower,
+          fieldLabelLower,
+          fieldKeyLower,
+          searchText: `${lib.name}.${f.label} ${f.label} ${f.key} ${lib.name} ${f.type}`.toLowerCase(),
+        });
+      }
+    }
+    return items;
+  }, [libraries, recordsByLibrary]);
+
+  const mentionSuggestions = useMemo<MentionItem[]>(() => {
+    if (!mentionState) return [];
+    const q = mentionState.query.trim().toLowerCase();
+    const hasDot = q.includes('.');
+    const dotIdx = q.indexOf('.');
+    const libPart = hasDot ? q.slice(0, dotIdx).trim() : '';
+    const fieldPart = hasDot ? q.slice(dotIdx + 1).trim() : '';
+
+    const filtered = allMentions.filter((item) => {
+      if (!q) return true;
+      if (hasDot) {
+        if (item.kind !== 'field') return false;
+        const libMatch = !libPart || item.libNameLower.includes(libPart);
+        const fldMatch =
+          !fieldPart ||
+          item.fieldLabelLower.includes(fieldPart) ||
+          item.fieldKeyLower.includes(fieldPart);
+        return libMatch && fldMatch;
+      }
+      return item.searchText.includes(q);
+    });
+
+    const scored = filtered.map((item) => {
+      let score = 0;
+      if (scopeLibId !== '__all__' && item.libraryId === scopeLibId) score += 50;
+      if (!hasDot && item.kind === 'library') score += 20;
+      if (hasDot && item.kind === 'field') score += 20;
+      if (q) {
+        if (item.kind === 'library' && item.libNameLower.startsWith(q)) score += 30;
+        if (
+          item.kind === 'field' &&
+          (item.fieldLabelLower.startsWith(hasDot ? fieldPart : q) ||
+            item.fieldKeyLower.startsWith(hasDot ? fieldPart : q))
+        ) {
+          score += 25;
+        }
+        if (item.label.toLowerCase().startsWith(q)) score += 15;
+      }
+      return { item, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
+    return scored.slice(0, 12).map((s) => s.item);
+  }, [allMentions, mentionState, scopeLibId]);
+
+  const safeActiveMentionIdx =
+    mentionSuggestions.length > 0 ? Math.min(activeMentionIdx, mentionSuggestions.length - 1) : 0;
+
+  const updateMentionFromCursor = (value: string, cursor: number | null) => {
+    if (cursor === null) {
+      setMentionState(null);
+      return;
+    }
+    const next = detectMention(value, cursor);
+    setMentionState(next);
+    if (next) setActiveMentionIdx(0);
+  };
+
+  const applyMention = (item: MentionItem) => {
+    if (!mentionState) return;
+    const before = input.slice(0, mentionState.start);
+    const after = input.slice(mentionState.end);
+    const spacer = after.startsWith(' ') ? '' : ' ';
+    const nextText = `${before}${item.insertText}${spacer}${after}`;
+    const nextCursor = before.length + item.insertText.length + spacer.length;
+    setInput(nextText);
+    setMentionState(null);
+    setActiveMentionIdx(0);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   const updateActionState = (
     messageId: string,
@@ -460,6 +611,8 @@ export function AIAssistantView({
     const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
     setInput('');
+    setMentionState(null);
+    setActiveMentionIdx(0);
     setError(null);
     setLoading(true);
     setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
@@ -845,29 +998,134 @@ export function AIAssistantView({
         }}
         className="px-4 sm:px-6 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0"
       >
-        <div className="max-w-3xl mx-auto flex items-end gap-2">
-          <textarea
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void sendQuestion(input);
-              }
-            }}
-            placeholder="Ask about your libraries, or ask me to add or edit a record..."
-            disabled={loading}
-            className="flex-1 min-h-[40px] max-h-32 px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none"
-          />
-          <button
-            type="submit"
-            disabled={loading || !input.trim()}
-            className="h-10 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 cursor-pointer"
-          >
-            <Send className="w-4 h-4" />
-            <span className="hidden sm:inline">Ask</span>
-          </button>
+        <div className="max-w-3xl mx-auto relative">
+          {mentionState && mentionSuggestions.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Library and field suggestions"
+              className="absolute bottom-full left-0 right-0 mb-2 z-30 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl overflow-hidden"
+            >
+              <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
+                <span>
+                  Libraries &amp; Fields{mentionState.query ? ` matching “@${mentionState.query}”` : ''}
+                </span>
+                <span className="hidden sm:inline">↑↓ navigate · Enter/Tab insert · Esc close</span>
+              </div>
+              <div className="max-h-64 overflow-y-auto py-1">
+                {mentionSuggestions.map((item, idx) => {
+                  const isActive = idx === safeActiveMentionIdx;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      onMouseEnter={() => setActiveMentionIdx(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applyMention(item);
+                      }}
+                      className={`w-full px-3 py-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                          : 'hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
+                          item.kind === 'library'
+                            ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        {item.kind === 'library' ? (
+                          <Database className="w-3.5 h-3.5" />
+                        ) : (
+                          <Columns3 className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[12.5px] font-medium truncate">
+                          @{item.label}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          {item.kind === 'library' ? `Library · ${item.sublabel}` : `Field key: ${item.sublabel}`}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-medium text-[var(--text-faint)] shrink-0">
+                        {item.meta}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={input}
+              onChange={(e) => {
+                const val = e.target.value;
+                setInput(val);
+                updateMentionFromCursor(val, e.target.selectionStart);
+              }}
+              onClick={(e) => {
+                updateMentionFromCursor(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onKeyUp={(e) => {
+                if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab'].includes(e.key)) return;
+                updateMentionFromCursor(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onBlur={() => {
+                setMentionState(null);
+              }}
+              onKeyDown={(e) => {
+                if (mentionState && mentionSuggestions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setActiveMentionIdx((i) => (i + 1) % mentionSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setActiveMentionIdx(
+                      (i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const picked = mentionSuggestions[safeActiveMentionIdx];
+                    if (picked) applyMention(picked);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionState(null);
+                    return;
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendQuestion(input);
+                }
+              }}
+              placeholder="Ask about your libraries, type @ for libraries/fields, or draft a record..."
+              disabled={loading}
+              className="flex-1 min-h-[40px] max-h-32 px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none"
+            />
+            <button
+              type="submit"
+              disabled={loading || !input.trim()}
+              className="h-10 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              <span className="hidden sm:inline">Ask</span>
+            </button>
+          </div>
         </div>
       </form>
     </main>

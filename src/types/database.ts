@@ -246,6 +246,13 @@ export interface FieldOptions {
   enableIconTile?: boolean;
   enableCalculatorTile?: boolean;
   enableAiAssist?: boolean;
+  enableSetEventTile?: boolean;
+  enablePasteTile?: boolean;
+  enableSpellcheckTile?: boolean;
+  enableHelpTile?: boolean;
+  enableCaseConvertTile?: boolean;
+  enableClearTile?: boolean;
+  helpExample?: string;
 
   // Status / workflow field
   statusStages?: WorkflowStage[];

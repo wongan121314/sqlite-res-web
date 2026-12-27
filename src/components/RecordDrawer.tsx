@@ -66,6 +66,14 @@ import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
 import { getChoiceItemInlineStyle } from './ListCheckboxRadioEditors';
 import { IconTilePicker } from './IconTilePicker';
 import { AiFieldAssist } from './AiFieldAssist';
+import {
+  CaseConvertTileButton,
+  ClearResetTileButton,
+  HelpExampleTileButton,
+  PasteTileButton,
+  SetEventTileButton,
+  SpellcheckTileButton,
+} from './FieldActionTiles';
 import { StatusWorkflowField, SubformField } from './WorkflowSubformEditors';
 import {
   formatDateScheduleSummary,
@@ -1190,11 +1198,50 @@ export function RecordDrawer({
                         </span>
                       )}
                     </span>
-                    {['formula', 'lookup', 'rollup'].includes(field.type) && (
-                      <span className="font-mono text-[10.5px] text-[var(--text-faint)]">
-                        {field.type}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {['formula', 'lookup', 'rollup'].includes(field.type) && (
+                        <span className="font-mono text-[10.5px] text-[var(--text-faint)]">
+                          {field.type}
+                        </span>
+                      )}
+                      {Boolean(field.options?.enableHelpTile) && (
+                        <HelpExampleTileButton
+                          field={field}
+                          onUseExample={
+                            !field.readonly &&
+                            !['formula', 'lookup', 'rollup', 'file', 'camera', 'audio', 'video', 'signature', 'draw'].includes(
+                              field.type
+                            )
+                              ? (example) => setVal(field.key, example)
+                              : undefined
+                          }
+                        />
+                      )}
+                      {!field.readonly &&
+                        !['formula', 'lookup', 'rollup'].includes(field.type) &&
+                        field.options?.enableClearTile !== false &&
+                        draft[field.key] !== undefined &&
+                        draft[field.key] !== null &&
+                        draft[field.key] !== '' && (
+                          <ClearResetTileButton
+                            fieldLabel={field.label}
+                            hasDefault={field.options?.defaultValue !== undefined && field.options?.defaultValue !== ''}
+                            disabled={Boolean(field.readonly)}
+                            onClear={() => {
+                              const def = field.options?.defaultValue;
+                              if (def !== undefined && def !== '') {
+                                setVal(field.key, def);
+                              } else if (['file', 'camera', 'audio', 'video', 'signature', 'draw'].includes(field.type)) {
+                                setVal(field.key, null);
+                              } else if (field.type === 'checkbox') {
+                                setVal(field.key, 0);
+                              } else {
+                                setVal(field.key, '');
+                              }
+                            }}
+                          />
+                        )}
+                    </div>
                   </label>
 
                   <FieldControl
@@ -1429,6 +1476,7 @@ function FieldControl({
   const [customDateMode, setCustomDateMode] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [newChoiceDraft, setNewChoiceDraft] = useState('');
+  const [spellcheckOn, setSpellcheckOn] = useState<boolean>(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const strVal =
@@ -1442,6 +1490,13 @@ function FieldControl({
   const showIconTile = Boolean(field.options?.enableIconTile);
   const showAiAssist = field.options?.enableAiAssist !== false;
   const showCalcTile = field.options?.enableCalculatorTile !== false;
+  const showPasteTile = Boolean(field.options?.enablePasteTile);
+  const showSpellcheckTile = Boolean(field.options?.enableSpellcheckTile);
+  const showCaseConvertTile = Boolean(field.options?.enableCaseConvertTile);
+  const showSetEventTile =
+    ['date', 'datetime', 'time'].includes(field.type)
+      ? field.options?.enableSetEventTile !== false
+      : Boolean(field.options?.enableSetEventTile);
 
   const currentLibrary = useMemo(
     () => allLibraries.find((l) => l.id === currentLibraryId),
@@ -1624,7 +1679,7 @@ function FieldControl({
             ) : (
               <span />
             )}
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {showAiAssist && !disabled && (
                 <AiFieldAssist
                   fieldLabel={field.label}
@@ -1633,6 +1688,39 @@ function FieldControl({
                   fieldContext={buildAiContext()}
                   size="sm"
                   onApply={(txt) => onChange(txt)}
+                />
+              )}
+              {showPasteTile && !disabled && !mdPreview && (
+                <PasteTileButton
+                  size="sm"
+                  disabled={disabled}
+                  onPasteText={(txt) => onChange(strVal ? `${strVal}${strVal.endsWith('\n') || strVal.endsWith(' ') ? '' : ' '}${txt}` : txt)}
+                />
+              )}
+              {showSpellcheckTile && !disabled && !mdPreview && (
+                <SpellcheckTileButton
+                  size="sm"
+                  active={spellcheckOn}
+                  onToggle={() => {
+                    setSpellcheckOn((s) => !s);
+                    textareaRef.current?.focus();
+                  }}
+                />
+              )}
+              {showCaseConvertTile && !disabled && !mdPreview && (
+                <CaseConvertTileButton
+                  size="sm"
+                  value={strVal}
+                  onConvert={(next) => onChange(next)}
+                />
+              )}
+              {showSetEventTile && !disabled && (
+                <SetEventTileButton
+                  size="sm"
+                  field={field}
+                  strVal={strVal}
+                  library={currentLibrary}
+                  draft={draft as Record<string, unknown>}
                 />
               )}
               {showVoice && !disabled && !mdPreview && (
@@ -1661,6 +1749,7 @@ function FieldControl({
                 rows={4}
                 value={strVal}
                 disabled={disabled}
+                spellCheck={showSpellcheckTile ? spellcheckOn : true}
                 onChange={(e) => onChange(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Tab') {
@@ -1830,6 +1919,9 @@ function FieldControl({
               {copiedPw ? <Check className="w-4 h-4 text-[var(--success)]" /> : <Copy className="w-4 h-4" />}
             </button>
           )}
+          {showPasteTile && !disabled && (
+            <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt)} />
+          )}
           {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
             <button
               type="button"
@@ -1854,17 +1946,22 @@ function FieldControl({
             placeholder={field.options?.placeholder}
             onChange={(next) => onChange(next)}
           />
-          {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
-            <button
-              type="button"
-              onClick={() =>
-                onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
-              }
-              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1"
-            >
-              <RefreshCw className="w-3 h-3" /> Regenerate code
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {showPasteTile && !disabled && (
+              <PasteTileButton size="sm" disabled={disabled} onPasteText={(txt) => onChange(txt.trim())} />
+            )}
+            {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
+                }
+                className="text-[11.5px] font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" /> Regenerate code
+              </button>
+            )}
+          </div>
         </div>
       );
 
@@ -1904,6 +2001,15 @@ function FieldControl({
                 onChange={(e) => onChange(e.target.value)}
                 placeholder={field.options?.placeholder || '0'}
                 className={`${INPUT_BASE} font-mono tabular-nums ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+              />
+            )}
+            {showPasteTile && !disabled && (
+              <PasteTileButton
+                disabled={disabled}
+                onPasteText={(txt) => {
+                  const cleaned = txt.replace(/[^0-9.-]/g, '');
+                  if (cleaned) onChange(cleaned);
+                }}
               />
             )}
             {!disabled && showCalcTile && (
@@ -2335,6 +2441,14 @@ function FieldControl({
               onChange={(e) => onChange(e.target.value)}
               className={`${INPUT_BASE} font-mono`}
             />
+            {showSetEventTile && ['date', 'datetime', 'time'].includes(field.type) && !disabled && (
+              <SetEventTileButton
+                field={field}
+                strVal={strVal}
+                library={currentLibrary}
+                draft={draft as Record<string, unknown>}
+              />
+            )}
             {allowCustom && !disabled && (
               <button
                 type="button"
@@ -2406,6 +2520,9 @@ function FieldControl({
             placeholder={field.options?.placeholder || 'name@company.com'}
             className={INPUT_BASE}
           />
+          {showPasteTile && !disabled && (
+            <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt.trim())} />
+          )}
           {showVoice && !disabled && (
             <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(txt.replace(/\s+/g, ''))} />
           )}
@@ -2430,15 +2547,22 @@ function FieldControl({
 
     case 'tel':
       return (
-        <PhoneFieldWithContactPicker
-          value={strVal}
-          disabled={disabled}
-          placeholder={field.options?.placeholder || '+1 (555) 000-0000'}
-          showContactPicker={field.options?.enableContactPicker !== false}
-          suggestions={suggestions}
-          autocompleteId={autocompleteId}
-          onChange={(next) => onChange(next)}
-        />
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 min-w-0">
+            <PhoneFieldWithContactPicker
+              value={strVal}
+              disabled={disabled}
+              placeholder={field.options?.placeholder || '+1 (555) 000-0000'}
+              showContactPicker={field.options?.enableContactPicker !== false}
+              suggestions={suggestions}
+              autocompleteId={autocompleteId}
+              onChange={(next) => onChange(next)}
+            />
+          </div>
+          {showPasteTile && !disabled && (
+            <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt)} />
+          )}
+        </div>
       );
 
     case 'url':
@@ -2453,6 +2577,9 @@ function FieldControl({
             placeholder={field.options?.placeholder || 'https://example.com'}
             className={INPUT_BASE}
           />
+          {showPasteTile && !disabled && (
+            <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt.trim())} />
+          )}
           {isSafeHttpUrl(strVal.trim()) && (
             <a
               href={strVal.trim()}
@@ -2732,8 +2859,13 @@ function FieldControl({
     }
     case 'address':
       return (
-        <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <AddressField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
+        <div className="flex items-start gap-1.5">
+          <div className="flex-1 min-w-0 rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
+            <AddressField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
+          </div>
+          {showPasteTile && !disabled && (
+            <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt)} />
+          )}
         </div>
       );
     case 'contact':
@@ -2750,8 +2882,13 @@ function FieldControl({
       );
     case 'json':
       return (
-        <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <JsonField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
+        <div className="flex items-start gap-1.5">
+          <div className="flex-1 min-w-0 rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
+            <JsonField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
+          </div>
+          {showPasteTile && !disabled && (
+            <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt)} />
+          )}
         </div>
       );
     case 'file':
@@ -2798,50 +2935,76 @@ function FieldControl({
 
     default:
       return (
-        <div className="flex items-center gap-1.5">
-          {wrapPrefixSuffix(
-            <input
-              type="text"
-              list={suggestions.length > 0 ? autocompleteId : undefined}
-              value={strVal}
-              disabled={disabled}
-              onChange={(e) => onChange(e.target.value)}
-              placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
-              className={`${INPUT_BASE} ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
-            />
-          )}
-          {showAiAssist && !disabled && ['text', 'email', 'url', 'tel'].includes(field.type) && (
-            <AiFieldAssist
-              fieldLabel={field.label}
-              fieldType={field.type}
-              currentValue={strVal}
-              fieldContext={buildAiContext()}
-              onApply={(txt) => onChange(txt)}
-            />
-          )}
-          {showVoice && !disabled && (
-            <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)} />
-          )}
-          {showColorTile && !disabled && (
-            <ColorTilePicker onPick={(hex) => onChange(hex)} />
-          )}
-          {showIconTile && !disabled && (
-            <IconTilePicker
-              onPick={(glyph) => onChange(strVal ? `${glyph} ${strVal}` : glyph)}
-            />
-          )}
-          {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
-            <button
-              type="button"
-              onClick={() =>
-                onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
-              }
-              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
-              title="Generate random value"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-          )}
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+            {wrapPrefixSuffix(
+              <input
+                type="text"
+                list={suggestions.length > 0 ? autocompleteId : undefined}
+                value={strVal}
+                disabled={disabled}
+                spellCheck={showSpellcheckTile ? spellcheckOn : true}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
+                className={`${INPUT_BASE} min-w-[140px] ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+              />
+            )}
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+              {showAiAssist && !disabled && ['text', 'email', 'url', 'tel'].includes(field.type) && (
+                <AiFieldAssist
+                  fieldLabel={field.label}
+                  fieldType={field.type}
+                  currentValue={strVal}
+                  fieldContext={buildAiContext()}
+                  onApply={(txt) => onChange(txt)}
+                />
+              )}
+              {showPasteTile && !disabled && (
+                <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt)} />
+              )}
+              {showSpellcheckTile && !disabled && (
+                <SpellcheckTileButton
+                  active={spellcheckOn}
+                  onToggle={() => setSpellcheckOn((s) => !s)}
+                />
+              )}
+              {showCaseConvertTile && !disabled && (
+                <CaseConvertTileButton value={strVal} onConvert={(next) => onChange(next)} />
+              )}
+              {showSetEventTile && !disabled && (
+                <SetEventTileButton
+                  field={field}
+                  strVal={strVal}
+                  library={currentLibrary}
+                  draft={draft as Record<string, unknown>}
+                />
+              )}
+              {showVoice && !disabled && (
+                <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)} />
+              )}
+              {showColorTile && !disabled && (
+                <ColorTilePicker onPick={(hex) => onChange(hex)} />
+              )}
+              {showIconTile && !disabled && (
+                <IconTilePicker
+                  onPick={(glyph) => onChange(strVal ? `${glyph} ${strVal}` : glyph)}
+                />
+              )}
+              {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
+                  }
+                  className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
+                  title="Generate random value"
+                  aria-label="Generate random value"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
           {suggestions.length > 0 && (
             <datalist id={autocompleteId}>
               {suggestions.map((s) => (

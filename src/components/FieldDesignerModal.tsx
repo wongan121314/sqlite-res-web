@@ -2791,8 +2791,142 @@ export function FieldDesignerModal({
                           <InfoTooltip text="Adds a sparkles button beside this field to suggest titles, draft values, polish, or summarize text." />
                         </label>
                       )}
+                      {['text', 'textarea', 'email', 'url', 'tel', 'barcode', 'password', 'json', 'address', 'integer', 'real'].includes(selectedField.type) && (
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.enablePasteTile)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enablePasteTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show Paste / Clipboard tile</span>
+                          <InfoTooltip text="Adds a one-tap button to paste text directly from your device clipboard into this field." />
+                        </label>
+                      )}
+                      {['text', 'textarea'].includes(selectedField.type) && (
+                        <>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.enableSpellcheckTile)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableSpellcheckTile: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show Spellcheck tile</span>
+                            <InfoTooltip text="Adds a toggle button to turn native browser spellchecking on or off for this field." />
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.enableCaseConvertTile)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableCaseConvertTile: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show Case Convert tile</span>
+                            <InfoTooltip text="Adds a quick menu to convert text to UPPERCASE, lowercase, Title Case, or Sentence case." />
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.enableSetEventTile)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableSetEventTile: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show Set Event tile</span>
+                            <InfoTooltip text="Opens a universal calendar event creator (.ics download, Google Calendar, Outlook) pre-filled from this record." />
+                          </label>
+                        </>
+                      )}
                     </div>
                   )}
+
+                  {/* DATE/TIME & UNIVERSAL FIELD TILES (Set Event, Help/Example, Clear/Reset) */}
+                  {!isLayoutFieldType(selectedField.type) &&
+                    !['formula', 'lookup', 'rollup'].includes(selectedField.type) && (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 text-[12px] text-[var(--text-secondary)]">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Field Utility Tiles
+                        </div>
+                        {['date', 'datetime', 'time'].includes(selectedField.type) && (
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedField.options?.enableSetEventTile !== false}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableSetEventTile: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show Set Event tile</span>
+                            <InfoTooltip text="Opens a universal native calendar event creator (.ics file, Google Calendar, and Outlook) pre-filled with this date/time." />
+                          </label>
+                        )}
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableClearTile !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableClearTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show Clear / Reset tile</span>
+                          <InfoTooltip text="Adds a compact reset button on the field header to clear its value (or restore its default)." />
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.enableHelpTile)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableHelpTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show Help / Example tile</span>
+                          <InfoTooltip text="Adds a compact help icon on the field header displaying guidance and a one-click example value." />
+                        </label>
+                        {Boolean(selectedField.options?.enableHelpTile) && (
+                          <div className="pl-6 space-y-1">
+                            <label className="block text-[11px] text-[var(--text-muted)]">
+                              Example value (optional)
+                            </label>
+                            <input
+                              type="text"
+                              value={selectedField.options?.helpExample || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  helpExample: e.target.value,
+                                })
+                              }
+                              placeholder="e.g. INV-2026-0042"
+                              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                   {/* UNIVERSAL DEFAULT IS PREVIOUS VALUE */}
                   {!isLayoutFieldType(selectedField.type) &&
