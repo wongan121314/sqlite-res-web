@@ -104,6 +104,7 @@ import {
   ensureSchemaVersion,
   hasExistingLocalData,
   loadAttachmentBlob,
+  saveAttachmentBlob,
   loadLocalJson,
   loadSnapshotFromIdbDetailed,
   migrateLegacyRecordsAttachments,
@@ -943,8 +944,25 @@ export default function App() {
               continue;
             }
 
-            // Not yet in Drive manifest — upload binary Blob from local IndexedDB if available on this device
-            const localBlob = await loadAttachmentBlob(attId);
+            // Not yet in Drive manifest — upload binary Blob from local IndexedDB, asset.blob, or asset.url
+            let localBlob = await loadAttachmentBlob(attId);
+            const rawAsset = asset as unknown as Record<string, unknown>;
+            if (!localBlob && rawAsset.blob instanceof Blob) {
+              localBlob = rawAsset.blob as Blob;
+              try {
+                await saveAttachmentBlob(attId, localBlob);
+              } catch {}
+            }
+            const assetUrl = typeof rawAsset.url === 'string' ? rawAsset.url : '';
+            if (!localBlob && assetUrl && (assetUrl.startsWith('data:') || assetUrl.startsWith('blob:'))) {
+              try {
+                const res = await fetch(assetUrl);
+                if (res.ok) {
+                  localBlob = await res.blob();
+                  await saveAttachmentBlob(attId, localBlob);
+                }
+              } catch {}
+            }
             if (!localBlob) continue;
 
             if (!activeFolderId) {
