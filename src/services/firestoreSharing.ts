@@ -1176,15 +1176,24 @@ export interface LibraryComment {
 
 export function commentTimestampToDate(val: unknown): Date | null {
   if (!val) return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
   try {
     if (typeof val === 'object' && val !== null) {
-      const obj = val as { toDate?: () => Date; seconds?: number };
-      if (typeof obj.toDate === 'function') return obj.toDate();
-      if (typeof obj.seconds === 'number') return new Date(obj.seconds * 1000);
+      const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+      if (typeof obj.toDate === 'function') {
+        const d = obj.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d;
+      }
+      if (typeof obj.seconds === 'number') {
+        return new Date(obj.seconds * 1000);
+      }
+      if (typeof obj._seconds === 'number') {
+        return new Date(obj._seconds * 1000);
+      }
     }
-    if (typeof val === 'string') {
+    if (typeof val === 'string' || typeof val === 'number') {
       const d = new Date(val);
-      return Number.isNaN(d.getTime()) ? null : d;
+      if (!Number.isNaN(d.getTime())) return d;
     }
   } catch {
     return null;
