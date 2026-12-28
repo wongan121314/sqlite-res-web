@@ -91,6 +91,7 @@ import {
 } from './components/WorkspaceSettings';
 import { AboutPage } from './components/AboutPage';
 import { AIAssistantView, ProposedLibraryFieldInput } from './components/AIAssistantView';
+import { SidebarResizeWrapper } from './components/SidebarResizeWrapper';
 import { requestAssistant } from './services/aiClient';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
@@ -2985,57 +2986,62 @@ export default function App() {
           </button>
         </div>
       )}
-      {/* Persistent left library rail */}
-      <WorkspaceSidebar
-        libraries={libraries}
-        recordsByLibrary={recordsByLibrary}
-        customGroupNames={customGroupNames}
-        activePage={activePage}
-        activeLibraryId={activeLibraryId}
-        darkMode={darkMode}
-        isOnline={isOnline}
+      {/* Persistent left library rail with resizable splitter & toggle */}
+      <SidebarResizeWrapper
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        onNavigate={(page) => {
-          if (page === 'settings') {
-            setSettingsInitialTab('libraries');
-            setSettingsKey((k) => k + 1);
-          }
-          setActiveSharedEntry(null);
-          handleNavigate(page);
-        }}
-        onSelectLibrary={(id) => {
-          setActiveSharedEntry(null);
-          handleSelectLibrary(id);
-        }}
-        onOpenNewLibrary={(groupName) => {
-          setNewLibTemplateId(null);
-          setNewLibInitialGroup(groupName);
-          setNewLibOpen(true);
-        }}
-        onToggleDarkMode={() => setDarkMode((d) => !d)}
-        driveConnected={driveConnected}
-        driveSyncing={driveSyncing}
-        driveSyncStatus={driveSyncStatus}
-        driveLastSynced={driveLastSynced}
-        pendingSync={pendingSync}
-        onOpenSyncSettings={openSyncSettings}
-        sharedLibraries={sharedIndexEntries}
-        ownedSharedIds={ownedSharedIds}
-        activeSharedLibraryId={activeSharedEntry?.libraryId || null}
-        fbUserEmail={fbUser?.email || null}
-        onSelectSharedLibrary={(entry) => {
-          setActiveSharedEntry(entry);
-          setActiveLibraryId(null);
-          setActivePage('library');
-          setActiveView('table');
-        }}
-        onSignInCloud={() => {
-          void signInWithGoogle()
-            .then(() => showToast('Signed in with Google.'))
-            .catch(() => showToast('Google sign-in was cancelled.'));
-        }}
-      />
+      >
+        <WorkspaceSidebar
+          libraries={libraries}
+          recordsByLibrary={recordsByLibrary}
+          customGroupNames={customGroupNames}
+          activePage={activePage}
+          activeLibraryId={activeLibraryId}
+          darkMode={darkMode}
+          isOnline={isOnline}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onNavigate={(page) => {
+            if (page === 'settings') {
+              setSettingsInitialTab('libraries');
+              setSettingsKey((k) => k + 1);
+            }
+            setActiveSharedEntry(null);
+            handleNavigate(page);
+          }}
+          onSelectLibrary={(id) => {
+            setActiveSharedEntry(null);
+            handleSelectLibrary(id);
+          }}
+          onOpenNewLibrary={(groupName) => {
+            setNewLibTemplateId(null);
+            setNewLibInitialGroup(groupName);
+            setNewLibOpen(true);
+          }}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          driveConnected={driveConnected}
+          driveSyncing={driveSyncing}
+          driveSyncStatus={driveSyncStatus}
+          driveLastSynced={driveLastSynced}
+          pendingSync={pendingSync}
+          onOpenSyncSettings={openSyncSettings}
+          sharedLibraries={sharedIndexEntries}
+          ownedSharedIds={ownedSharedIds}
+          activeSharedLibraryId={activeSharedEntry?.libraryId || null}
+          fbUserEmail={fbUser?.email || null}
+          onSelectSharedLibrary={(entry) => {
+            setActiveSharedEntry(entry);
+            setActiveLibraryId(null);
+            setActivePage('library');
+            setActiveView('table');
+          }}
+          onSignInCloud={() => {
+            void signInWithGoogle()
+              .then(() => showToast('Signed in with Google.'))
+              .catch(() => showToast('Google sign-in was cancelled.'));
+          }}
+        />
+      </SidebarResizeWrapper>
 
       {/* Main area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">

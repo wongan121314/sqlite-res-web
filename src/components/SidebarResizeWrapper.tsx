@@ -4,12 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import {
-  Maximize2,
-  Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
-} from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
 export function SidebarResizeWrapper({
   children,
@@ -84,31 +79,43 @@ export function SidebarResizeWrapper({
   };
 
   return (
-    <div className="flex h-full w-full overflow-hidden relative">
-      {/* Collapsed sidebar show button */}
-      {isCollapsed && (
-        <div className="hidden lg:flex flex-col items-center py-3 px-1.5 bg-[var(--bg-surface)] border-r border-[var(--border-default)] shrink-0 z-20">
-          <button
-            type="button"
-            onClick={toggleCollapse}
-            className="p-2 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
-          >
-            <PanelLeftOpen className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
+    <div className="flex h-full shrink-0 relative">
       {/* Main Sidebar container */}
       <div
         className={`hidden lg:flex flex-col shrink-0 h-full relative transition-all duration-150 ${
-          isCollapsed ? 'w-0 overflow-hidden border-none' : ''
+          isCollapsed ? 'w-12 overflow-hidden' : ''
         }`}
-        style={{ width: isCollapsed ? 0 : sidebarWidth }}
+        style={{ width: isCollapsed ? 48 : sidebarWidth }}
       >
-        <div className="flex-1 h-full overflow-hidden relative">
-          {children}
+        <div className="flex-1 h-full overflow-hidden relative flex flex-col">
+          {isCollapsed ? (
+            <div className="flex flex-col items-center py-3 px-2 bg-[var(--bg-surface)] h-full border-r border-[var(--border-default)]">
+              <button
+                type="button"
+                onClick={toggleCollapse}
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex-1 h-full overflow-hidden relative flex flex-col">
+              <div className="absolute top-2 right-2 z-30">
+                <button
+                  type="button"
+                  onClick={toggleCollapse}
+                  className="p-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shadow-sm"
+                  title="Collapse sidebar"
+                  aria-label="Collapse sidebar"
+                >
+                  <PanelLeftClose className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex-1 h-full overflow-hidden">{children}</div>
+            </div>
+          )}
         </div>
         {!isCollapsed && (
           <div
@@ -120,13 +127,6 @@ export function SidebarResizeWrapper({
           />
         )}
       </div>
-
-      {/* Collapse toggle header button inside sidebar when expanded */}
-      {!isCollapsed && (
-        <div className="hidden lg:block absolute top-2.5 left-[calc(var(--sidebar-w,256px)-36px)] z-40 pointer-events-none">
-          {/* We place a small floating collapse button inside App layout header or sidebar */}
-        </div>
-      )}
 
       {/* Mobile drawer */}
       {mobileOpen && (

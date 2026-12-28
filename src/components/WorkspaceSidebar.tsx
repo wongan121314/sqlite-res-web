@@ -570,14 +570,6 @@ export function WorkspaceSidebar({
           <span>New Library</span>
         </button>
         <PWAInstallButton variant="sidebar" />
-        <button
-          type="button"
-          onClick={onToggleDarkMode}
-          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg border border-[#e4e7ec] dark:border-[#232c3f] text-[12px] font-medium text-[#475467] dark:text-[#cbd5e1] hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] transition-colors cursor-pointer whitespace-nowrap"
-        >
-          {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          <span>{darkMode ? 'Light appearance' : 'Dark appearance'}</span>
-        </button>
       </div>
     </div>
   );
