@@ -137,18 +137,41 @@ export function ShareLibraryModal({
     }
   };
 
-  const handlePublish = async () => {
+  const [syncingData, setSyncingData] = useState(false);
+
+  const handlePublishFast = async () => {
     if (!user) return;
     setError(null);
     setBusy(true);
     try {
-      const id = await publishLibraryToCloud(user, library, records, isPublished);
+      const id = await publishLibraryToCloud(user, library, records, isPublished, {
+        skipRecordsAndFiles: true,
+      });
       onPublished?.(id);
-      onNotify?.(`"${library.name}" is now synced to Firestore and ready to share.`);
+      onNotify?.(
+        `Sharing enabled for "${library.name}". Members can now be invited — click "Sync local changes" when ready to upload records & files.`
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not publish library.');
+      setError(err instanceof Error ? err.message : 'Could not enable sharing.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleFullSync = async () => {
+    if (!user) return;
+    setError(null);
+    setSyncingData(true);
+    try {
+      const id = await publishLibraryToCloud(user, library, records, isPublished, {
+        skipRecordsAndFiles: false,
+      });
+      onPublished?.(id);
+      onNotify?.(`"${library.name}" records and files are now synced to Firestore.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sync library records & files.');
+    } finally {
+      setSyncingData(false);
     }
   };
 
@@ -417,21 +440,33 @@ export function ShareLibraryModal({
                 <div className="p-4 rounded-xl border border-dashed border-[var(--accent)]/40 bg-[var(--accent-soft)]/40 space-y-3 text-center">
                   <p className="text-[12.5px] text-[var(--text-primary)]">
                     This library is currently <strong>local only</strong> ({records.length} record
-                    {records.length === 1 ? '' : 's'}). Enable cloud sharing to invite collaborators
-                    with granular permissions.
+                    {records.length === 1 ? '' : 's'}). Enable sharing now to add members right away
+                    &mdash; records and files are <strong>not</strong> synced until you click{' '}
+                    <strong>Sync local changes</strong>.
                   </p>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handlePublish}
+                    onClick={handlePublishFast}
                     className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
                   >
                     <Cloud className="w-4 h-4" />
-                    {busy ? 'Syncing records & files…' : 'Enable Cloud Sharing'}
+                    {busy ? 'Enabling sharing…' : 'Enable Cloud Sharing'}
                   </button>
                 </div>
               ) : (
                 <>
+                  {/* Fast Invite / Manual Sync Notice */}
+                  <div className="p-3 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/60 text-[12px] text-[var(--text-primary)] flex items-start gap-2">
+                    <Cloud className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
+                    <div className="leading-snug">
+                      <span className="font-semibold">Fast member setup:</span> Inviting or loading
+                      members does <strong>not</strong> sync local records or files yet. Click{' '}
+                      <strong>Sync local changes</strong> below whenever you are ready to push your
+                      data and attachments.
+                    </div>
+                  </div>
+
                   {/* Invite Form */}
                   <form onSubmit={handleInvite} className="space-y-2.5 p-3.5 rounded-xl bg-[var(--bg-subtle)]/70 border border-[var(--border-default)]">
                     <div className="text-[11.5px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -451,7 +486,7 @@ export function ShareLibraryModal({
                         disabled={busy || !inviteEmail.trim()}
                         className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-50"
                       >
-                        Invite
+                        {busy ? 'Adding…' : 'Invite'}
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -495,17 +530,17 @@ export function ShareLibraryModal({
                       <span>Invited Accounts ({members.length})</span>
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={handlePublish}
+                        disabled={syncingData || busy}
+                        onClick={handleFullSync}
                         className="normal-case tracking-normal text-[var(--accent)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        title="Push latest local schema & records to Firestore"
+                        title="Manually push latest local schema, records & attachments to Firestore"
                       >
-                        <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
-                        {busy ? 'Syncing…' : 'Sync local changes'}
+                        <RefreshCw className={`w-3 h-3 ${syncingData ? 'animate-spin' : ''}`} />
+                        {syncingData ? 'Syncing records & files…' : 'Sync local changes'}
                       </button>
                     </div>
 
-                    {loadingMembers ? (
+                    {loadingMembers && members.length === 0 ? (
                       <div className="py-4 text-center text-[12px] text-[var(--text-muted)]">
                         Loading members…
                       </div>

@@ -85,6 +85,10 @@ service cloud.firestore {
       return /databases/$(database)/documents/sharedLibraries/$(libraryId)/attachments/$(attachmentId);
     }
 
+    function commentPath(libraryId, commentId) {
+      return /databases/$(database)/documents/sharedLibraries/$(libraryId)/comments/$(commentId);
+    }
+
     function libraryExists(libraryId) {
       return exists(libraryPath(libraryId));
     }
@@ -276,6 +280,59 @@ service cloud.firestore {
         && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 64
         && isValidId(data.libraryId) && data.libraryId == libraryId
         && isValidId(data.attachmentId) && data.attachmentId == attachmentId
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 750000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLibraryComment(data, libraryId, commentId) {
+      return data.keys().hasAll([
+          'commentId', 'libraryId', 'authorUid', 'authorEmail', 'authorName',
+          'text', 'attachmentKind', 'chunkCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'commentId', 'libraryId', 'authorUid', 'authorEmail', 'authorName',
+          'text', 'attachmentKind', 'attachmentName', 'attachmentMime',
+          'attachmentSize', 'chunkCount', 'inlineData', 'createdAt'
+        ])
+        && isValidId(data.commentId) && data.commentId == commentId
+        && isValidId(data.libraryId) && data.libraryId == libraryId
+        && isValidId(data.authorUid)
+        && isValidEmail(data.authorEmail)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.text is string && data.text.size() <= 4000
+        && data.attachmentKind in ['none', 'voice', 'file']
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 16
+        && (!('inlineData' in data) || (data.inlineData is string && data.inlineData.size() <= 750000))
+        && (
+          (data.attachmentKind == 'none'
+            && data.text.size() >= 1
+            && data.chunkCount == 0
+            && !('attachmentName' in data)
+            && !('attachmentMime' in data)
+            && !('attachmentSize' in data)
+            && !('inlineData' in data))
+          || (data.attachmentKind == 'voice'
+            && data.attachmentName is string && data.attachmentName.size() >= 1 && data.attachmentName.size() <= 240
+            && data.attachmentMime is string && data.attachmentMime.size() >= 1 && data.attachmentMime.size() <= 120
+            && data.attachmentSize is int && data.attachmentSize > 0 && data.attachmentSize < 2097152)
+          || (data.attachmentKind == 'file'
+            && data.attachmentName is string && data.attachmentName.size() >= 1 && data.attachmentName.size() <= 240
+            && data.attachmentMime is string && data.attachmentMime.size() >= 1 && data.attachmentMime.size() <= 120
+            && data.attachmentSize is int && data.attachmentSize > 0 && data.attachmentSize < 5242880)
+        )
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLibraryCommentChunk(data, libraryId, commentId) {
+      return data.keys().hasAll([
+          'chunkIndex', 'libraryId', 'commentId', 'data', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'chunkIndex', 'libraryId', 'commentId', 'data', 'createdAt'
+        ])
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 16
+        && isValidId(data.libraryId) && data.libraryId == libraryId
+        && isValidId(data.commentId) && data.commentId == commentId
         && data.data is string && data.data.size() >= 1 && data.data.size() <= 750000
         && data.createdAt is timestamp;
     }
@@ -554,6 +611,66 @@ service cloud.firestore {
             && isValidId(attachmentId)
             && isValidId(chunkId)
             && (isLibraryOwner(libraryId) || canDeleteRecord(libraryId));
+        }
+      }
+
+      // Subcollection: /sharedLibraries/{libraryId}/comments/{commentId}
+      match /comments/{commentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(commentId)
+          && canViewLibrary(libraryId);
+
+        allow list: if isVerifiedUser()
+          && canViewLibrary(libraryId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(commentId)
+          && isValidLibraryComment(incoming(), libraryId, commentId)
+          && canViewLibrary(libraryId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().authorEmail.lower() == request.auth.token.email.lower()
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(commentId)
+          && (isLibraryOwner(libraryId) || (canViewLibrary(libraryId) && existing().authorUid == request.auth.uid));
+
+        // Subcollection: /sharedLibraries/{libraryId}/comments/{commentId}/chunks/{chunkId}
+        match /chunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isValidId(libraryId)
+            && isValidId(commentId)
+            && isValidId(chunkId)
+            && canViewLibrary(libraryId);
+
+          allow list: if isVerifiedUser()
+            && canViewLibrary(libraryId);
+
+          allow create: if isVerifiedUser()
+            && isValidId(libraryId)
+            && isValidId(commentId)
+            && isValidId(chunkId)
+            && isValidLibraryCommentChunk(incoming(), libraryId, commentId)
+            && canViewLibrary(libraryId)
+            && existsAfter(commentPath(libraryId, commentId))
+            && getAfter(commentPath(libraryId, commentId)).data.authorUid == request.auth.uid
+            && incoming().createdAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if isVerifiedUser()
+            && isValidId(libraryId)
+            && isValidId(commentId)
+            && isValidId(chunkId)
+            && (
+              isLibraryOwner(libraryId)
+              || (canViewLibrary(libraryId) && exists(commentPath(libraryId, commentId)) && get(commentPath(libraryId, commentId)).data.authorUid == request.auth.uid)
+            );
         }
       }
     }

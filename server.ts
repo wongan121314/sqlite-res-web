@@ -74,6 +74,9 @@ async function startServer() {
     const fieldContext = clampString(req.body?.fieldContext, 2500);
     const action = clampString(req.body?.action, 40) || 'generate';
     const customPrompt = clampString(req.body?.customPrompt, 600);
+    const currentDateContext =
+      clampString(req.body?.currentDateContext, 240) ||
+      `Today's date (UTC) is ${new Date().toISOString().slice(0, 10)}.`;
 
     const actionPrompts: Record<string, string> = {
       title: `Write a crisp, clear, concise title for the "${fieldLabel}" field based on the record context and any current value. Return ONLY the title text with no quotes or preamble.`,
@@ -90,6 +93,7 @@ async function startServer() {
 
     const promptParts = [
       taskInstruction,
+      currentDateContext,
       `Field: ${fieldLabel} (type: ${fieldType})`,
       currentValue ? `Current value:\n${currentValue}` : 'Current value: (empty)',
       fieldContext ? `Other fields in this record:\n${fieldContext}` : '',
@@ -99,7 +103,7 @@ async function startServer() {
       const interaction = await ai.interactions.create({
         model: MODEL_NAME,
         system_instruction:
-          'You are an inline writing helper inside a structured database workspace. Produce concise, accurate text that can be pasted directly into a form field. Never include markdown code fences unless requested, and never add conversational explanations.',
+          `You are an inline writing helper inside a structured database workspace. ${currentDateContext} Produce concise, accurate text that can be pasted directly into a form field. Never include markdown code fences unless requested, and never add conversational explanations.`,
         input: promptParts.join('\n\n'),
         store: false,
       });
@@ -134,6 +138,9 @@ async function startServer() {
     }
 
     const workspaceContext = clampString(req.body?.workspaceContext, 60000);
+    const currentDateContext =
+      clampString(req.body?.currentDateContext, 240) ||
+      `Today's date (UTC) is ${new Date().toISOString().slice(0, 10)}.`;
     const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
     const formattedHistory = rawHistory
       .map((item: unknown) => {
@@ -175,6 +182,7 @@ async function startServer() {
     }
 
     const promptSections = [
+      `CURRENT DATE & TIME:\n${currentDateContext}`,
       workspaceContext ? `WORKSPACE DATA SNAPSHOT:\n${workspaceContext}` : 'WORKSPACE DATA SNAPSHOT: No libraries or records provided.',
       ...textAttachments,
       formattedHistory ? `RECENT CONVERSATION:\n${formattedHistory}` : '',
@@ -192,8 +200,9 @@ async function startServer() {
         model: MODEL_NAME,
         system_instruction: [
           'You are the built-in Fieldbase Workspace Assistant.',
+          currentDateContext,
           'Help the user analyze, query, summarize, calculate, brainstorm formulas, analyze uploaded text/PDF files, manage charts, and create/edit/delete records, libraries, or sidebar groups.',
-          'Ground every factual answer about the app (version, developer, features), libraries, counts, totals, dates, or records strictly in the provided WORKSPACE DATA SNAPSHOT and attachments.',
+          'Ground every factual answer about the app (version, developer, features), libraries, counts, totals, dates, or records strictly in the provided WORKSPACE DATA SNAPSHOT, CURRENT DATE & TIME, and attachments.',
           'If a detail is not present in the snapshot, say so clearly instead of guessing.',
           'Format your answers using clean Markdown (headings, bold labels, bullet lists, and Markdown tables when helpful).',
           'When asked about formulas for Fieldbase, recommend safe Fieldbase formula syntax using {field_key} or {Field Label} and functions like ROUND, SUM, AVG, MIN, MAX, IF, AND, OR, CONCAT, LOWER, UPPER, TRIM, SLICE, REPLACE, DATEDIFF, DATEADD, TODAY, NOW, FORMATDATE, COALESCE.',

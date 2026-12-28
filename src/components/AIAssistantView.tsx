@@ -39,7 +39,7 @@ import {
   summarizeRecordTitle,
   uid,
 } from '../types/database';
-import { ABOUT_APP_CONTEXT } from '../data/appMeta';
+import { ABOUT_APP_CONTEXT, getCurrentDateContextLine } from '../data/appMeta';
 import { evaluateSafeFormula } from '../utils/safeFormula';
 import { AssistantAttachmentPayload, requestAssistant } from '../services/aiClient';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -361,6 +361,7 @@ function buildWorkspaceSnapshot(
 
   const lines: string[] = [];
   lines.push(`=== ABOUT APP ===\n${ABOUT_APP_CONTEXT}`);
+  lines.push(`=== CURRENT DATE ===\n${getCurrentDateContextLine()}`);
   lines.push(`Sidebar Groups (${allGroups.length}): ${allGroups.join(', ')}`);
   lines.push(`Total libraries in scope: ${scopeLibs.length}`);
 

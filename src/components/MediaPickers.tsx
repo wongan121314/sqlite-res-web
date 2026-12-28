@@ -240,6 +240,7 @@ interface MediaFieldProps {
   allowedExtensions?: string[];
   maxFileSizeMb?: number;
   multiple?: boolean;
+  defaultFacingMode?: 'default' | 'environment' | 'user';
   onRegisterActiveRecorder?: (stopAndSave: (() => Promise<MediaAsset | null>) | null) => void;
 }
 
@@ -814,6 +815,7 @@ export function VideoRecorderField({
   allowedMimeTypes,
   allowedExtensions,
   maxFileSizeMb,
+  defaultFacingMode = 'default',
   onRegisterActiveRecorder,
 }: MediaFieldProps) {
   const previewRef = useRef<HTMLVideoElement | null>(null);
@@ -827,11 +829,16 @@ export function VideoRecorderField({
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const [facingMode, setFacingMode] = useState<'default' | 'environment' | 'user'>(defaultFacingMode);
   const [recording, setRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [recordedBytes, setRecordedBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFacingMode(defaultFacingMode || 'default');
+  }, [defaultFacingMode]);
 
   const effectiveMaxMb =
     maxFileSizeMb && Number.isFinite(maxFileSizeMb) && maxFileSizeMb > 0 ? maxFileSizeMb : 100;
@@ -891,7 +898,14 @@ export function VideoRecorderField({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      let stream: MediaStream;
+      const videoConstraint: MediaTrackConstraints | boolean =
+        facingMode === 'default' ? true : { facingMode: { ideal: facingMode } };
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: true });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      }
       streamRef.current = stream;
       chunksRef.current = [];
       let accumulatedBytes = 0;
@@ -1040,12 +1054,49 @@ export function VideoRecorderField({
           <input
             type="file"
             accept={videoAccept}
-            capture="environment"
+            capture={facingMode === 'user' ? 'user' : facingMode === 'environment' ? 'environment' : undefined}
             onChange={handleFallback}
             disabled={disabled || recording}
             className="sr-only"
           />
         </label>
+        <div
+          className="inline-flex items-center rounded border border-[#cbc6bc] bg-white overflow-hidden"
+          role="group"
+          aria-label="Select video camera facing direction"
+        >
+          {(
+            [
+              { id: 'default', label: 'Default' },
+              { id: 'user', label: 'Front' },
+              { id: 'environment', label: 'Rear' },
+            ] as const
+          ).map((opt) => {
+            const active = facingMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={disabled || recording}
+                onClick={() => setFacingMode(opt.id)}
+                title={
+                  opt.id === 'default'
+                    ? 'Use default browser camera'
+                    : opt.id === 'user'
+                      ? 'Use front-facing (selfie) camera'
+                      : 'Use rear-facing (back) camera'
+                }
+                className={`px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                  active
+                    ? 'bg-[#2c4c86] text-white'
+                    : 'text-[#475569] hover:bg-[#f0eee8]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
         {recording && (
           <span className="ml-auto inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-semibold">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />

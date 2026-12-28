@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
+import { BarChart3, MessageSquare, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
 import {
   LibraryDef,
   RecordRow,
@@ -46,6 +46,8 @@ interface LibraryChartsPanelProps {
   onSaveChart: (chart: SavedChartDef) => void;
   onDeleteChart: (chartId: string) => void;
   onToggleDashboard?: (chartId: string) => void;
+  onOpenComments?: () => void;
+  commentCount?: number;
 }
 
 function quantile(sorted: number[], q: number): number {
@@ -151,6 +153,8 @@ export function LibraryChartsPanel({
   onSaveChart,
   onDeleteChart,
   onToggleDashboard,
+  onOpenComments,
+  commentCount,
 }: LibraryChartsPanelProps) {
   const defaultLib = library || allLibraries[0];
   const [selectedLibId, setSelectedLibId] = useState(defaultLib?.id || '');
@@ -237,14 +241,34 @@ export function LibraryChartsPanel({
             Build bar, line, area, pie, doughnut, polar area, scatter, bubble, radar, heatmap, or box plot charts.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setBuilderOpen((o) => !o)}
-          className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5"
-        >
-          <BarChart3 className="w-3.5 h-3.5" />
-          {builderOpen ? 'Hide Builder' : 'New Chart'}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {mode === 'library' && onOpenComments && (
+            <button
+              type="button"
+              onClick={onOpenComments}
+              className={`h-8 px-2.5 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                (commentCount ?? 0) > 0
+                  ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
+                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title="Open library team chat"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Chat</span>
+              {(commentCount ?? 0) > 0 && (
+                <span className="font-mono text-[11px] tabular-nums">{commentCount}</span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setBuilderOpen((o) => !o)}
+            className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            {builderOpen ? 'Hide Builder' : 'New Chart'}
+          </button>
+        </div>
       </div>
 
       {/* Builder */}

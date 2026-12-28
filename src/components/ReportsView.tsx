@@ -15,6 +15,7 @@ import {
   Filter,
   Image as ImageIcon,
   Layers,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -123,6 +124,8 @@ interface ReportsViewProps {
   fileManifest?: Record<string, SyncedFileEntry>;
   selectedRecordIds?: string[] | null;
   onClearSelectedRecords?: () => void;
+  onOpenComments?: () => void;
+  commentCount?: number;
 }
 
 const ALLOWED_IMAGE_MIMES = new Set([
@@ -417,6 +420,8 @@ export function ReportsView({
   fileManifest,
   selectedRecordIds,
   onClearSelectedRecords,
+  onOpenComments,
+  commentCount,
 }: ReportsViewProps) {
   const storageKey = `fb_v2_reports_${library.id}`;
   const dataFields = useMemo(() => getDataFields(library), [library]);
@@ -1872,6 +1877,24 @@ ${renderPlacementImgsHtml('footer')}
         )}
 
         <div className="ml-auto flex items-center gap-1.5">
+          {onOpenComments && (
+            <button
+              type="button"
+              onClick={onOpenComments}
+              className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+                (commentCount ?? 0) > 0
+                  ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
+                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title="Open library team chat"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Chat</span>
+              {(commentCount ?? 0) > 0 && (
+                <span className="font-mono text-[11px] tabular-nums">{commentCount}</span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportHtml}

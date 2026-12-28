@@ -228,6 +228,7 @@ export interface FieldOptions {
   allowedExtensions?: string[];
   maxFileSizeMb?: number;
   storageMode?: 'managed' | 'blob';
+  videoFacingMode?: 'default' | 'environment' | 'user';
 
   // Relation (1:N foreign key)
   targetLibraryId?: string;

@@ -1427,6 +1427,27 @@ export function FieldDesignerModal({
                           Allow multiple files
                         </label>
                       )}
+                      {selectedField.type === 'video' && (
+                        <div>
+                          <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
+                            Default camera
+                            <InfoTooltip text="Choose whether video recording opens the device default camera, front-facing (selfie) camera, or rear-facing camera by default. Users can also switch cameras during data entry." />
+                          </label>
+                          <select
+                            value={selectedField.options?.videoFacingMode || 'default'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                videoFacingMode: e.target.value as 'default' | 'environment' | 'user',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="default">Default (Browser automatic)</option>
+                            <option value="user">Front-facing (Selfie)</option>
+                            <option value="environment">Rear-facing (Back)</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
                   )}
 

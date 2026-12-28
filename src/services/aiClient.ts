@@ -4,6 +4,7 @@
  */
 
 import { GoogleGenAI } from '@google/genai';
+import { getCurrentDateContextLine } from '../data/appMeta';
 
 const MODEL_NAME = 'gemini-3.5-flash-lite';
 
@@ -34,7 +35,12 @@ export async function requestFieldAssist(payload: {
   fieldContext: string;
   action: string;
   customPrompt?: string;
+  currentDateContext?: string;
 }): Promise<string> {
+  const enrichedPayload = {
+    ...payload,
+    currentDateContext: payload.currentDateContext || getCurrentDateContextLine(),
+  };
   let serverFallbackReason: string | null = null;
   try {
     const resp = await fetch('/api/ai/field-assist', {
@@ -44,7 +50,7 @@ export async function requestFieldAssist(payload: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(enrichedPayload),
     });
 
     const contentType = resp.headers.get('content-type') || '';
@@ -66,7 +72,7 @@ export async function requestFieldAssist(payload: {
 
   const ai = getClientAi();
   if (ai) {
-    return await runClientFieldAssist(ai, payload);
+    return await runClientFieldAssist(ai, enrichedPayload);
   }
   const viteKeyStatus = hasBuildTimeViteKey() ? 'present' : 'missing in this build';
   throw new Error(
@@ -83,9 +89,11 @@ async function runClientFieldAssist(
     fieldContext: string;
     action: string;
     customPrompt?: string;
+    currentDateContext?: string;
   }
 ): Promise<string> {
-  const { fieldLabel, fieldType, currentValue, fieldContext, action, customPrompt } = payload;
+  const { fieldLabel, fieldType, currentValue, fieldContext, action, customPrompt, currentDateContext } = payload;
+  const dateLine = currentDateContext || getCurrentDateContextLine();
   const actionPrompts: Record<string, string> = {
     title: `Write a crisp, clear, concise title for the "${fieldLabel}" field based on the record context and any current value. Return ONLY the title text with no quotes or preamble.`,
     generate: `Generate a natural, useful value for the "${fieldLabel}" (${fieldType}) field using the record context. Return ONLY the field value with no preamble or surrounding quotes.`,
@@ -100,6 +108,7 @@ async function runClientFieldAssist(
   const taskInstruction = actionPrompts[action] || actionPrompts.generate;
   const promptParts = [
     taskInstruction,
+    dateLine,
     `Field: ${fieldLabel} (type: ${fieldType})`,
     currentValue ? `Current value:\n${currentValue}` : 'Current value: (empty)',
     fieldContext ? `Other fields in this record:\n${fieldContext}` : '',
@@ -108,7 +117,7 @@ async function runClientFieldAssist(
   const interaction = await ai.interactions.create({
     model: MODEL_NAME,
     system_instruction:
-      'You are an inline writing helper inside a structured database workspace. Produce concise, accurate text that can be pasted directly into a form field. Never include markdown code fences unless requested, and never add conversational explanations.',
+      `You are an inline writing helper inside a structured database workspace. ${dateLine} Produce concise, accurate text that can be pasted directly into a form field. Never include markdown code fences unless requested, and never add conversational explanations.`,
     input: promptParts.join('\n\n'),
     store: false,
   });
@@ -130,7 +139,12 @@ export async function requestAssistant(payload: {
   history: Array<{ role: string; content: string }>;
   workspaceContext: string;
   attachments?: AssistantAttachmentPayload[];
+  currentDateContext?: string;
 }): Promise<string> {
+  const enrichedPayload = {
+    ...payload,
+    currentDateContext: payload.currentDateContext || getCurrentDateContextLine(),
+  };
   let serverFallbackReason: string | null = null;
   try {
     const resp = await fetch('/api/ai/assistant', {
@@ -140,7 +154,7 @@ export async function requestAssistant(payload: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(enrichedPayload),
     });
 
     const contentType = resp.headers.get('content-type') || '';
@@ -162,7 +176,7 @@ export async function requestAssistant(payload: {
 
   const ai = getClientAi();
   if (ai) {
-    return await runClientAssistant(ai, payload);
+    return await runClientAssistant(ai, enrichedPayload);
   }
   const viteKeyStatus = hasBuildTimeViteKey() ? 'present' : 'missing in this build';
   throw new Error(
@@ -177,9 +191,11 @@ async function runClientAssistant(
     history: Array<{ role: string; content: string }>;
     workspaceContext: string;
     attachments?: AssistantAttachmentPayload[];
+    currentDateContext?: string;
   }
 ): Promise<string> {
-  const { question, history, workspaceContext, attachments = [] } = payload;
+  const { question, history, workspaceContext, attachments = [], currentDateContext } = payload;
+  const dateLine = currentDateContext || getCurrentDateContextLine();
   const formattedHistory = history
     .map((item) => {
       const role = item.role === 'assistant' ? 'Assistant' : 'User';
@@ -203,6 +219,7 @@ async function runClientAssistant(
   }
 
   const promptSections = [
+    `CURRENT DATE & TIME:\n${dateLine}`,
     workspaceContext ? `WORKSPACE DATA SNAPSHOT:\n${workspaceContext}` : 'WORKSPACE DATA SNAPSHOT: No libraries or records provided.',
     ...textAttachments,
     formattedHistory ? `RECENT CONVERSATION:\n${formattedHistory}` : '',
@@ -219,8 +236,9 @@ async function runClientAssistant(
     model: MODEL_NAME,
     system_instruction: [
       'You are the built-in Fieldbase Workspace Assistant.',
+      dateLine,
       'Help the user analyze, query, summarize, calculate, brainstorm formulas, analyze uploaded text/PDF files, manage charts, and create/edit/delete records, libraries, or sidebar groups.',
-      'Ground every factual answer about the app (version, developer, features), libraries, counts, totals, dates, or records strictly in the provided WORKSPACE DATA SNAPSHOT and attachments.',
+      'Ground every factual answer about the app (version, developer, features), libraries, counts, totals, dates, or records strictly in the provided WORKSPACE DATA SNAPSHOT, CURRENT DATE & TIME, and attachments.',
       'If a detail is not present in the snapshot, say so clearly instead of guessing.',
       'Format your answers using clean Markdown (headings, bold labels, bullet lists, and Markdown tables when helpful).',
       'When asked about formulas for Fieldbase, recommend safe Fieldbase formula syntax using {field_key} or {Field Label} and functions like ROUND, SUM, AVG, MIN, MAX, IF, AND, OR, CONCAT, LOWER, UPPER, TRIM, SLICE, REPLACE, DATEDIFF, DATEADD, TODAY, NOW, FORMATDATE, COALESCE.',

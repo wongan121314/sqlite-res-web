@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useRef, useState } from 'react';
-import { CalendarDays, Plus, Repeat, Search } from 'lucide-react';
+import { CalendarDays, MessageSquare, Plus, Repeat, Search } from 'lucide-react';
 import {
   CHOICE_DOT_COLORS,
   CellValue,
@@ -81,6 +81,8 @@ interface TimelineGanttViewProps {
   records: RecordRow[];
   onSelectRecord: (row: RecordRow) => void;
   onNewRecord: (preset?: Record<string, CellValue>) => void;
+  onOpenComments?: () => void;
+  commentCount?: number;
 }
 
 export function TimelineGanttView({
@@ -88,6 +90,8 @@ export function TimelineGanttView({
   records,
   onSelectRecord,
   onNewRecord,
+  onOpenComments,
+  commentCount,
 }: TimelineGanttViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dateFields = useMemo(
@@ -392,6 +396,25 @@ export function TimelineGanttView({
         >
           Today
         </button>
+
+        {onOpenComments && (
+          <button
+            type="button"
+            onClick={onOpenComments}
+            className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+              (commentCount ?? 0) > 0
+                ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Open library team chat"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Chat</span>
+            {(commentCount ?? 0) > 0 && (
+              <span className="font-mono text-[11px] tabular-nums">{commentCount}</span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

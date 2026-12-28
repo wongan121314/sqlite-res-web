@@ -14,6 +14,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -583,7 +584,8 @@ export async function publishLibraryToCloud(
   user: User,
   library: LibraryDef,
   records: RecordRow[],
-  isAlreadyPublished = false
+  isAlreadyPublished = false,
+  options?: { skipRecordsAndFiles?: boolean }
 ): Promise<string> {
   if (!user.email) throw new Error('A verified Google account email is required.');
   const libraryId = toSafeFirestoreId(library.id);
@@ -661,6 +663,10 @@ export async function publishLibraryToCloud(
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, libPath);
+  }
+
+  if (options?.skipRecordsAndFiles) {
+    return libraryId;
   }
 
   // Upload any local / Drive-backed attachment binaries into Firestore so all collaborators can view & download files
@@ -926,6 +932,22 @@ export async function unshareLibrary(libraryIdRaw: string): Promise<void> {
       await deleteDoc(attDoc.ref);
     }
 
+    // 3b. Delete shared library comments & their chunk subcollections
+    const commentsSnap = await getDocs(
+      query(collection(db, 'sharedLibraries', libraryId, 'comments'), limit(200))
+    );
+    for (const cDoc of commentsSnap.docs) {
+      const cChunksSnap = await getDocs(
+        query(collection(db, 'sharedLibraries', libraryId, 'comments', cDoc.id, 'chunks'), limit(32))
+      );
+      if (!cChunksSnap.empty) {
+        const ccBatch = writeBatch(db);
+        cChunksSnap.docs.forEach((cc) => ccBatch.delete(cc.ref));
+        await ccBatch.commit();
+      }
+      await deleteDoc(cDoc.ref);
+    }
+
     // 4. Delete the parent sharedLibrary doc
     await deleteDoc(doc(db, 'sharedLibraries', libraryId));
   } catch (err) {
@@ -1121,6 +1143,251 @@ export async function deleteSharedRecord(
 
   try {
     await deleteDoc(doc(db, 'sharedLibraries', libraryId, 'records', recordId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Library Team Comments / Chat (Text + Voice < 2 MB + Files < 5 MB)
+// ---------------------------------------------------------------------------
+export const MAX_COMMENT_VOICE_BYTES = 2 * 1024 * 1024; // strictly < 2 MB
+export const MAX_COMMENT_FILE_BYTES = 5 * 1024 * 1024; // strictly < 5 MB
+const COMMENT_CHUNK_BASE64_SIZE = 650_000;
+
+export type CommentAttachmentKind = 'none' | 'voice' | 'file';
+
+export interface LibraryComment {
+  commentId: string;
+  libraryId: string;
+  authorUid: string;
+  authorEmail: string;
+  authorName: string;
+  text: string;
+  attachmentKind: CommentAttachmentKind;
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentSize?: number;
+  chunkCount: number;
+  inlineData?: string;
+  createdAt?: Timestamp;
+}
+
+export function subscribeLibraryComments(
+  libraryIdRaw: string,
+  onChange: (comments: LibraryComment[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const path = `sharedLibraries/${libraryId}/comments`;
+  const q = query(
+    collection(db, 'sharedLibraries', libraryId, 'comments'),
+    orderBy('createdAt', 'asc'),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onChange(snap.docs.map((d) => d.data() as LibraryComment));
+    },
+    (err) => {
+      if (onError) {
+        onError(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function postLibraryComment(
+  user: User,
+  libraryIdRaw: string,
+  payload: {
+    text: string;
+    attachment?: {
+      kind: 'voice' | 'file';
+      blob: Blob;
+      name: string;
+      mime: string;
+    } | null;
+  }
+): Promise<string> {
+  if (!user.email) throw new Error('Signed-in email required.');
+  const cleanText = payload.text.trim().slice(0, 4000);
+  const att = payload.attachment || null;
+
+  if (!cleanText && !att) {
+    throw new Error('Write a message, record voice, or attach a file.');
+  }
+
+  if (att) {
+    if (att.kind === 'voice' && att.blob.size >= MAX_COMMENT_VOICE_BYTES) {
+      throw new Error('Voice note must be less than 2 MB.');
+    }
+    if (att.kind === 'file' && att.blob.size >= MAX_COMMENT_FILE_BYTES) {
+      throw new Error('File attachment must be less than 5 MB.');
+    }
+    if (att.blob.size <= 0) {
+      throw new Error('Attachment is empty.');
+    }
+  }
+
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const commentId = toSafeFirestoreId(
+    `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  );
+  const path = `sharedLibraries/${libraryId}/comments/${commentId}`;
+  const authorEmail = user.email.toLowerCase().slice(0, 254);
+  const authorName = (user.displayName || authorEmail.split('@')[0] || 'Member').slice(0, 120);
+  const commentRef = doc(db, 'sharedLibraries', libraryId, 'comments', commentId);
+
+  try {
+    if (!att) {
+      await setDoc(commentRef, {
+        commentId,
+        libraryId,
+        authorUid: user.uid,
+        authorEmail,
+        authorName,
+        text: cleanText,
+        attachmentKind: 'none',
+        chunkCount: 0,
+        createdAt: serverTimestamp(),
+      });
+      return commentId;
+    }
+
+    const cleanName = (att.name || (att.kind === 'voice' ? 'voice.webm' : 'file')).slice(0, 240);
+    const cleanMime = inferMimeFromFilename(cleanName, att.mime || att.blob.type).slice(0, 120);
+    const base64 = await blobToBase64Payload(att.blob);
+
+    if (base64.length <= INLINE_BASE64_THRESHOLD) {
+      await setDoc(commentRef, {
+        commentId,
+        libraryId,
+        authorUid: user.uid,
+        authorEmail,
+        authorName,
+        text: cleanText,
+        attachmentKind: att.kind,
+        attachmentName: cleanName,
+        attachmentMime: cleanMime,
+        attachmentSize: Math.round(att.blob.size),
+        chunkCount: 0,
+        inlineData: base64,
+        createdAt: serverTimestamp(),
+      });
+      return commentId;
+    }
+
+    const chunks: string[] = [];
+    for (let i = 0; i < base64.length; i += COMMENT_CHUNK_BASE64_SIZE) {
+      chunks.push(base64.slice(i, i + COMMENT_CHUNK_BASE64_SIZE));
+    }
+    if (chunks.length > 16) {
+      throw new Error('Attachment is too large after encoding.');
+    }
+
+    const batch = writeBatch(db);
+    batch.set(commentRef, {
+      commentId,
+      libraryId,
+      authorUid: user.uid,
+      authorEmail,
+      authorName,
+      text: cleanText,
+      attachmentKind: att.kind,
+      attachmentName: cleanName,
+      attachmentMime: cleanMime,
+      attachmentSize: Math.round(att.blob.size),
+      chunkCount: chunks.length,
+      createdAt: serverTimestamp(),
+    });
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const chunkId = `c_${String(idx).padStart(4, '0')}`;
+      const chunkRef = doc(db, 'sharedLibraries', libraryId, 'comments', commentId, 'chunks', chunkId);
+      batch.set(chunkRef, {
+        chunkIndex: idx,
+        libraryId,
+        commentId,
+        data: chunks[idx],
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return commentId;
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('must be less than') || err.message.includes('Attachment is'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function downloadLibraryCommentAttachment(
+  libraryIdRaw: string,
+  comment: LibraryComment
+): Promise<{ blob: Blob; mime: string } | null> {
+  if (comment.attachmentKind === 'none') return null;
+  const resolvedMime = inferMimeFromFilename(
+    comment.attachmentName,
+    comment.attachmentMime
+  );
+  if ((comment.chunkCount ?? 0) === 0 && comment.inlineData) {
+    return {
+      blob: base64PayloadToBlob(comment.inlineData, resolvedMime),
+      mime: resolvedMime,
+    };
+  }
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const commentId = toSafeFirestoreId(comment.commentId);
+  const path = `sharedLibraries/${libraryId}/comments/${commentId}/chunks`;
+  try {
+    const chunksSnap = await getDocs(
+      query(
+        collection(db, 'sharedLibraries', libraryId, 'comments', commentId, 'chunks'),
+        limit(16)
+      )
+    );
+    if (chunksSnap.empty) return null;
+    const ordered = chunksSnap.docs
+      .map((d) => d.data() as { chunkIndex: number; data: string })
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+    const fullBase64 = ordered.map((c) => c.data).join('');
+    if (!fullBase64) return null;
+    return {
+      blob: base64PayloadToBlob(fullBase64, resolvedMime),
+      mime: resolvedMime,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function deleteLibraryComment(
+  libraryIdRaw: string,
+  comment: LibraryComment
+): Promise<void> {
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const commentId = toSafeFirestoreId(comment.commentId);
+  const path = `sharedLibraries/${libraryId}/comments/${commentId}`;
+  try {
+    const batch = writeBatch(db);
+    if ((comment.chunkCount ?? 0) > 0) {
+      const chunksSnap = await getDocs(
+        query(
+          collection(db, 'sharedLibraries', libraryId, 'comments', commentId, 'chunks'),
+          limit(16)
+        )
+      );
+      chunksSnap.docs.forEach((c) => batch.delete(c.ref));
+    }
+    batch.delete(doc(db, 'sharedLibraries', libraryId, 'comments', commentId));
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

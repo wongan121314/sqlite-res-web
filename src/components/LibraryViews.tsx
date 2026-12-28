@@ -23,6 +23,7 @@ import {
   Filter,
   Image as ImageIcon,
   Mail,
+  MessageSquare,
   Mic,
   PenLine,
   Phone,
@@ -112,6 +113,8 @@ export interface SharedViewProps {
   onNotify?: (message: string) => void;
   fileManifest?: Record<string, SyncedFileEntry>;
   sharedLibraryId?: string;
+  onOpenComments?: () => void;
+  commentCount?: number;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2068,6 +2071,8 @@ function ViewToolbar({
   visibleCols,
   onToggleCol,
   onResetCols,
+  onOpenComments,
+  commentCount,
   rightSlot,
 }: {
   library: LibraryDef;
@@ -2085,6 +2090,8 @@ function ViewToolbar({
   visibleCols?: Set<string>;
   onToggleCol?: (key: string) => void;
   onResetCols?: () => void;
+  onOpenComments?: () => void;
+  commentCount?: number;
   rightSlot?: React.ReactNode;
 }) {
   const [filterOpen, setFilterOpen] = useState(false);
@@ -2418,6 +2425,25 @@ function ViewToolbar({
 
           {rightSlot && <div className="shrink-0 flex items-center gap-1.5">{rightSlot}</div>}
 
+          {onOpenComments && (
+            <button
+              type="button"
+              onClick={onOpenComments}
+              className={`h-8 px-2.5 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
+                (commentCount ?? 0) > 0
+                  ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
+                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title="Open library conversation & comments (text, voice < 2 MB, files < 5 MB)"
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Chat</span>
+              {(commentCount ?? 0) > 0 && (
+                <span className="font-mono text-[11px] tabular-nums">{commentCount}</span>
+              )}
+            </button>
+          )}
+
           <div className="ml-auto shrink-0 whitespace-nowrap text-[12px] font-mono tabular-nums text-[var(--text-muted)] pl-2">
             {filteredCount === totalCount
               ? `${totalCount} ${totalCount === 1 ? 'record' : 'records'}`
@@ -2560,6 +2586,8 @@ export function LibraryTableView({
   onNotify,
   fileManifest,
   sharedLibraryId,
+  onOpenComments,
+  commentCount,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -2758,6 +2786,8 @@ export function LibraryTableView({
         visibleCols={visibleColsSet}
         onToggleCol={toggleCol}
         onResetCols={() => setCustomHidden({})}
+        onOpenComments={onOpenComments}
+        commentCount={commentCount}
       />
 
       {selectionMode && (
@@ -3003,6 +3033,8 @@ export function LibraryKanbanView({
   onUpdateRecordField,
   fileManifest,
   sharedLibraryId,
+  onOpenComments,
+  commentCount,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -3076,6 +3108,8 @@ export function LibraryKanbanView({
         onSortChange={setSort}
         totalCount={records.length}
         filteredCount={filtered.length}
+        onOpenComments={onOpenComments}
+        commentCount={commentCount}
         rightSlot={
           selectFields.length > 1 ? (
             <select
@@ -3267,6 +3301,8 @@ export function LibraryGalleryView({
   onNotify,
   fileManifest,
   sharedLibraryId,
+  onOpenComments,
+  commentCount,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -3330,6 +3366,8 @@ export function LibraryGalleryView({
             return !s;
           });
         }}
+        onOpenComments={onOpenComments}
+        commentCount={commentCount}
       />
 
       {selectionMode && (
@@ -3539,6 +3577,8 @@ export function CalendarView({
   allRecords,
   onOpenRecord,
   onNewRecordForDate,
+  onOpenComments,
+  commentCount,
 }: {
   mode: 'library' | 'global';
   library?: LibraryDef;
@@ -3546,6 +3586,8 @@ export function CalendarView({
   allRecords: Record<string, RecordRow[]>;
   onOpenRecord: (libraryId: string, row: RecordRow) => void;
   onNewRecordForDate?: (libraryId: string, fieldKey: string, isoDate: string) => void;
+  onOpenComments?: () => void;
+  commentCount?: number;
 }) {
   const today = useMemo(() => new Date(), []);
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
@@ -3771,6 +3813,24 @@ export function CalendarView({
               <RefreshCw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Refresh</span>
             </button>
+            {mode === 'library' && onOpenComments && (
+              <button
+                type="button"
+                onClick={onOpenComments}
+                className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+                  (commentCount ?? 0) > 0
+                    ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
+                    : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+                title="Open library team chat"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Chat</span>
+                {(commentCount ?? 0) > 0 && (
+                  <span className="font-mono text-[11px] tabular-nums">{commentCount}</span>
+                )}
+              </button>
+            )}
           </div>
         </div>
 

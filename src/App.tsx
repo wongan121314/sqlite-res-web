@@ -31,6 +31,7 @@ import {
   formatPermissionSummary,
   sharedLibraryMetaToLibraryDef,
   signInWithGoogle,
+  subscribeLibraryComments,
   subscribeMyOwnedSharedLibraryIds,
   subscribeMySharedLibraries,
   subscribeSharedLibraryMeta,
@@ -42,6 +43,7 @@ import {
   publishLibraryToCloud,
 } from './services/firestoreSharing';
 import { ShareLibraryModal } from './components/ShareLibraryModal';
+import { LibraryCommentsModal } from './components/LibraryCommentsModal';
 import {
   CellValue,
   DashboardSummaryDef,
@@ -250,6 +252,8 @@ export default function App() {
   const [sharedLibMeta, setSharedLibMeta] = useState<SharedLibraryMeta | null>(null);
   const [sharedLibRecords, setSharedLibRecords] = useState<RecordRow[]>([]);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [commentsModalOpen, setCommentsModalOpen] = useState(false);
+  const [activeLibraryCommentCount, setActiveLibraryCommentCount] = useState(0);
 
   // Online status & optional manual Google Drive Sync (token persisted until expiry so account settings stay saved)
   const isOnline = useOnlineStatus();
@@ -674,6 +678,26 @@ export default function App() {
     if (activeSharedLibraryDef) return activeSharedLibraryDef;
     return libraries.find((l) => l.id === activeLibraryId) || null;
   }, [activeSharedLibraryDef, libraries, activeLibraryId]);
+
+  const activeSharedLibraryFirestoreId = useMemo(() => {
+    if (!activeLibrary) return undefined;
+    if (isViewingShared) return activeSharedEntry?.libraryId;
+    const safeId = toSafeFirestoreId(activeLibrary.id);
+    return ownedSharedIds.has(safeId) ? safeId : undefined;
+  }, [activeLibrary, isViewingShared, activeSharedEntry, ownedSharedIds]);
+
+  useEffect(() => {
+    if (!fbAuthReady || !fbUser || !activeSharedLibraryFirestoreId) {
+      setActiveLibraryCommentCount(0);
+      return;
+    }
+    const unsub = subscribeLibraryComments(
+      activeSharedLibraryFirestoreId,
+      (list) => setActiveLibraryCommentCount(list.length),
+      () => setActiveLibraryCommentCount(0)
+    );
+    return () => unsub();
+  }, [fbAuthReady, fbUser, activeSharedLibraryFirestoreId]);
 
   const effectiveRecordsByLibrary = useMemo(() => {
     if (!activeSharedEntry) return recordsByLibrary;
@@ -2186,7 +2210,9 @@ export default function App() {
       setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
       logActivity('library', `Updated design of "${stamped.name}"`);
       if (fbUser && ownedSharedIds.has(toSafeFirestoreId(stamped.id))) {
-        void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || [], true).catch(() => {});
+        void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || [], true, {
+          skipRecordsAndFiles: true,
+        }).catch(() => {});
       }
     },
     [fbUser, ownedSharedIds, logActivity]
@@ -2280,6 +2306,7 @@ export default function App() {
   const buildSummarySnapshot = useCallback((lib: LibraryDef, rows: RecordRow[]): string => {
     const dataFields = lib.fields.filter((f) => !isLayoutFieldType(f.type));
     const lines: string[] = [
+      `Current date: ${new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} (${new Date().toISOString().slice(0, 10)})`,
       `Target Library: ${lib.name} (Group: ${lib.group || 'My Libraries'}, Total records: ${rows.length})`,
       `Fields: ${dataFields.map((f) => `${f.label} [${f.key}] (${f.type})`).join(', ')}`,
     ];
@@ -3147,6 +3174,8 @@ export default function App() {
                           ? toSafeFirestoreId(activeLibrary.id)
                           : undefined
                     }
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
 
@@ -3175,6 +3204,8 @@ export default function App() {
                           ? toSafeFirestoreId(activeLibrary.id)
                           : undefined
                     }
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
 
@@ -3224,6 +3255,8 @@ export default function App() {
                           ? toSafeFirestoreId(activeLibrary.id)
                           : undefined
                     }
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
 
@@ -3242,6 +3275,8 @@ export default function App() {
                         preset: { [fieldKey]: isoDate },
                       })
                     }
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
 
@@ -3255,6 +3290,8 @@ export default function App() {
                     onNewRecord={(preset) =>
                       setDrawerState({ libraryId: activeLibrary.id, recordId: null, isNew: true, preset })
                     }
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
 
@@ -3269,6 +3306,8 @@ export default function App() {
                       reportScope?.libraryId === activeLibrary.id ? reportScope.recordIds : null
                     }
                     onClearSelectedRecords={() => setReportScope(null)}
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
 
@@ -3294,6 +3333,8 @@ export default function App() {
                       });
                       setSavedCharts((prev) => prev.filter((x) => x.id !== id));
                     }}
+                    onOpenComments={() => setCommentsModalOpen(true)}
+                    commentCount={activeLibraryCommentCount}
                   />
                 )}
               </div>
@@ -3471,6 +3512,19 @@ export default function App() {
             setActiveSharedEntry(null);
             setActivePage('home');
           }}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Library Team Chat / Comments Modal (Firestore) */}
+      {commentsModalOpen && activeLibrary && (
+        <LibraryCommentsModal
+          library={activeLibrary}
+          sharedLibraryId={activeSharedLibraryFirestoreId}
+          user={fbUser}
+          isOwner={!isViewingShared}
+          onClose={() => setCommentsModalOpen(false)}
+          onOpenShare={() => setShareModalOpen(true)}
           onNotify={showToast}
         />
       )}

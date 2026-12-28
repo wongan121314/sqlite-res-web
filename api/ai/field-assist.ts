@@ -60,6 +60,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   const fieldContext = clampString(body.fieldContext, 2500);
   const action = clampString(body.action, 40) || 'generate';
   const customPrompt = clampString(body.customPrompt, 600);
+  const currentDateContext =
+    clampString(body.currentDateContext, 240) ||
+    `Today's date (UTC) is ${new Date().toISOString().slice(0, 10)}.`;
 
   const actionPrompts: Record<string, string> = {
     title: `Write a crisp, clear, concise title for the "${fieldLabel}" field based on the record context and any current value. Return ONLY the title text with no quotes or preamble.`,
@@ -75,6 +78,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   const taskInstruction = actionPrompts[action] || actionPrompts.generate;
   const promptParts = [
     taskInstruction,
+    currentDateContext,
     `Field: ${fieldLabel} (type: ${fieldType})`,
     currentValue ? `Current value:\n${currentValue}` : 'Current value: (empty)',
     fieldContext ? `Other fields in this record:\n${fieldContext}` : '',
@@ -92,7 +96,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const interaction = await ai.interactions.create({
       model: MODEL_NAME,
       system_instruction:
-        'You are an inline writing helper inside a structured database workspace. Produce concise, accurate text that can be pasted directly into a form field. Never include markdown code fences unless requested, and never add conversational explanations.',
+        `You are an inline writing helper inside a structured database workspace. ${currentDateContext} Produce concise, accurate text that can be pasted directly into a form field. Never include markdown code fences unless requested, and never add conversational explanations.`,
       input: promptParts.join('\n\n'),
       store: false,
     });

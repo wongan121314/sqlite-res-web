@@ -3240,6 +3240,7 @@ function FieldControl({
             allowedMimeTypes={field.options?.allowedMimeTypes}
             allowedExtensions={field.options?.allowedExtensions}
             maxFileSizeMb={field.options?.maxFileSizeMb}
+            defaultFacingMode={field.options?.videoFacingMode}
             onChange={(next) => onChange(next)}
             onRegisterActiveRecorder={onRegisterActiveRecorder}
           />

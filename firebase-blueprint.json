@@ -459,6 +459,116 @@
         }
       },
       "required": ["chunkIndex", "libraryId", "attachmentId", "data", "createdAt"]
+    },
+    "LibraryComment": {
+      "title": "Library Comment",
+      "description": "Message or attachment (voice < 2 MB, file < 5 MB) in a shared library team conversation.",
+      "type": "object",
+      "properties": {
+        "commentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "attachmentKind": {
+          "type": "string",
+          "enum": ["none", "voice", "file"]
+        },
+        "attachmentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "attachmentMime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "attachmentSize": {
+          "type": "integer"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "inlineData": {
+          "type": "string",
+          "maxLength": 750000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "commentId",
+        "libraryId",
+        "authorUid",
+        "authorEmail",
+        "authorName",
+        "text",
+        "attachmentKind",
+        "chunkCount",
+        "createdAt"
+      ]
+    },
+    "LibraryCommentChunk": {
+      "title": "Library Comment Chunk",
+      "description": "Base64 slice for comment voice notes (< 2 MB) or files (< 5 MB) exceeding single-document inline limits.",
+      "type": "object",
+      "properties": {
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "libraryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "commentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 750000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["chunkIndex", "libraryId", "commentId", "data", "createdAt"]
     }
   },
   "firestore": {
@@ -485,6 +595,14 @@
     "/sharedLibraries/{libraryId}/attachments/{attachmentId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/SharedAttachmentChunk" },
       "description": "Chunked base64 slices for larger shared attachments."
+    },
+    "/sharedLibraries/{libraryId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/LibraryComment" },
+      "description": "Shared library team chat messages with optional voice (< 2 MB) or file (< 5 MB) attachments."
+    },
+    "/sharedLibraries/{libraryId}/comments/{commentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/LibraryCommentChunk" },
+      "description": "Chunked base64 slices for comment voice or file attachments."
     },
     "/userSharedIndex/{memberKey}/libraries/{libraryId}": {
       "schema": { "$ref": "#/entities/UserSharedLibraryIndex" },
