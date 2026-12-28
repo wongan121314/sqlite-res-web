@@ -16,10 +16,18 @@ import {
   MessageSquare,
   Send,
   Smartphone,
+  Sparkles,
+  User,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  APP_VERSION,
+  DEVELOPER_EMAIL,
+  DEVELOPER_NAME,
+  WHATS_NEW_ITEMS,
+} from '../data/appMeta';
 
-const DEV_EMAIL = 'wongan121314@gmail.com';
+const DEV_EMAIL = DEVELOPER_EMAIL;
 
 type RequestKind = 'feedback' | 'feature' | 'bug';
 
@@ -61,7 +69,8 @@ export function AboutPage() {
     details.trim() || '(Add your details here)',
     '',
     '---',
-    `App: Fieldbase Database Manager v3.13`,
+    `App: Fieldbase Database Manager v${APP_VERSION}`,
+    `Developer: ${DEVELOPER_NAME}`,
     `Device: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown'}`,
     `Page: ${typeof window !== 'undefined' ? window.location.origin : ''}`,
   ].join('\n');
@@ -97,8 +106,12 @@ export function AboutPage() {
             <Database className="w-7 h-7" />
           </div>
           <div className="flex-1 min-w-0 space-y-1.5">
-            <div className="text-[12px] font-mono text-[var(--accent)] font-medium">
-              Version 3.13 · Progressive Web App
+            <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono text-[var(--accent)] font-medium">
+              <span>Version {APP_VERSION} · Progressive Web App</span>
+              <span className="text-[var(--text-faint)]">•</span>
+              <span className="font-sans text-[var(--text-secondary)]">
+                Built by <strong className="font-semibold text-[var(--text-primary)]">{DEVELOPER_NAME}</strong>
+              </span>
             </div>
             <h1 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
               About Fieldbase
@@ -111,6 +124,36 @@ export function AboutPage() {
             </p>
           </div>
         </header>
+
+        {/* What's New and Improved */}
+        <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[var(--accent)]" />
+              <h2 className="text-[17px] font-bold text-[var(--text-primary)]">
+                What&apos;s New and Improved
+              </h2>
+            </div>
+            <span className="text-[11.5px] font-mono font-semibold px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]">
+              v{APP_VERSION}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {WHATS_NEW_ITEMS.map((item) => (
+              <div
+                key={item.title}
+                className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3.5 space-y-1"
+              >
+                <h3 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                  {item.title}
+                </h3>
+                <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+                  {item.description}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
 
         {/* Key highlights */}
         <section className="grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Core capabilities">
@@ -152,12 +195,15 @@ export function AboutPage() {
         {/* Contact developer */}
         <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+            <div className="space-y-1">
               <h2 className="text-[17px] font-bold text-[var(--text-primary)]">
                 Developer Contact
               </h2>
-              <p className="text-[13px] text-[var(--text-muted)]">
-                Questions, feedback, update requests, or bug reports go directly to the developer.
+              <p className="text-[13px] text-[var(--text-muted)] flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <span>
+                  Developed by <strong className="text-[var(--text-primary)]">{DEVELOPER_NAME}</strong> — questions, feedback, update requests, or bug reports go directly to the developer.
+                </span>
               </p>
             </div>
             <div className="flex items-center gap-2">

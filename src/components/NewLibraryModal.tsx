@@ -16,6 +16,7 @@ import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
 
 interface NewLibraryModalProps {
   initialTemplateId?: string;
+  initialGroup?: string;
   existingGroups: string[];
   onClose: () => void;
   onCreate: (lib: LibraryDef) => void;
@@ -23,6 +24,7 @@ interface NewLibraryModalProps {
 
 export function NewLibraryModal({
   initialTemplateId,
+  initialGroup,
   existingGroups,
   onClose,
   onCreate,
@@ -37,7 +39,7 @@ export function NewLibraryModal({
   const [singularName, setSingularName] = useState(
     initialTemplate.id === 'blank' ? 'Record' : initialTemplate.singularName
   );
-  const [group, setGroup] = useState(initialTemplate.group || 'My Libraries');
+  const [group, setGroup] = useState(initialGroup || initialTemplate.group || 'My Libraries');
   const [description, setDescription] = useState(initialTemplate.description);
   const [icon, setIcon] = useState<LibraryIconName>(initialTemplate.icon);
   const [color, setColor] = useState(initialTemplate.color);
@@ -55,7 +57,7 @@ export function NewLibraryModal({
     setTemplateId(tpl.id);
     setName(tpl.id === 'blank' ? '' : tpl.name);
     setSingularName(tpl.singularName);
-    setGroup(tpl.group || 'My Libraries');
+    setGroup(initialGroup || tpl.group || 'My Libraries');
     setDescription(tpl.description);
     setIcon(tpl.icon);
     setColor(tpl.color);

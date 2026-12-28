@@ -9,6 +9,7 @@ import {
   Check,
   Cloud,
   LogOut,
+  Mail,
   RefreshCw,
   Shield,
   Trash2,
@@ -66,12 +67,40 @@ export function ShareLibraryModal({
     canEdit: false,
     canDelete: false,
   });
+  const [sendEmailNotice, setSendEmailNotice] = useState(true);
+  const [lastInvitedMailto, setLastInvitedMailto] = useState<{ email: string; href: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmUnshare, setConfirmUnshare] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
   const isOwner = !sharedEntry;
+
+  const buildInviteMailto = (email: string, perms: MemberPermissions): string => {
+    const cleanEmail = email.trim().toLowerCase();
+    const subject = `Fieldbase: "${library.name}" shared with you`;
+    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const body = [
+      `Hi,`,
+      ``,
+      `${user?.email || 'A Fieldbase user'} shared the "${library.name}" library with you on Fieldbase.`,
+      `Your access: ${formatPermissionSummary(perms)}`,
+      appOrigin ? `Open Fieldbase: ${appOrigin}` : '',
+      ``,
+      `Sign in with ${cleanEmail} in the Shared section of the sidebar to open it.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return `mailto:${cleanEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
+
+  const triggerMailto = (href: string) => {
+    const a = document.createElement('a');
+    a.href = href;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
   useEffect(() => {
     if (!user || !isPublished || !isOwner) {
@@ -122,8 +151,19 @@ export function ShareLibraryModal({
     setError(null);
     setBusy(true);
     try {
-      await inviteOrUpdateMember(user, library, inviteEmail, invitePerms);
-      onNotify?.(`Invited ${inviteEmail.trim().toLowerCase()} (${formatPermissionSummary(invitePerms)}).`);
+      const targetEmail = inviteEmail.trim().toLowerCase();
+      await inviteOrUpdateMember(user, library, targetEmail, invitePerms);
+      if (sendEmailNotice) {
+        const href = buildInviteMailto(targetEmail, invitePerms);
+        setLastInvitedMailto({ email: targetEmail, href });
+        triggerMailto(href);
+        onNotify?.(
+          `Invited ${targetEmail} (${formatPermissionSummary(invitePerms)}) and opened email notification.`
+        );
+      } else {
+        setLastInvitedMailto(null);
+        onNotify?.(`Invited ${targetEmail} (${formatPermissionSummary(invitePerms)}).`);
+      }
       setInviteEmail('');
       setInvitePerms({ canView: true, canAdd: false, canEdit: false, canDelete: false });
     } catch (err) {
@@ -419,6 +459,27 @@ export function ShareLibraryModal({
                         setInvitePerms((p) => ({ ...p, canDelete: !p.canDelete }))
                       )}
                     </div>
+                    <label className="flex items-center gap-2 pt-0.5 text-[12px] text-[var(--text-secondary)] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={sendEmailNotice}
+                        onChange={(e) => setSendEmailNotice(e.target.checked)}
+                        className="accent-[var(--accent)] w-3.5 h-3.5"
+                      />
+                      <Mail className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span>Send email notification to recipient</span>
+                    </label>
+                    {lastInvitedMailto && (
+                      <div className="text-[11.5px] text-[var(--text-muted)] flex flex-wrap items-center gap-2 pt-0.5">
+                        <span>Email app didn&apos;t open for {lastInvitedMailto.email}?</span>
+                        <a
+                          href={lastInvitedMailto.href}
+                          className="text-[var(--accent)] font-medium hover:underline inline-flex items-center gap-1"
+                        >
+                          <Mail className="w-3 h-3" /> Open notification email
+                        </a>
+                      </div>
+                    )}
                   </form>
 
                   {/* Members List */}
@@ -456,14 +517,24 @@ export function ShareLibraryModal({
                               <span className="font-mono text-[12px] font-medium text-[var(--text-primary)] truncate">
                                 {m.email}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveMember(m)}
-                                className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
-                                title={`Remove ${m.email}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <a
+                                  href={buildInviteMailto(m.email, m)}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                                  title={`Email notification to ${m.email}`}
+                                  aria-label={`Email notification to ${m.email}`}
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMember(m)}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
+                                  title={`Remove ${m.email}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {permCheckbox(true, 'View', () => {}, true)}

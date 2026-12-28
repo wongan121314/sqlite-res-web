@@ -75,8 +75,8 @@ export function IconTilePicker({
 
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-full mt-1.5 z-50 w-64 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2">
+          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
+          <div className="absolute right-0 top-full mt-1.5 z-50 w-64 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:mt-0 max-sm:w-[calc(100vw-24px)] max-sm:max-w-xs max-sm:max-h-[82vh] max-sm:overflow-y-auto rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2">
             <div className="flex items-center justify-between px-0.5">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                 Icon tile

@@ -3,16 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   Bot,
   CheckCircle2,
   Columns3,
   Database,
   ExternalLink,
+  FileText,
+  FolderPlus,
   Loader2,
+  Mic,
+  MicOff,
+  Paperclip,
   Pencil,
+  Play,
   PlusCircle,
   Send,
   Sparkles,
@@ -23,37 +30,181 @@ import {
 import {
   CellValue,
   FieldDef,
+  FieldType,
   LibraryDef,
   RecordRow,
   formatNumberDisplay,
   isLayoutFieldType,
   isMediaAsset,
   summarizeRecordTitle,
+  uid,
 } from '../types/database';
+import { ABOUT_APP_CONTEXT } from '../data/appMeta';
 import { evaluateSafeFormula } from '../utils/safeFormula';
-import { requestAssistant } from '../services/aiClient';
+import { AssistantAttachmentPayload, requestAssistant } from '../services/aiClient';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
+import { ChartAgg, ChartType, SvgChart } from './SvgChart';
 
-interface ProposedRecordAction {
+const MAX_ATTACHMENT_BYTES = 1024 * 1024; // 1 MB
+
+const ALLOWED_FIELD_TYPES = new Set<FieldType>([
+  'text',
+  'textarea',
+  'integer',
+  'real',
+  'date',
+  'time',
+  'datetime',
+  'checkbox',
+  'select',
+  'multiselect',
+  'radio',
+  'checkbox_group',
+  'list',
+  'email',
+  'tel',
+  'url',
+  'rating',
+  'range',
+  'color',
+]);
+
+const VALID_CHART_TYPES = new Set<ChartType>([
+  'bar',
+  'line',
+  'pie',
+  'doughnut',
+  'area',
+  'scatter',
+  'bubble',
+  'radar',
+  'polar',
+  'heatmap',
+  'boxplot',
+]);
+
+const VALID_CHART_AGGS = new Set<ChartAgg>(['count', 'sum', 'avg', 'min', 'max']);
+
+export interface ProposedLibraryFieldInput {
+  label: string;
+  type: FieldType;
+  required?: boolean;
+  choices?: string[];
+}
+
+export type AssistantActionStatus = 'pending' | 'saving' | 'saved' | 'dismissed' | 'error';
+
+export type ProposedAssistantAction =
+  | {
+      id: string;
+      type: 'create' | 'update';
+      libraryId: string;
+      libraryName?: string;
+      recordId?: string;
+      recordLabel?: string;
+      summary?: string;
+      fields: Record<string, unknown>;
+      status: AssistantActionStatus;
+      error?: string;
+      savedRecordId?: string;
+      savedLibraryId?: string;
+    }
+  | {
+      id: string;
+      type: 'create_chart' | 'update_chart';
+      chartId?: string;
+      libraryId: string;
+      libraryName?: string;
+      title: string;
+      chartType: ChartType;
+      xFieldKey: string;
+      yFieldKey: string;
+      agg: ChartAgg;
+      palette: string;
+      showValues: boolean;
+      onDashboard: boolean;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+      savedChartId?: string;
+    }
+  | {
+      id: string;
+      type: 'create_library';
+      name: string;
+      singularName?: string;
+      group?: string;
+      description?: string;
+      icon?: string;
+      color?: string;
+      fields: ProposedLibraryFieldInput[];
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+      savedLibraryId?: string;
+    }
+  | {
+      id: string;
+      type: 'update_library';
+      libraryId: string;
+      libraryName?: string;
+      name?: string;
+      singularName?: string;
+      group?: string;
+      description?: string;
+      addFields: ProposedLibraryFieldInput[];
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+      savedLibraryId?: string;
+    }
+  | {
+      id: string;
+      type: 'delete_library';
+      libraryId: string;
+      libraryName?: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'create_group';
+      groupName: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'rename_group';
+      groupName: string;
+      newGroupName: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'delete_group';
+      groupName: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    };
+
+interface LocalAttachment extends AssistantAttachmentPayload {
   id: string;
-  type: 'create' | 'update';
-  libraryId: string;
-  libraryName?: string;
-  recordId?: string;
-  recordLabel?: string;
-  summary?: string;
-  fields: Record<string, unknown>;
-  status: 'pending' | 'saving' | 'saved' | 'dismissed' | 'error';
-  error?: string;
-  savedRecordId?: string;
-  savedLibraryId?: string;
+  size: number;
 }
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
-  actions?: ProposedRecordAction[];
+  attachmentNames?: string[];
+  actions?: ProposedAssistantAction[];
   createdAt: string;
 }
 
@@ -87,9 +238,32 @@ function detectMention(text: string, cursor: number): MentionState | null {
   return { query, start, end: safeCursor };
 }
 
-interface AIAssistantViewProps {
+interface SpeechRecognitionAlternative {
+  transcript: string;
+}
+interface SpeechRecognitionResult {
+  0: SpeechRecognitionAlternative;
+  isFinal: boolean;
+}
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResult>;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+export interface AIAssistantViewProps {
   libraries: LibraryDef[];
   recordsByLibrary: Record<string, RecordRow[]>;
+  customGroupNames?: string[];
+  savedCharts?: SavedChartDef[];
   unlockedLibraryIds?: Set<string>;
   onSaveRecord?: (
     libraryId: string,
@@ -98,13 +272,37 @@ interface AIAssistantViewProps {
     existingId?: string
   ) => Promise<{ ok: boolean; error?: string; recordId?: string }>;
   onJumpToRecord?: (libraryId: string, recordId: string) => void;
+  onSaveChart?: (chart: SavedChartDef) => void;
+  onCreateLibrary?: (input: {
+    name: string;
+    singularName?: string;
+    group?: string;
+    description?: string;
+    icon?: string;
+    color?: string;
+    fields?: ProposedLibraryFieldInput[];
+  }) => { ok: boolean; error?: string; libraryId?: string };
+  onUpdateLibrary?: (
+    libraryId: string,
+    patch: {
+      name?: string;
+      singularName?: string;
+      group?: string;
+      description?: string;
+      addFields?: ProposedLibraryFieldInput[];
+    }
+  ) => { ok: boolean; error?: string };
+  onDeleteLibrary?: (libraryId: string) => { ok: boolean; error?: string };
+  onCreateGroup?: (groupName: string) => { ok: boolean; error?: string };
+  onRenameGroup?: (groupName: string, newGroupName: string) => { ok: boolean; error?: string };
+  onDeleteGroup?: (groupName: string) => { ok: boolean; error?: string };
 }
 
 const STARTER_PROMPTS = [
   'Give me a complete summary of all my libraries and record counts.',
-  'Which libraries have the most records and what key numbers stand out?',
-  'Help me write a calculated formula using my fields.',
-  'Draft a new entry for one of my libraries so I can review and save it.',
+  'Create a bar chart from one of my libraries so I can review and save it.',
+  'Draft a new library or group structure for a project I am starting.',
+  'What is new in Fieldbase, and who developed this app?',
 ];
 
 const READONLY_OR_BINARY_TYPES = new Set([
@@ -119,6 +317,12 @@ const READONLY_OR_BINARY_TYPES = new Set([
   'signature',
 ]);
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function serializeValue(val: unknown): string {
   if (val === null || val === undefined || val === '') return '';
   if (isMediaAsset(val)) return `[File: ${val.name || 'attachment'}]`;
@@ -132,7 +336,10 @@ function buildWorkspaceSnapshot(
   libraries: LibraryDef[],
   recordsByLibrary: Record<string, RecordRow[]>,
   question: string,
-  selectedLibId: string
+  selectedLibId: string,
+  customGroupNames: string[],
+  savedCharts: SavedChartDef[],
+  activeChart: SavedChartDef | null
 ): string {
   const scopeLibs =
     selectedLibId === '__all__'
@@ -144,12 +351,40 @@ function buildWorkspaceSnapshot(
     .split(/[^a-z0-9]+/)
     .filter((w) => w.length >= 3);
 
+  const allGroups = Array.from(
+    new Set([
+      'My Libraries',
+      ...customGroupNames,
+      ...libraries.map((l) => (l.group || 'My Libraries').trim()).filter(Boolean),
+    ])
+  );
+
   const lines: string[] = [];
+  lines.push(`=== ABOUT APP ===\n${ABOUT_APP_CONTEXT}`);
+  lines.push(`Sidebar Groups (${allGroups.length}): ${allGroups.join(', ')}`);
   lines.push(`Total libraries in scope: ${scopeLibs.length}`);
+
+  if (savedCharts.length > 0) {
+    lines.push(
+      `Saved Charts (${savedCharts.length}): ${savedCharts
+        .slice(0, 30)
+        .map(
+          (c) =>
+            `[chartId=${c.id}] "${c.title}" (libraryId=${c.libraryId}, type=${c.chartType}, x=${c.xFieldKey}, y=${c.yFieldKey || 'count'}, agg=${c.agg})`
+        )
+        .join(' | ')}`
+    );
+  }
+
+  if (activeChart) {
+    lines.push(
+      `=== ACTIVE CHART BEING EDITED ===\nchartId=${activeChart.id}, title="${activeChart.title}", libraryId=${activeChart.libraryId}, chartType=${activeChart.chartType}, xFieldKey=${activeChart.xFieldKey}, yFieldKey=${activeChart.yFieldKey || ''}, agg=${activeChart.agg}, palette=${activeChart.palette}, showValues=${activeChart.showValues}, onDashboard=${activeChart.onDashboard !== false}`
+    );
+  }
 
   const perLibCharBudget = Math.max(
     1800,
-    Math.floor(48000 / Math.max(1, scopeLibs.length))
+    Math.floor(44000 / Math.max(1, scopeLibs.length))
   );
 
   for (const lib of scopeLibs) {
@@ -158,7 +393,7 @@ function buildWorkspaceSnapshot(
 
     const libBlock: string[] = [];
     libBlock.push(
-      `\n=== LIBRARY: ${lib.name} (id: ${lib.id}, group: ${lib.group || 'My Libraries'}, records: ${rows.length}) ===`
+      `\n=== LIBRARY: ${lib.name} (id: ${lib.id}, group: ${lib.group || 'My Libraries'}, records: ${rows.length}${lib.passwordHash ? ', passwordLocked=true' : ''}) ===`
     );
     if (lib.description) libBlock.push(`Description: ${lib.description}`);
     libBlock.push(
@@ -174,7 +409,6 @@ function buildWorkspaceSnapshot(
         .join(', ')}`
     );
 
-    // Numeric summaries for integer/real/formula fields
     const numSummaries: string[] = [];
     for (const f of dataFields) {
       if (!['integer', 'real', 'formula', 'rating'].includes(f.type)) continue;
@@ -203,7 +437,6 @@ function buildWorkspaceSnapshot(
       libBlock.push(`Numeric stats: ${numSummaries.join(' | ')}`);
     }
 
-    // Score records so records matching keywords in the question are prioritized
     const scored = rows.map((row, idx) => {
       let score = 0;
       if (keywords.length > 0) {
@@ -220,7 +453,7 @@ function buildWorkspaceSnapshot(
 
     let usedChars = libBlock.join('\n').length;
     let included = 0;
-    const maxRows = selectedLibId === '__all__' ? 25 : 80;
+    const maxRows = selectedLibId === '__all__' ? 22 : 75;
 
     for (const item of scored) {
       if (included >= maxRows) break;
@@ -251,11 +484,37 @@ function buildWorkspaceSnapshot(
   return lines.join('\n').slice(0, 58000);
 }
 
-function parseAssistantResponse(rawReply: string, msgId: string): {
+function sanitizeFieldInputs(raw: unknown): ProposedLibraryFieldInput[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProposedLibraryFieldInput[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    if (!label) continue;
+    const rawType = typeof obj.type === 'string' ? (obj.type.trim().toLowerCase() as FieldType) : 'text';
+    const type: FieldType = ALLOWED_FIELD_TYPES.has(rawType) ? rawType : 'text';
+    const choices = Array.isArray(obj.choices)
+      ? obj.choices.map((c) => String(c).trim()).filter(Boolean)
+      : undefined;
+    out.push({
+      label,
+      type,
+      required: Boolean(obj.required),
+      choices: choices && choices.length > 0 ? choices : undefined,
+    });
+  }
+  return out;
+}
+
+function parseAssistantResponse(
+  rawReply: string,
+  msgId: string
+): {
   content: string;
-  actions: ProposedRecordAction[];
+  actions: ProposedAssistantAction[];
 } {
-  const actions: ProposedRecordAction[] = [];
+  const actions: ProposedAssistantAction[] = [];
   const blockRegex = /```fieldbase-action(?:\s+json)?\s*([\s\S]*?)```/gi;
   let actionIdx = 0;
 
@@ -267,23 +526,118 @@ function parseAssistantResponse(rawReply: string, msgId: string): {
         for (const item of items) {
           if (!item || typeof item !== 'object') continue;
           const obj = item as Record<string, unknown>;
-          const type = obj.type === 'update' ? 'update' : obj.type === 'create' ? 'create' : null;
-          if (!type) continue;
-          const fields =
-            obj.fields && typeof obj.fields === 'object' && !Array.isArray(obj.fields)
-              ? (obj.fields as Record<string, unknown>)
-              : {};
-          actions.push({
-            id: `${msgId}_act_${actionIdx++}`,
-            type,
-            libraryId: typeof obj.libraryId === 'string' ? obj.libraryId.trim() : '',
-            libraryName: typeof obj.libraryName === 'string' ? obj.libraryName.trim() : undefined,
-            recordId: typeof obj.recordId === 'string' ? obj.recordId.trim() : undefined,
-            recordLabel: typeof obj.recordLabel === 'string' ? obj.recordLabel.trim() : undefined,
-            summary: typeof obj.summary === 'string' ? obj.summary.trim() : undefined,
-            fields,
-            status: 'pending',
-          });
+          const rawType = typeof obj.type === 'string' ? obj.type.trim() : '';
+          const id = `${msgId}_act_${actionIdx++}`;
+          const summary = typeof obj.summary === 'string' ? obj.summary.trim() : undefined;
+
+          if (rawType === 'create' || rawType === 'update') {
+            const fields =
+              obj.fields && typeof obj.fields === 'object' && !Array.isArray(obj.fields)
+                ? (obj.fields as Record<string, unknown>)
+                : {};
+            actions.push({
+              id,
+              type: rawType,
+              libraryId: typeof obj.libraryId === 'string' ? obj.libraryId.trim() : '',
+              libraryName: typeof obj.libraryName === 'string' ? obj.libraryName.trim() : undefined,
+              recordId: typeof obj.recordId === 'string' ? obj.recordId.trim() : undefined,
+              recordLabel: typeof obj.recordLabel === 'string' ? obj.recordLabel.trim() : undefined,
+              summary,
+              fields,
+              status: 'pending',
+            });
+          } else if (rawType === 'create_chart' || rawType === 'update_chart') {
+            const cType = typeof obj.chartType === 'string' ? (obj.chartType.trim().toLowerCase() as ChartType) : 'bar';
+            const aggRaw = typeof obj.agg === 'string' ? (obj.agg.trim().toLowerCase() as ChartAgg) : 'count';
+            actions.push({
+              id,
+              type: rawType,
+              chartId: typeof obj.chartId === 'string' ? obj.chartId.trim() : undefined,
+              libraryId: typeof obj.libraryId === 'string' ? obj.libraryId.trim() : '',
+              libraryName: typeof obj.libraryName === 'string' ? obj.libraryName.trim() : undefined,
+              title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : 'AI Chart',
+              chartType: VALID_CHART_TYPES.has(cType) ? cType : 'bar',
+              xFieldKey: typeof obj.xFieldKey === 'string' ? obj.xFieldKey.trim() : '',
+              yFieldKey: typeof obj.yFieldKey === 'string' ? obj.yFieldKey.trim() : '',
+              agg: VALID_CHART_AGGS.has(aggRaw) ? aggRaw : 'count',
+              palette: typeof obj.palette === 'string' && obj.palette.trim() ? obj.palette.trim() : 'fieldbase',
+              showValues: obj.showValues !== false,
+              onDashboard: obj.onDashboard !== false,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'create_library') {
+            const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+            if (!name) continue;
+            actions.push({
+              id,
+              type: 'create_library',
+              name,
+              singularName: typeof obj.singularName === 'string' ? obj.singularName.trim() : undefined,
+              group: typeof obj.group === 'string' ? obj.group.trim() : undefined,
+              description: typeof obj.description === 'string' ? obj.description.trim() : undefined,
+              icon: typeof obj.icon === 'string' ? obj.icon.trim() : undefined,
+              color: typeof obj.color === 'string' ? obj.color.trim() : undefined,
+              fields: sanitizeFieldInputs(obj.fields),
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'update_library') {
+            actions.push({
+              id,
+              type: 'update_library',
+              libraryId: typeof obj.libraryId === 'string' ? obj.libraryId.trim() : '',
+              libraryName: typeof obj.libraryName === 'string' ? obj.libraryName.trim() : undefined,
+              name: typeof obj.name === 'string' ? obj.name.trim() : undefined,
+              singularName: typeof obj.singularName === 'string' ? obj.singularName.trim() : undefined,
+              group: typeof obj.group === 'string' ? obj.group.trim() : undefined,
+              description: typeof obj.description === 'string' ? obj.description.trim() : undefined,
+              addFields: sanitizeFieldInputs(obj.addFields),
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'delete_library') {
+            actions.push({
+              id,
+              type: 'delete_library',
+              libraryId: typeof obj.libraryId === 'string' ? obj.libraryId.trim() : '',
+              libraryName: typeof obj.libraryName === 'string' ? obj.libraryName.trim() : undefined,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'create_group') {
+            const groupName = typeof obj.groupName === 'string' ? obj.groupName.trim() : '';
+            if (!groupName) continue;
+            actions.push({
+              id,
+              type: 'create_group',
+              groupName,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'rename_group') {
+            const groupName = typeof obj.groupName === 'string' ? obj.groupName.trim() : '';
+            const newGroupName = typeof obj.newGroupName === 'string' ? obj.newGroupName.trim() : '';
+            if (!groupName || !newGroupName) continue;
+            actions.push({
+              id,
+              type: 'rename_group',
+              groupName,
+              newGroupName,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'delete_group') {
+            const groupName = typeof obj.groupName === 'string' ? obj.groupName.trim() : '';
+            if (!groupName) continue;
+            actions.push({
+              id,
+              type: 'delete_group',
+              groupName,
+              summary,
+              status: 'pending',
+            });
+          }
         }
       } catch {
         // Ignore malformed JSON blocks safely without crashing the chat
@@ -296,13 +650,17 @@ function parseAssistantResponse(rawReply: string, msgId: string): {
   return { content: cleaned || rawReply.trim(), actions };
 }
 
-function resolveLibrary(action: ProposedRecordAction, libraries: LibraryDef[]): LibraryDef | null {
-  if (action.libraryId) {
-    const byId = libraries.find((l) => l.id === action.libraryId);
+function resolveLibraryByIdOrName(
+  libraryId: string | undefined,
+  libraryName: string | undefined,
+  libraries: LibraryDef[]
+): LibraryDef | null {
+  if (libraryId) {
+    const byId = libraries.find((l) => l.id === libraryId);
     if (byId) return byId;
   }
-  if (action.libraryName) {
-    const target = action.libraryName.toLowerCase();
+  if (libraryName) {
+    const target = libraryName.toLowerCase();
     const byName = libraries.find(
       (l) => l.name.toLowerCase() === target || l.singularName.toLowerCase() === target
     );
@@ -352,12 +710,46 @@ function coerceFieldValue(field: FieldDef | null, raw: unknown): CellValue {
   return String(raw);
 }
 
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const comma = res.indexOf(',');
+      resolve(comma !== -1 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Failed to read PDF file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function isTextFile(file: File): boolean {
+  if (file.type.startsWith('text/')) return true;
+  const lower = file.name.toLowerCase();
+  return ['.txt', '.md', '.csv', '.json', '.log', '.tsv', '.xml', '.yaml', '.yml'].some((ext) =>
+    lower.endsWith(ext)
+  );
+}
+
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+}
+
 export function AIAssistantView({
   libraries,
   recordsByLibrary,
+  customGroupNames = [],
+  savedCharts = [],
   unlockedLibraryIds,
   onSaveRecord,
   onJumpToRecord,
+  onSaveChart,
+  onCreateLibrary,
+  onUpdateLibrary,
+  onDeleteLibrary,
+  onCreateGroup,
+  onRenameGroup,
+  onDeleteGroup,
 }: AIAssistantViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -366,8 +758,30 @@ export function AIAssistantView({
   const [error, setError] = useState<string | null>(null);
   const [mentionState, setMentionState] = useState<MentionState | null>(null);
   const [activeMentionIdx, setActiveMentionIdx] = useState(0);
+  const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
+  const [listening, setListening] = useState(false);
+  const [chartsDrawerOpen, setChartsDrawerOpen] = useState(false);
+  const [activeChartId, setActiveChartId] = useState<string | null>(null);
+
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  const activeChart = useMemo(
+    () => (activeChartId ? savedCharts.find((c) => c.id === activeChartId) || null : null),
+    [savedCharts, activeChartId]
+  );
 
   const totalRecords = useMemo(
     () => Object.values(recordsByLibrary).reduce((acc, rows) => acc + rows.length, 0),
@@ -491,10 +905,117 @@ export function AIAssistantView({
     });
   };
 
+  const handleToggleVoice = () => {
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SR) {
+      setError('Voice-to-text is not supported in this browser.');
+      return;
+    }
+    try {
+      setError(null);
+      const rec = new SR();
+      recognitionRef.current = rec;
+      rec.lang = navigator.language || 'en-US';
+      rec.continuous = false;
+      rec.interimResults = false;
+      rec.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        }
+      };
+      rec.onerror = (ev) => {
+        if (ev.error && ev.error !== 'aborted' && ev.error !== 'no-speech') {
+          setError(`Voice input error: ${ev.error}`);
+        }
+        setListening(false);
+      };
+      rec.onend = () => {
+        setListening(false);
+      };
+      setListening(true);
+      rec.start();
+    } catch {
+      setError('Could not start voice-to-text recognition.');
+      setListening(false);
+    }
+  };
+
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setError(null);
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const nextItems: LocalAttachment[] = [];
+    for (const file of files) {
+      if (attachments.length + nextItems.length >= 3) {
+        setError('You can attach up to 3 files per message.');
+        break;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setError(
+          `"${file.name}" (${formatFileSize(file.size)}) exceeds the 1 MB attachment limit.`
+        );
+        continue;
+      }
+      if (isPdfFile(file)) {
+        try {
+          const base64 = await readFileAsBase64(file);
+          nextItems.push({
+            id: uid('att'),
+            name: file.name,
+            mimeType: 'application/pdf',
+            kind: 'pdf',
+            size: file.size,
+            content: base64,
+          });
+        } catch {
+          setError(`Could not read "${file.name}".`);
+        }
+      } else if (isTextFile(file)) {
+        try {
+          const text = await file.text();
+          nextItems.push({
+            id: uid('att'),
+            name: file.name,
+            mimeType: file.type || 'text/plain',
+            kind: 'text',
+            size: file.size,
+            content: text,
+          });
+        } catch {
+          setError(`Could not read "${file.name}".`);
+        }
+      } else {
+        setError(
+          `Unsupported file "${file.name}". Only text files (.txt, .md, .csv, .json, .log) and PDFs (.pdf) up to 1 MB are supported.`
+        );
+      }
+    }
+
+    if (nextItems.length > 0) {
+      setAttachments((prev) => [...prev, ...nextItems]);
+    }
+  };
+
   const updateActionState = (
     messageId: string,
     actionId: string,
-    updater: (act: ProposedRecordAction) => ProposedRecordAction
+    updater: (act: ProposedAssistantAction) => ProposedAssistantAction
   ) => {
     setMessages((prev) =>
       prev.map((m) => {
@@ -507,110 +1028,313 @@ export function AIAssistantView({
     );
   };
 
-  const handleConfirmAction = async (messageId: string, action: ProposedRecordAction) => {
-    if (!onSaveRecord) return;
-
-    const targetLib = resolveLibrary(action, libraries);
-    if (!targetLib) {
-      updateActionState(messageId, action.id, (a) => ({
-        ...a,
-        status: 'error',
-        error: `Could not find library "${action.libraryName || action.libraryId}".`,
-      }));
-      return;
-    }
-
-    if (targetLib.passwordHash && unlockedLibraryIds && !unlockedLibraryIds.has(targetLib.id)) {
-      updateActionState(messageId, action.id, (a) => ({
-        ...a,
-        status: 'error',
-        error: `"${targetLib.name}" is password-locked. Unlock it from the library list before saving changes.`,
-      }));
-      return;
-    }
-
-    const libRows = recordsByLibrary[targetLib.id] || [];
-    let existingRow: RecordRow | undefined;
-    if (action.type === 'update') {
-      existingRow = action.recordId
-        ? libRows.find((r) => r.__id === action.recordId)
-        : undefined;
-      if (!existingRow && action.recordLabel) {
-        const labelLower = action.recordLabel.toLowerCase();
-        existingRow = libRows.find(
-          (r) => summarizeRecordTitle(targetLib, r).toLowerCase() === labelLower
-        );
-      }
-      if (!existingRow) {
+  const handleConfirmAction = async (messageId: string, action: ProposedAssistantAction) => {
+    if (action.type === 'create' || action.type === 'update') {
+      if (!onSaveRecord) return;
+      const targetLib = resolveLibraryByIdOrName(action.libraryId, action.libraryName, libraries);
+      if (!targetLib) {
         updateActionState(messageId, action.id, (a) => ({
           ...a,
           status: 'error',
-          error: `Could not find the target record (${action.recordLabel || action.recordId || 'missing ID'}) in "${targetLib.name}".`,
+          error: `Could not find library "${action.libraryName || action.libraryId}".`,
         }));
         return;
       }
-    }
 
-    const draft: Record<string, CellValue> = {};
-    for (const [rawKey, rawVal] of Object.entries(action.fields || {})) {
-      const f = findFieldDef(rawKey, targetLib.fields);
-      if (!f || isLayoutFieldType(f.type) || READONLY_OR_BINARY_TYPES.has(f.type)) continue;
-      draft[f.key] = coerceFieldValue(f, rawVal);
-    }
+      if (targetLib.passwordHash && unlockedLibraryIds && !unlockedLibraryIds.has(targetLib.id)) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `"${targetLib.name}" is password-locked. Unlock it from the library list before saving changes.`,
+        }));
+        return;
+      }
 
-    if (Object.keys(draft).length === 0) {
-      updateActionState(messageId, action.id, (a) => ({
-        ...a,
-        status: 'error',
-        error: `No matching editable fields found in "${targetLib.name}".`,
-      }));
+      const libRows = recordsByLibrary[targetLib.id] || [];
+      let existingRow: RecordRow | undefined;
+      if (action.type === 'update') {
+        existingRow = action.recordId
+          ? libRows.find((r) => r.__id === action.recordId)
+          : undefined;
+        if (!existingRow && action.recordLabel) {
+          const labelLower = action.recordLabel.toLowerCase();
+          existingRow = libRows.find(
+            (r) => summarizeRecordTitle(targetLib, r).toLowerCase() === labelLower
+          );
+        }
+        if (!existingRow) {
+          updateActionState(messageId, action.id, (a) => ({
+            ...a,
+            status: 'error',
+            error: `Could not find the target record (${action.recordLabel || action.recordId || 'missing ID'}) in "${targetLib.name}".`,
+          }));
+          return;
+        }
+      }
+
+      const draft: Record<string, CellValue> = {};
+      for (const [rawKey, rawVal] of Object.entries(action.fields || {})) {
+        const f = findFieldDef(rawKey, targetLib.fields);
+        if (!f || isLayoutFieldType(f.type) || READONLY_OR_BINARY_TYPES.has(f.type)) continue;
+        draft[f.key] = coerceFieldValue(f, rawVal);
+      }
+
+      if (Object.keys(draft).length === 0) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `No matching editable fields found in "${targetLib.name}".`,
+        }));
+        return;
+      }
+
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saving', error: undefined }));
+      const res = await onSaveRecord(targetLib.id, draft, action.type === 'create', existingRow?.__id);
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not save record.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) =>
+        a.type === 'create' || a.type === 'update'
+          ? {
+              ...a,
+              status: 'saved',
+              savedRecordId: res.recordId || existingRow?.__id,
+              savedLibraryId: targetLib.id,
+              error: undefined,
+            }
+          : a
+      );
       return;
     }
 
-    updateActionState(messageId, action.id, (a) => ({
-      ...a,
-      status: 'saving',
-      error: undefined,
-    }));
+    if (action.type === 'create_chart' || action.type === 'update_chart') {
+      if (!onSaveChart) return;
+      const targetLib = resolveLibraryByIdOrName(action.libraryId, action.libraryName, libraries);
+      if (!targetLib) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `Could not find library "${action.libraryName || action.libraryId}" for this chart.`,
+        }));
+        return;
+      }
+      const dataFields = targetLib.fields.filter((f) => !isLayoutFieldType(f.type));
+      const xField = findFieldDef(action.xFieldKey, dataFields) || dataFields[0];
+      const yField = action.yFieldKey ? findFieldDef(action.yFieldKey, dataFields) : null;
+      const existing =
+        action.type === 'update_chart' && action.chartId
+          ? savedCharts.find((c) => c.id === action.chartId)
+          : activeChart;
+      const nextChartId =
+        action.type === 'update_chart' && existing ? existing.id : uid('chart');
+      const chartObj: SavedChartDef = {
+        id: nextChartId,
+        title: action.title,
+        libraryId: targetLib.id,
+        chartType: action.chartType,
+        xFieldKey: xField?.key || action.xFieldKey || '',
+        yFieldKey: action.agg === 'count' && !['scatter', 'bubble', 'boxplot'].includes(action.chartType)
+          ? ''
+          : yField?.key || action.yFieldKey || '',
+        agg: action.agg,
+        palette: action.palette || 'fieldbase',
+        showValues: action.showValues,
+        onDashboard: action.onDashboard,
+        updatedAt: new Date().toISOString(),
+      };
+      onSaveChart(chartObj);
+      setActiveChartId(chartObj.id);
+      updateActionState(messageId, action.id, (a) =>
+        a.type === 'create_chart' || a.type === 'update_chart'
+          ? { ...a, status: 'saved', savedChartId: chartObj.id, error: undefined }
+          : a
+      );
+      return;
+    }
 
-    const res = await onSaveRecord(
-      targetLib.id,
-      draft,
-      action.type === 'create',
-      existingRow?.__id
+    if (action.type === 'create_library') {
+      if (!onCreateLibrary) return;
+      const res = onCreateLibrary({
+        name: action.name,
+        singularName: action.singularName,
+        group: action.group,
+        description: action.description,
+        icon: action.icon,
+        color: action.color,
+        fields: action.fields,
+      });
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not create library.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) =>
+        a.type === 'create_library'
+          ? { ...a, status: 'saved', savedLibraryId: res.libraryId, error: undefined }
+          : a
+      );
+      return;
+    }
+
+    if (action.type === 'update_library') {
+      if (!onUpdateLibrary) return;
+      const targetLib = resolveLibraryByIdOrName(action.libraryId, action.libraryName, libraries);
+      if (!targetLib) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `Could not find library "${action.libraryName || action.libraryId}".`,
+        }));
+        return;
+      }
+      if (targetLib.passwordHash && unlockedLibraryIds && !unlockedLibraryIds.has(targetLib.id)) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `"${targetLib.name}" is password-locked. Unlock it before editing.`,
+        }));
+        return;
+      }
+      const res = onUpdateLibrary(targetLib.id, {
+        name: action.name,
+        singularName: action.singularName,
+        group: action.group,
+        description: action.description,
+        addFields: action.addFields,
+      });
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not update library.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) =>
+        a.type === 'update_library'
+          ? { ...a, status: 'saved', savedLibraryId: targetLib.id, error: undefined }
+          : a
+      );
+      return;
+    }
+
+    if (action.type === 'delete_library') {
+      if (!onDeleteLibrary) return;
+      const targetLib = resolveLibraryByIdOrName(action.libraryId, action.libraryName, libraries);
+      if (!targetLib) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `Could not find library "${action.libraryName || action.libraryId}".`,
+        }));
+        return;
+      }
+      if (targetLib.passwordHash && unlockedLibraryIds && !unlockedLibraryIds.has(targetLib.id)) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: `"${targetLib.name}" is password-locked. Unlock it or delete it in Settings.`,
+        }));
+        return;
+      }
+      const res = onDeleteLibrary(targetLib.id);
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not delete library.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    if (action.type === 'create_group') {
+      if (!onCreateGroup) return;
+      const res = onCreateGroup(action.groupName);
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not create group.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    if (action.type === 'rename_group') {
+      if (!onRenameGroup) return;
+      const res = onRenameGroup(action.groupName, action.newGroupName);
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not rename group.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    if (action.type === 'delete_group') {
+      if (!onDeleteGroup) return;
+      const res = onDeleteGroup(action.groupName);
+      if (!res.ok) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: res.error || 'Could not delete group.',
+        }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+    }
+  };
+
+  const handleResumeChart = (chart: SavedChartDef) => {
+    setActiveChartId(chart.id);
+    setChartsDrawerOpen(false);
+    setScopeLibId(chart.libraryId || '__all__');
+    const lib = libraries.find((l) => l.id === chart.libraryId);
+    setInput((prev) =>
+      prev.trim()
+        ? prev
+        : `Update the chart "${chart.title}" (${chart.chartType}, ${chart.agg}) for ${lib?.name || 'its library'}: `
     );
-
-    if (!res.ok) {
-      updateActionState(messageId, action.id, (a) => ({
-        ...a,
-        status: 'error',
-        error: res.error || 'Could not save record.',
-      }));
-      return;
-    }
-
-    updateActionState(messageId, action.id, (a) => ({
-      ...a,
-      status: 'saved',
-      savedRecordId: res.recordId || existingRow?.__id,
-      savedLibraryId: targetLib.id,
-      error: undefined,
-    }));
+    requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
   const sendQuestion = async (rawText: string) => {
-    const question = rawText.trim();
-    if (!question || loading) return;
+    const trimmed = rawText.trim();
+    if ((!trimmed && attachments.length === 0) || loading) return;
+    const question =
+      trimmed ||
+      `Analyze the attached file${attachments.length === 1 ? '' : 's'} (${attachments.map((a) => a.name).join(', ')}) in the context of my Fieldbase workspace.`;
 
+    const sentAttachments = [...attachments];
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
       content: question,
+      attachmentNames: sentAttachments.map((a) => `${a.name} (${formatFileSize(a.size)})`),
       createdAt: new Date().toISOString(),
     };
     const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
     setInput('');
+    setAttachments([]);
     setMentionState(null);
     setActiveMentionIdx(0);
     setError(null);
@@ -622,13 +1346,22 @@ export function AIAssistantView({
         libraries,
         recordsByLibrary,
         question,
-        scopeLibId
+        scopeLibId,
+        customGroupNames,
+        savedCharts,
+        activeChart
       );
 
       const reply = await requestAssistant({
         question,
         history: messages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
         workspaceContext,
+        attachments: sentAttachments.map(({ name, mimeType, kind, content }) => ({
+          name,
+          mimeType,
+          kind,
+          content,
+        })),
       });
 
       const msgId = `a_${Date.now()}`;
@@ -667,21 +1400,20 @@ export function AIAssistantView({
               AI Assistant
             </h1>
             <p className="text-[12px] text-[var(--text-muted)] truncate">
-              Ask questions or draft changes across {libraries.length} librar
-              {libraries.length === 1 ? 'y' : 'ies'} and {totalRecords.toLocaleString()} record
-              {totalRecords === 1 ? '' : 's'}
+              Ask questions, upload PDFs/text, build charts, or manage libraries across {libraries.length} librar
+              {libraries.length === 1 ? 'y' : 'ies'} ({totalRecords.toLocaleString()} records)
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
             <Database className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <select
               value={scopeLibId}
               onChange={(e) => setScopeLibId(e.target.value)}
               aria-label="Assistant library scope"
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] max-w-[200px]"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] max-w-[180px]"
             >
               <option value="__all__">All libraries ({libraries.length})</option>
               {libraries.map((lib) => (
@@ -691,6 +1423,21 @@ export function AIAssistantView({
               ))}
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setChartsDrawerOpen((v) => !v)}
+            className={`h-8 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              chartsDrawerOpen || activeChart
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+            }`}
+            title="View and resume previous saved charts"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Saved Charts ({savedCharts.length})</span>
+          </button>
+
           {messages.length > 0 && (
             <button
               type="button"
@@ -708,6 +1455,63 @@ export function AIAssistantView({
         </div>
       </header>
 
+      {/* Saved Charts Resume Panel */}
+      {chartsDrawerOpen && (
+        <div className="px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 shrink-0">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                Resume a saved chart in AI Assistant
+              </span>
+              <button
+                type="button"
+                onClick={() => setChartsDrawerOpen(false)}
+                className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            {savedCharts.length === 0 ? (
+              <p className="text-[12px] text-[var(--text-muted)]">
+                No saved charts yet. Ask the assistant to build a chart for any library and save it!
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
+                {savedCharts.map((c) => {
+                  const lib = libraries.find((l) => l.id === c.libraryId);
+                  const isActive = c.id === activeChartId;
+                  return (
+                    <div
+                      key={c.id}
+                      className={`rounded-xl border p-2.5 bg-[var(--bg-surface)] flex items-center justify-between gap-2 ${
+                        isActive ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/30' : 'border-[var(--border-default)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                          {c.title}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          {lib?.name || 'Unknown'} · {c.chartType} · {c.agg}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleResumeChart(c)}
+                        className="h-7 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" />
+                        Resume
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Messages area */}
       <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5">
         <div className="max-w-3xl mx-auto space-y-4">
@@ -718,11 +1522,11 @@ export function AIAssistantView({
                   <Sparkles className="w-6 h-6" />
                 </div>
                 <h2 className="text-[19px] font-bold tracking-tight text-[var(--text-primary)]">
-                  What would you like to know or update?
+                  What would you like to know or build?
                 </h2>
                 <p className="text-[13px] text-[var(--text-muted)] max-w-md mx-auto">
-                  Ask about totals, trends, formulas, or ask me to add or edit records—nothing is
-                  saved until you review and confirm.
+                  Attach text or PDF files, dictate with voice, resume saved charts, or ask me to
+                  create, edit, or delete records, libraries, and groups—with confirmation before saving.
                 </p>
               </div>
 
@@ -759,203 +1563,56 @@ export function AIAssistantView({
                         : 'rounded-2xl rounded-bl-md px-4 py-3 bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] break-words'
                     }`}
                   >
-                    {isUser ? msg.content : <MarkdownRenderer content={msg.content} />}
+                    {isUser ? (
+                      <div className="space-y-1.5">
+                        <div>{msg.content}</div>
+                        {msg.attachmentNames && msg.attachmentNames.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {msg.attachmentNames.map((n) => (
+                              <span
+                                key={n}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 text-[11px] font-medium"
+                              >
+                                <FileText className="w-3 h-3" />
+                                {n}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <MarkdownRenderer content={msg.content} />
+                    )}
 
                     {!isUser && msg.actions && msg.actions.length > 0 && (
                       <div className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
-                        {msg.actions.map((act) => {
-                          const targetLib = resolveLibrary(act, libraries);
-                          const existingRow =
-                            act.type === 'update' && targetLib
-                              ? (recordsByLibrary[targetLib.id] || []).find(
-                                  (r) =>
-                                    (act.recordId && r.__id === act.recordId) ||
-                                    (act.recordLabel &&
-                                      summarizeRecordTitle(targetLib, r).toLowerCase() ===
-                                        act.recordLabel.toLowerCase())
-                                )
-                              : undefined;
-                          const fieldEntries = Object.entries(act.fields || {});
-
-                          return (
-                            <div
-                              key={act.id}
-                              className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 space-y-2.5 text-[12.5px]"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                                      act.type === 'create'
-                                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                                    }`}
-                                  >
-                                    {act.type === 'create' ? (
-                                      <>
-                                        <PlusCircle className="w-3 h-3" /> New Record
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Pencil className="w-3 h-3" /> Edit Record
-                                      </>
-                                    )}
-                                  </span>
-                                  <span className="font-semibold text-[var(--text-primary)] truncate">
-                                    {targetLib?.name || act.libraryName || act.libraryId || 'Unknown library'}
-                                  </span>
-                                </div>
-                                {act.status === 'saved' && (
-                                  <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--success)]">
-                                    <CheckCircle2 className="w-3.5 h-3.5" /> Saved
-                                  </span>
-                                )}
-                                {act.status === 'dismissed' && (
-                                  <span className="text-[11.5px] text-[var(--text-muted)]">
-                                    Cancelled
-                                  </span>
-                                )}
-                              </div>
-
-                              {(act.summary || act.recordLabel || existingRow) && (
-                                <p className="text-[12px] text-[var(--text-secondary)]">
-                                  {act.summary ||
-                                    (act.type === 'update'
-                                      ? `Update "${
-                                          existingRow && targetLib
-                                            ? summarizeRecordTitle(targetLib, existingRow)
-                                            : act.recordLabel || act.recordId
-                                        }"`
-                                      : 'Review values before saving')}
-                                </p>
-                              )}
-
-                              {fieldEntries.length > 0 && (
-                                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
-                                  {fieldEntries.map(([rawKey, rawVal]) => {
-                                    const fieldDef = targetLib
-                                      ? findFieldDef(rawKey, targetLib.fields)
-                                      : null;
-                                    const label = fieldDef?.label || rawKey;
-                                    const prevVal =
-                                      existingRow && fieldDef
-                                        ? serializeValue(existingRow[fieldDef.key])
-                                        : '';
-                                    const editable =
-                                      act.status === 'pending' || act.status === 'error';
-
-                                    return (
-                                      <div
-                                        key={rawKey}
-                                        className="px-2.5 py-1.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3"
-                                      >
-                                        <span className="sm:w-36 shrink-0 text-[11.5px] font-medium text-[var(--text-muted)] truncate">
-                                          {label}
-                                        </span>
-                                        <div className="flex-1 min-w-0 space-y-0.5">
-                                          {editable ? (
-                                            <input
-                                              type="text"
-                                              value={
-                                                Array.isArray(rawVal)
-                                                  ? rawVal.join(', ')
-                                                  : String(rawVal ?? '')
-                                              }
-                                              onChange={(e) => {
-                                                const v = e.target.value;
-                                                updateActionState(msg.id, act.id, (prev) => ({
-                                                  ...prev,
-                                                  fields: {
-                                                    ...prev.fields,
-                                                    [rawKey]: v,
-                                                  },
-                                                }));
-                                              }}
-                                              className="w-full h-7 px-2 rounded border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                                            />
-                                          ) : (
-                                            <div className="text-[12px] text-[var(--text-primary)] font-medium">
-                                              {Array.isArray(rawVal)
-                                                ? rawVal.join(', ')
-                                                : String(rawVal ?? '')}
-                                            </div>
-                                          )}
-                                          {act.type === 'update' && prevVal && (
-                                            <div className="text-[11px] text-[var(--text-faint)] truncate">
-                                              Previous: {prevVal}
-                                            </div>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-
-                              {act.error && (
-                                <div className="flex items-start gap-1.5 text-[11.5px] text-[var(--danger)]">
-                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                                  <span>{act.error}</span>
-                                </div>
-                              )}
-
-                              {onSaveRecord &&
-                                (act.status === 'pending' ||
-                                  act.status === 'error' ||
-                                  act.status === 'saving') && (
-                                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                                    <button
-                                      type="button"
-                                      disabled={act.status === 'saving' || !targetLib}
-                                      onClick={() => void handleConfirmAction(msg.id, act)}
-                                      className="h-7 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                    >
-                                      {act.status === 'saving' ? (
-                                        <>
-                                          <Loader2 className="w-3 h-3 animate-spin" /> Saving…
-                                        </>
-                                      ) : (
-                                        <>
-                                          <CheckCircle2 className="w-3 h-3" /> Confirm &amp; Save
-                                        </>
-                                      )}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={act.status === 'saving'}
-                                      onClick={() =>
-                                        updateActionState(msg.id, act.id, (prev) => ({
-                                          ...prev,
-                                          status: 'dismissed',
-                                          error: undefined,
-                                        }))
-                                      }
-                                      className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                    >
-                                      <X className="w-3 h-3" /> Cancel
-                                    </button>
-                                  </div>
-                                )}
-
-                              {act.status === 'saved' &&
-                                act.savedLibraryId &&
-                                act.savedRecordId &&
-                                onJumpToRecord && (
-                                  <div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onJumpToRecord(act.savedLibraryId!, act.savedRecordId!)
-                                      }
-                                      className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--accent)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <ExternalLink className="w-3 h-3" /> Open record
-                                    </button>
-                                  </div>
-                                )}
-                            </div>
-                          );
-                        })}
+                        {msg.actions.map((act) => (
+                          <ActionConfirmationCard
+                            key={act.id}
+                            action={act}
+                            libraries={libraries}
+                            recordsByLibrary={recordsByLibrary}
+                            onUpdateFieldValue={(rawKey, nextVal) => {
+                              updateActionState(msg.id, act.id, (prev) =>
+                                prev.type === 'create' || prev.type === 'update'
+                                  ? {
+                                      ...prev,
+                                      fields: { ...prev.fields, [rawKey]: nextVal },
+                                    }
+                                  : prev
+                              );
+                            }}
+                            onConfirm={() => void handleConfirmAction(msg.id, act)}
+                            onDismiss={() =>
+                              updateActionState(msg.id, act.id, (prev) => ({
+                                ...prev,
+                                status: 'dismissed',
+                                error: undefined,
+                              }))
+                            }
+                            onJumpToRecord={onJumpToRecord}
+                          />
+                        ))}
                       </div>
                     )}
                   </div>
@@ -982,8 +1639,16 @@ export function AIAssistantView({
           )}
 
           {error && (
-            <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-2.5 text-[12.5px] text-[var(--danger)]">
-              {error}
+            <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-2.5 text-[12.5px] text-[var(--danger)] flex items-center justify-between gap-2">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
           <div ref={endRef} />
@@ -998,7 +1663,51 @@ export function AIAssistantView({
         }}
         className="px-4 sm:px-6 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0"
       >
-        <div className="max-w-3xl mx-auto relative">
+        <div className="max-w-3xl mx-auto relative space-y-2">
+          {/* Active resumed chart banner */}
+          {activeChart && (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[12px]">
+              <div className="flex items-center gap-2 min-w-0">
+                <BarChart3 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <span className="font-medium text-[var(--text-primary)] truncate">
+                  Resumed chart: <strong>{activeChart.title}</strong> ({activeChart.chartType} · {activeChart.agg})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveChartId(null)}
+                className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                title="Stop working on this chart"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Pending file attachments */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {attachments.map((att) => (
+                <span
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11.5px] text-[var(--text-primary)]"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                  <span className="truncate max-w-[180px] font-medium">{att.name}</span>
+                  <span className="text-[10.5px] text-[var(--text-muted)]">{formatFileSize(att.size)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                    className="text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                    aria-label={`Remove ${att.name}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {mentionState && mentionSuggestions.length > 0 && (
             <div
               role="listbox"
@@ -1062,7 +1771,40 @@ export function AIAssistantView({
             </div>
           )}
 
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1.5 sm:gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".txt,.md,.csv,.json,.log,.tsv,.xml,.yaml,.yml,.pdf,text/*,application/pdf"
+              onChange={(e) => void handleFilesSelected(e)}
+              className="sr-only"
+            />
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach text or PDF file (max 1 MB)"
+              aria-label="Attach text or PDF file"
+              className="h-10 w-10 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleToggleVoice}
+              title={listening ? 'Stop voice-to-text' : 'Voice-to-text input'}
+              aria-label={listening ? 'Stop voice-to-text' : 'Voice-to-text input'}
+              className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45 transition-colors ${
+                listening
+                  ? 'border-red-500 bg-red-500/15 text-red-600 animate-pulse'
+                  : 'border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+
             <textarea
               ref={textareaRef}
               rows={1}
@@ -1113,13 +1855,13 @@ export function AIAssistantView({
                   void sendQuestion(input);
                 }
               }}
-              placeholder="Ask about your libraries, type @ for libraries/fields, or draft a record..."
+              placeholder="Ask about your workspace, attach PDF/text (<=1 MB), type @ for libraries/fields..."
               disabled={loading}
               className="flex-1 min-h-[40px] max-h-32 px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none"
             />
             <button
               type="submit"
-              disabled={loading || !input.trim()}
+              disabled={loading || (!input.trim() && attachments.length === 0)}
               className="h-10 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 cursor-pointer"
             >
               <Send className="w-4 h-4" />
@@ -1129,5 +1871,318 @@ export function AIAssistantView({
         </div>
       </form>
     </main>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Confirmation Card Renderer                                                 */
+/* -------------------------------------------------------------------------- */
+
+function ActionConfirmationCard({
+  action,
+  libraries,
+  recordsByLibrary,
+  onUpdateFieldValue,
+  onConfirm,
+  onDismiss,
+  onJumpToRecord,
+}: {
+  action: ProposedAssistantAction;
+  libraries: LibraryDef[];
+  recordsByLibrary: Record<string, RecordRow[]>;
+  onUpdateFieldValue: (rawKey: string, val: string) => void;
+  onConfirm: () => void;
+  onDismiss: () => void;
+  onJumpToRecord?: (libraryId: string, recordId: string) => void;
+}) {
+  const isDestructive = action.type === 'delete_library' || action.type === 'delete_group';
+  const editable = action.status === 'pending' || action.status === 'error';
+
+  const getBadge = () => {
+    switch (action.type) {
+      case 'create':
+        return { label: 'New Record', icon: <PlusCircle className="w-3 h-3" />, tone: 'accent' };
+      case 'update':
+        return { label: 'Edit Record', icon: <Pencil className="w-3 h-3" />, tone: 'amber' };
+      case 'create_chart':
+        return { label: 'New Chart', icon: <BarChart3 className="w-3 h-3" />, tone: 'accent' };
+      case 'update_chart':
+        return { label: 'Update Chart', icon: <BarChart3 className="w-3 h-3" />, tone: 'amber' };
+      case 'create_library':
+        return { label: 'New Library', icon: <Database className="w-3 h-3" />, tone: 'accent' };
+      case 'update_library':
+        return { label: 'Edit Library', icon: <Database className="w-3 h-3" />, tone: 'amber' };
+      case 'delete_library':
+        return { label: 'Delete Library', icon: <Trash2 className="w-3 h-3" />, tone: 'danger' };
+      case 'create_group':
+        return { label: 'New Group', icon: <FolderPlus className="w-3 h-3" />, tone: 'accent' };
+      case 'rename_group':
+        return { label: 'Rename Group', icon: <FolderPlus className="w-3 h-3" />, tone: 'amber' };
+      case 'delete_group':
+        return { label: 'Delete Group', icon: <Trash2 className="w-3 h-3" />, tone: 'danger' };
+    }
+  };
+
+  const badge = getBadge();
+  const badgeToneCls =
+    badge.tone === 'danger'
+      ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+      : badge.tone === 'amber'
+        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+        : 'bg-[var(--accent-soft)] text-[var(--accent)]';
+
+  const targetLib =
+    'libraryId' in action
+      ? resolveLibraryByIdOrName(action.libraryId, action.libraryName, libraries)
+      : null;
+
+  const chartPreview = useMemo(() => {
+    if (action.type !== 'create_chart' && action.type !== 'update_chart') return null;
+    if (!targetLib) return null;
+    const tempDef: SavedChartDef = {
+      id: action.id,
+      title: action.title,
+      libraryId: targetLib.id,
+      chartType: action.chartType,
+      xFieldKey: action.xFieldKey,
+      yFieldKey: action.yFieldKey,
+      agg: action.agg,
+      palette: action.palette,
+      showValues: action.showValues,
+    };
+    return aggregateChartData(tempDef, targetLib, libraries, recordsByLibrary);
+  }, [action, targetLib, libraries, recordsByLibrary]);
+
+  const titleText = (() => {
+    switch (action.type) {
+      case 'create':
+      case 'update':
+        return targetLib?.name || action.libraryName || action.libraryId || 'Unknown library';
+      case 'create_chart':
+      case 'update_chart':
+        return action.title;
+      case 'create_library':
+        return action.name;
+      case 'update_library':
+      case 'delete_library':
+        return targetLib?.name || action.libraryName || action.libraryId || 'Unknown library';
+      case 'rename_group':
+        return `${action.groupName} → ${action.newGroupName}`;
+      case 'create_group':
+      case 'delete_group':
+        return action.groupName;
+    }
+  })();
+
+  const existingRow =
+    action.type === 'update' && targetLib
+      ? (recordsByLibrary[targetLib.id] || []).find(
+          (r) =>
+            (action.recordId && r.__id === action.recordId) ||
+            (action.recordLabel &&
+              summarizeRecordTitle(targetLib, r).toLowerCase() === action.recordLabel.toLowerCase())
+        )
+      : undefined;
+
+  return (
+    <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 space-y-2.5 text-[12.5px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${badgeToneCls}`}>
+            {badge.icon} {badge.label}
+          </span>
+          <span className="font-semibold text-[var(--text-primary)] truncate">{titleText}</span>
+        </div>
+        {action.status === 'saved' && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--success)]">
+            <CheckCircle2 className="w-3.5 h-3.5" /> Applied
+          </span>
+        )}
+        {action.status === 'dismissed' && (
+          <span className="text-[11.5px] text-[var(--text-muted)]">Cancelled</span>
+        )}
+      </div>
+
+      {action.summary && <p className="text-[12px] text-[var(--text-secondary)]">{action.summary}</p>}
+
+      {(action.type === 'create' || action.type === 'update') && (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+          {Object.entries(action.fields || {}).map(([rawKey, rawVal]) => {
+            const fieldDef = targetLib ? findFieldDef(rawKey, targetLib.fields) : null;
+            const label = fieldDef?.label || rawKey;
+            const prevVal =
+              existingRow && fieldDef ? serializeValue(existingRow[fieldDef.key]) : '';
+            return (
+              <div
+                key={rawKey}
+                className="px-2.5 py-1.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3"
+              >
+                <span className="sm:w-36 shrink-0 text-[11.5px] font-medium text-[var(--text-muted)] truncate">
+                  {label}
+                </span>
+                <div className="flex-1 min-w-0 space-y-0.5">
+                  {editable ? (
+                    <input
+                      type="text"
+                      value={Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal ?? '')}
+                      onChange={(e) => onUpdateFieldValue(rawKey, e.target.value)}
+                      className="w-full h-7 px-2 rounded border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  ) : (
+                    <div className="text-[12px] text-[var(--text-primary)] font-medium">
+                      {Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal ?? '')}
+                    </div>
+                  )}
+                  {action.type === 'update' && prevVal && (
+                    <div className="text-[11px] text-[var(--text-faint)] truncate">
+                      Previous: {prevVal}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {(action.type === 'create_chart' || action.type === 'update_chart') && (
+        <div className="space-y-2">
+          <div className="text-[11.5px] text-[var(--text-secondary)]">
+            Library: <strong>{targetLib?.name || action.libraryName || action.libraryId}</strong> · Type:{' '}
+            <strong>{action.chartType}</strong> · X: <strong>{action.xFieldKey}</strong>
+            {action.yFieldKey ? ` · Y: ${action.yFieldKey}` : ''} · Aggregate: <strong>{action.agg}</strong>
+          </div>
+          {chartPreview && (
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-white p-2.5 text-[#1f2937]">
+              <SvgChart
+                chartType={action.chartType}
+                points={chartPreview.points}
+                scatterPoints={chartPreview.scatterPoints}
+                boxStats={chartPreview.boxStats}
+                seriesNames={chartPreview.seriesNames}
+                palette={action.palette}
+                showValues={action.showValues}
+                height={180}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {action.type === 'create_library' && (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1 text-[11.5px]">
+          <div>
+            Group: <strong>{action.group || 'My Libraries'}</strong>
+            {action.singularName ? ` · Singular: ${action.singularName}` : ''}
+          </div>
+          {action.description && <div className="text-[var(--text-muted)]">{action.description}</div>}
+          {action.fields.length > 0 && (
+            <div className="pt-1 flex flex-wrap gap-1">
+              {action.fields.map((f, i) => (
+                <span
+                  key={`${f.label}_${i}`}
+                  className="px-2 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11px]"
+                >
+                  {f.label} ({f.type})
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {action.type === 'update_library' && (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1 text-[11.5px]">
+          {action.name && <div>New name: <strong>{action.name}</strong></div>}
+          {action.group && <div>New group: <strong>{action.group}</strong></div>}
+          {action.description !== undefined && <div>Description: {action.description}</div>}
+          {action.addFields.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              <span className="text-[var(--text-muted)]">Add fields:</span>
+              {action.addFields.map((f, i) => (
+                <span
+                  key={`${f.label}_${i}`}
+                  className="px-2 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11px]"
+                >
+                  {f.label} ({f.type})
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {action.type === 'delete_library' && targetLib && (
+        <p className="text-[11.5px] text-[var(--danger)]">
+          This will permanently delete “{targetLib.name}” and its {(recordsByLibrary[targetLib.id] || []).length} record(s).
+        </p>
+      )}
+
+      {action.type === 'delete_group' && (
+        <p className="text-[11.5px] text-[var(--danger)]">
+          Libraries currently in “{action.groupName}” will be moved back to “My Libraries”.
+        </p>
+      )}
+
+      {action.error && (
+        <div className="flex items-start gap-1.5 text-[11.5px] text-[var(--danger)]">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{action.error}</span>
+        </div>
+      )}
+
+      {(action.status === 'pending' || action.status === 'error' || action.status === 'saving') && (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={action.status === 'saving'}
+            onClick={onConfirm}
+            className={`h-7 px-3 rounded-lg text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+              isDestructive
+                ? 'bg-[var(--danger)] hover:opacity-90'
+                : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
+            }`}
+          >
+            {action.status === 'saving' ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin" /> Applying…
+              </>
+            ) : isDestructive ? (
+              <>
+                <Trash2 className="w-3 h-3" /> Confirm &amp; Delete
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="w-3 h-3" /> Confirm &amp; Save
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            disabled={action.status === 'saving'}
+            onClick={onDismiss}
+            className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-3 h-3" /> Cancel
+          </button>
+        </div>
+      )}
+
+      {action.status === 'saved' &&
+        (action.type === 'create' || action.type === 'update') &&
+        action.savedLibraryId &&
+        action.savedRecordId &&
+        onJumpToRecord && (
+          <div>
+            <button
+              type="button"
+              onClick={() => onJumpToRecord(action.savedLibraryId!, action.savedRecordId!)}
+              className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--accent)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ExternalLink className="w-3 h-3" /> Open record
+            </button>
+          </div>
+        )}
+    </div>
   );
 }

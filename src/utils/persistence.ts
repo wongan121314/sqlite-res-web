@@ -38,6 +38,9 @@ export const STORAGE_KEYS = {
   driveTombstones: 'fb_v2_drive_tombstones',
   driveFilesFolderId: 'fb_v2_drive_files_folder_id',
   driveFileManifest: 'fb_v2_drive_file_manifest',
+  drivePendingSync: 'fb_v2_drive_pending_sync',
+  dashboardSummaries: 'fb_v2_dashboard_summaries',
+  customGroups: 'fb_v2_custom_groups',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';

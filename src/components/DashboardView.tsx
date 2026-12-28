@@ -5,28 +5,61 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bot,
   CheckSquare,
+  Clock,
   Download,
   FileJson,
   FileSpreadsheet,
   Image as ImageIcon,
   LayoutDashboard,
+  Loader2,
   Maximize2,
+  Pencil,
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
+  Sparkles,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
-import { LibraryDef, RecordRow } from '../types/database';
+import {
+  DashboardSummaryDef,
+  DashboardSummaryRefresh,
+  LibraryDef,
+  RecordRow,
+} from '../types/database';
 import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
 import { SvgChart } from './SvgChart';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface DashboardViewProps {
   allLibraries: LibraryDef[];
   allRecords: Record<string, RecordRow[]>;
   savedCharts: SavedChartDef[];
+  summaries?: DashboardSummaryDef[];
+  refreshingSummaryIds?: string[];
+  isOnline?: boolean;
+  onAddSummary?: (input: {
+    title: string;
+    libraryId: string;
+    prompt: string;
+    refreshSchedule: DashboardSummaryRefresh;
+  }) => Promise<void> | void;
+  onUpdateSummary?: (
+    id: string,
+    patch: {
+      title: string;
+      libraryId: string;
+      prompt: string;
+      refreshSchedule: DashboardSummaryRefresh;
+    },
+    refreshNow?: boolean
+  ) => Promise<void> | void;
+  onDeleteSummary?: (id: string) => void;
+  onRefreshSummary?: (id: string) => Promise<void> | void;
   onToggleDashboard: (chartId: string) => void;
   onRemoveManyFromDashboard: (chartIds: string[]) => void;
   onDeleteChart: (chartId: string) => void;
@@ -124,10 +157,29 @@ function exportChartCsv(
   triggerDownload(new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' }), `${safeFileName(chart.title)}.csv`);
 }
 
+const REFRESH_LABELS: Record<DashboardSummaryRefresh, string> = {
+  manual: 'Manual only',
+  on_online: 'Whenever online',
+  daily_online: 'Daily while online',
+};
+
+const SUMMARY_PROMPT_EXAMPLES = [
+  'Summarize key totals, top categories, and recent activity.',
+  'Highlight overdue items, open tasks, or entries needing attention.',
+  'Compare counts and averages across statuses and dates.',
+];
+
 export function DashboardView({
   allLibraries,
   allRecords,
   savedCharts,
+  summaries = [],
+  refreshingSummaryIds = [],
+  isOnline = true,
+  onAddSummary,
+  onUpdateSummary,
+  onDeleteSummary,
+  onRefreshSummary,
   onToggleDashboard,
   onRemoveManyFromDashboard,
   onDeleteChart,
@@ -140,6 +192,67 @@ export function DashboardView({
   const [openExportId, setOpenExportId] = useState<string | null>(null);
   const [showUnpinned, setShowUnpinned] = useState(false);
   const [previewChartId, setPreviewChartId] = useState<string | null>(null);
+
+  // AI Summary Modal State
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
+  const [editingSummaryId, setEditingSummaryId] = useState<string | null>(null);
+  const [sumLibId, setSumLibId] = useState<string>(allLibraries[0]?.id || '');
+  const [sumTitle, setSumTitle] = useState('');
+  const [sumPrompt, setSumPrompt] = useState('');
+  const [sumSchedule, setSumSchedule] = useState<DashboardSummaryRefresh>('on_online');
+  const [sumSubmitting, setSumSubmitting] = useState(false);
+
+  const openNewSummaryModal = () => {
+    setEditingSummaryId(null);
+    setSumLibId(allLibraries[0]?.id || '');
+    setSumTitle('');
+    setSumPrompt('');
+    setSumSchedule('on_online');
+    setSummaryModalOpen(true);
+  };
+
+  const openEditSummaryModal = (s: DashboardSummaryDef) => {
+    setEditingSummaryId(s.id);
+    setSumLibId(s.libraryId || allLibraries[0]?.id || '');
+    setSumTitle(s.title);
+    setSumPrompt(s.prompt);
+    setSumSchedule(s.refreshSchedule);
+    setSummaryModalOpen(true);
+  };
+
+  const handleSaveSummaryForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetLibId = sumLibId || allLibraries[0]?.id || '';
+    const targetLib = allLibraries.find((l) => l.id === targetLibId);
+    const cleanPrompt = sumPrompt.trim();
+    if (!targetLibId || !cleanPrompt || sumSubmitting) return;
+    const cleanTitle = sumTitle.trim() || `${targetLib?.name || 'Library'} Summary`;
+    setSumSubmitting(true);
+    try {
+      if (editingSummaryId && onUpdateSummary) {
+        await onUpdateSummary(
+          editingSummaryId,
+          {
+            title: cleanTitle,
+            libraryId: targetLibId,
+            prompt: cleanPrompt,
+            refreshSchedule: sumSchedule,
+          },
+          true
+        );
+      } else if (onAddSummary) {
+        await onAddSummary({
+          title: cleanTitle,
+          libraryId: targetLibId,
+          prompt: cleanPrompt,
+          refreshSchedule: sumSchedule,
+        });
+      }
+      setSummaryModalOpen(false);
+    } finally {
+      setSumSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     if (!previewChartId) return;
@@ -289,10 +402,20 @@ export function DashboardView({
                 </button>
               </>
             )}
+            {onAddSummary && allLibraries.length > 0 && (
+              <button
+                type="button"
+                onClick={openNewSummaryModal}
+                className="h-8 px-3 rounded-lg border border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--accent)] hover:bg-[var(--accent-soft)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                New AI Summary
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenCharts}
-              className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+              className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               New Chart
@@ -369,8 +492,154 @@ export function DashboardView({
           <StatCard label="Libraries" value={allLibraries.length} />
           <StatCard label="Total records" value={totalRecords} />
           <StatCard label="Pinned charts" value={dashboardCharts.length} />
-          <StatCard label="All saved charts" value={savedCharts.length} />
+          <StatCard label="AI summaries" value={summaries.length} />
         </div>
+
+        {/* AI Summary Cards */}
+        {(onAddSummary || summaries.length > 0) && (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-[var(--accent)]" />
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                  AI Summary Cards
+                </h2>
+                <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
+                  ({summaries.length})
+                </span>
+              </div>
+              {onAddSummary && allLibraries.length > 0 && summaries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={openNewSummaryModal}
+                  className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Summary
+                </button>
+              )}
+            </div>
+
+            {summaries.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    Create AI-generated summary cards
+                  </div>
+                  <p className="text-[12.5px] text-[var(--text-muted)]">
+                    Pick any library, describe what to summarize, and choose whether it refreshes manually, whenever online, or once a day while online.
+                  </p>
+                </div>
+                {onAddSummary && allLibraries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openNewSummaryModal}
+                    className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> Create Summary Card
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {summaries.map((s) => {
+                  const lib = allLibraries.find((l) => l.id === s.libraryId);
+                  const isRefreshing = refreshingSummaryIds.includes(s.id);
+                  return (
+                    <article
+                      key={s.id}
+                      className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] overflow-hidden flex flex-col"
+                    >
+                      <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                            <h3 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
+                              {s.title}
+                            </h3>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)] mt-0.5">
+                            <span>{lib?.name || 'Unknown library'}</span>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {REFRESH_LABELS[s.refreshSchedule] || 'Manual only'}
+                            </span>
+                            {s.lastRefreshedAt && (
+                              <>
+                                <span>·</span>
+                                <span>Updated {new Date(s.lastRefreshedAt).toLocaleString()}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onRefreshSummary && (
+                            <button
+                              type="button"
+                              disabled={isRefreshing || !isOnline}
+                              onClick={() => void onRefreshSummary(s.id)}
+                              className="h-7 px-2 rounded-md border border-[var(--border-default)] text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 inline-flex items-center gap-1 cursor-pointer"
+                              title={!isOnline ? 'Offline — connect to refresh summary' : 'Refresh AI summary'}
+                            >
+                              {isRefreshing ? (
+                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                              ) : (
+                                <RefreshCw className="w-3 h-3" />
+                              )}
+                              <span className="hidden sm:inline">{isRefreshing ? 'Refreshing' : 'Refresh'}</span>
+                            </button>
+                          )}
+                          {onUpdateSummary && (
+                            <button
+                              type="button"
+                              onClick={() => openEditSummaryModal(s)}
+                              className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                              title="Edit summary card"
+                              aria-label="Edit summary card"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {onDeleteSummary && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteSummary(s.id)}
+                              className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                              title="Delete summary card"
+                              aria-label="Delete summary card"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="px-4 py-3.5 text-[13px] text-[var(--text-primary)] flex-1">
+                        {isRefreshing && !s.summaryText ? (
+                          <div className="flex items-center gap-2 text-[var(--text-muted)] py-3">
+                            <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                            Generating AI summary...
+                          </div>
+                        ) : s.summaryText ? (
+                          <MarkdownRenderer content={s.summaryText} />
+                        ) : (
+                          <p className="text-[12.5px] text-[var(--text-muted)] italic">
+                            No summary generated yet. {isOnline ? 'Click Refresh to generate.' : 'Connect to the internet and click Refresh.'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="px-4 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[11px] text-[var(--text-muted)] truncate">
+                        Prompt: {s.prompt}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Charts grid */}
         {dashboardCharts.length === 0 ? (
@@ -720,6 +989,140 @@ export function DashboardView({
           </div>
         );
       })()}
+      {/* Create / Edit AI Summary Modal */}
+      {summaryModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingSummaryId ? 'Edit AI Summary Card' : 'New AI Summary Card'}
+          onClick={() => setSummaryModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void handleSaveSummaryForm(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[var(--accent)]" />
+                <h2 className="text-[15px] font-bold text-[var(--text-primary)]">
+                  {editingSummaryId ? 'Edit AI Summary Card' : 'New AI Summary Card'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSummaryModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto max-h-[75vh]">
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                  Library to summarize
+                </label>
+                <select
+                  value={sumLibId}
+                  onChange={(e) => setSumLibId(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                >
+                  {allLibraries.map((lib) => (
+                    <option key={lib.id} value={lib.id}>
+                      {lib.name} ({(allRecords[lib.id] || []).length} records)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                  Card title
+                </label>
+                <input
+                  type="text"
+                  value={sumTitle}
+                  onChange={(e) => setSumTitle(e.target.value)}
+                  placeholder="e.g., Monthly Expense Highlights"
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                  What should AI summarize?
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={sumPrompt}
+                  onChange={(e) => setSumPrompt(e.target.value)}
+                  placeholder="Describe the metrics, highlights, or breakdown you want summarized..."
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {SUMMARY_PROMPT_EXAMPLES.map((ex) => (
+                    <button
+                      key={ex}
+                      type="button"
+                      onClick={() => setSumPrompt(ex)}
+                      className="px-2 py-0.5 rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] hover:border-[var(--accent)] text-[11px] text-[var(--text-secondary)] cursor-pointer text-left"
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                  Automatic refresh schedule
+                </label>
+                <select
+                  value={sumSchedule}
+                  onChange={(e) => setSumSchedule(e.target.value as DashboardSummaryRefresh)}
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                >
+                  <option value="on_online">Whenever device is online</option>
+                  <option value="daily_online">Once a day while online</option>
+                  <option value="manual">Manual refresh only</option>
+                </select>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Summaries always stay cached for offline viewing and refresh automatically based on your choice.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSummaryModalOpen(false)}
+                className="h-9 px-3.5 rounded-lg border border-[var(--border-default)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sumSubmitting || !sumPrompt.trim()}
+                className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {sumSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" /> {editingSummaryId ? 'Save & Refresh' : 'Create & Generate'}
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </main>
   );
 }

@@ -28,6 +28,7 @@ import {
 import {
   CellValue,
   LibraryDef,
+  PendingSyncState,
   RecordRow,
 } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
@@ -77,12 +78,15 @@ interface WorkspaceSettingsProps {
   driveFilesFolderName?: string;
   driveFileManifest?: Record<string, SyncedFileEntry>;
   isOnline: boolean;
+  pendingSync?: PendingSyncState | null;
   initialTab?: SettingsTab;
   onConnectDrive: () => Promise<void>;
   onSwitchDriveAccount?: () => Promise<void>;
   onDisconnectDrive: () => Promise<void>;
   onPushDrive: () => Promise<void>;
   onPullDrive: () => Promise<void>;
+  onCheckPendingSync?: () => void;
+  onCancelPendingSync?: () => void;
 }
 
 type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'appearance';
@@ -206,12 +210,15 @@ export function WorkspaceSettings({
   driveFilesFolderName = 'Fieldbase Files',
   driveFileManifest,
   isOnline,
+  pendingSync,
   initialTab,
   onConnectDrive,
   onSwitchDriveAccount,
   onDisconnectDrive,
   onPushDrive,
   onPullDrive,
+  onCheckPendingSync,
+  onCancelPendingSync,
 }: WorkspaceSettingsProps) {
   const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
@@ -553,6 +560,56 @@ export function WorkspaceSettings({
                   {isOnline ? 'Online' : 'Offline'}
                 </div>
               </div>
+
+              {pendingSync && (
+                <div className="px-4 py-3 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                        {isOnline ? (
+                          <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        ) : (
+                          <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        )}
+                        <span>
+                          Pending Sync {pendingSync.targetLibraryName ? `· ${pendingSync.targetLibraryName}` : ''}
+                        </span>
+                      </div>
+                      <p className="text-[12px] text-[var(--text-secondary)]">
+                        {pendingSync.reason} · Queued {new Date(pendingSync.queuedAt).toLocaleString()}
+                      </p>
+                      <p className="text-[11.5px] text-[var(--text-muted)]">
+                        {isOnline
+                          ? 'Internet connection detected. You can run this pending sync now or cancel it.'
+                          : 'Waiting for an internet connection. Check connectivity or cancel this queued sync.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {onCheckPendingSync && (
+                        <button
+                          type="button"
+                          disabled={driveSyncing}
+                          onClick={onCheckPendingSync}
+                          className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />
+                          {isOnline ? 'Sync Pending Now' : 'Check Sync Status'}
+                        </button>
+                      )}
+                      {onCancelPendingSync && (
+                        <button
+                          type="button"
+                          disabled={driveSyncing}
+                          onClick={onCancelPendingSync}
+                          className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Cancel Pending Sync
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {driveError && (
                 <div className="px-3.5 py-2.5 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] text-[12.5px] text-[var(--danger)] flex flex-wrap items-start gap-2.5">

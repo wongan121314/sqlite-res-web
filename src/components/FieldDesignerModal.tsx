@@ -5,6 +5,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
@@ -2925,6 +2926,26 @@ export function FieldDesignerModal({
                             />
                           </div>
                         )}
+                        <div className="pt-2 border-t border-[var(--border-subtle)]/70 flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+                            Tile position
+                            <InfoTooltip text="Choose where action tiles appear relative to this input field." />
+                          </span>
+                          <select
+                            value={selectedField.options?.tilePosition || 'right'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                tilePosition: e.target.value as 'top' | 'bottom' | 'left' | 'right',
+                              })
+                            }
+                            className="h-7 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                          >
+                            <option value="right">Right (default)</option>
+                            <option value="left">Left</option>
+                            <option value="top">Top</option>
+                            <option value="bottom">Bottom</option>
+                          </select>
+                        </div>
                       </div>
                     )}
 
@@ -3724,6 +3745,12 @@ export function FieldDesignerModal({
                 >
                   {draftLib.passwordHash ? 'Update Password' : 'Set Password'}
                 </button>
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 flex items-start gap-2 text-[11.5px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Important:</strong> Passwords cannot be recovered or reset. If you forget the password for this library, you will need to delete the library in Settings.
+                </span>
               </div>
               {pwNotice && <p className="text-[12px] text-[var(--success)]">{pwNotice}</p>}
             </div>

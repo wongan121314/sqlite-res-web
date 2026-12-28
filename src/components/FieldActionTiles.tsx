@@ -335,10 +335,10 @@ export function SetEventTileButton({
 
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-full mt-1.5 z-50 w-72 sm:w-80 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-3 space-y-2.5 text-[12px]"
+            className="absolute right-0 top-full mt-1.5 z-50 w-72 sm:w-80 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:mt-0 max-sm:w-[calc(100vw-24px)] max-sm:max-w-sm max-sm:max-h-[82vh] max-sm:overflow-y-auto rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-3 space-y-2.5 text-[12px]"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
@@ -603,10 +603,10 @@ export function CaseConvertTileButton({
 
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-full mt-1.5 z-50 w-44 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-1.5 space-y-0.5 text-[12px]"
+            className="absolute right-0 top-full mt-1.5 z-50 w-44 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:mt-0 max-sm:w-[calc(100vw-24px)] max-sm:max-w-xs rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-1.5 space-y-0.5 text-[12px]"
           >
             <button
               type="button"
@@ -676,10 +676,10 @@ export function HelpExampleTileButton({
 
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-full mt-1.5 z-50 w-64 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-3 space-y-2 text-[12px] normal-case tracking-normal font-normal"
+            className="absolute right-0 top-full mt-1.5 z-50 w-64 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:mt-0 max-sm:w-[calc(100vw-24px)] max-sm:max-w-sm max-sm:max-h-[82vh] max-sm:overflow-y-auto rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-3 space-y-2 text-[12px] normal-case tracking-normal font-normal"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-[var(--text-primary)] truncate">

@@ -253,6 +253,7 @@ export interface FieldOptions {
   enableCaseConvertTile?: boolean;
   enableClearTile?: boolean;
   helpExample?: string;
+  tilePosition?: 'top' | 'bottom' | 'left' | 'right';
 
   // Status / workflow field
   statusStages?: WorkflowStage[];
@@ -404,6 +405,26 @@ export interface FilterCondition {
 export interface SortRule {
   fieldKey: string;
   dir: 'asc' | 'desc';
+}
+
+export type DashboardSummaryRefresh = 'manual' | 'on_online' | 'daily_online';
+
+export interface DashboardSummaryDef {
+  id: string;
+  title: string;
+  libraryId: string;
+  prompt: string;
+  summaryText: string;
+  refreshSchedule: DashboardSummaryRefresh;
+  lastRefreshedAt?: string;
+  createdAt: string;
+}
+
+export interface PendingSyncState {
+  queuedAt: string;
+  reason: string;
+  targetLibraryId?: string;
+  targetLibraryName?: string;
 }
 
 export interface FieldPaletteItem {

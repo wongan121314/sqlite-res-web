@@ -44,8 +44,14 @@ import {
 import { ShareLibraryModal } from './components/ShareLibraryModal';
 import {
   CellValue,
+  DashboardSummaryDef,
+  DashboardSummaryRefresh,
+  FieldDef,
+  LIBRARY_COLORS,
   LibraryDef,
+  LibraryIconName,
   MediaAsset,
+  PendingSyncState,
   RecordRow,
   ViewMode,
   isLayoutFieldType,
@@ -79,10 +85,11 @@ import {
   computeChecksum,
 } from './components/WorkspaceSettings';
 import { AboutPage } from './components/AboutPage';
-import { AIAssistantView } from './components/AIAssistantView';
+import { AIAssistantView, ProposedLibraryFieldInput } from './components/AIAssistantView';
+import { requestAssistant } from './services/aiClient';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   SYNC_FILE_NAME,
@@ -205,7 +212,17 @@ export default function App() {
   // Modals
   const [designerLibId, setDesignerLibId] = useState<string | null>(null);
   const [newLibTemplateId, setNewLibTemplateId] = useState<string | null>(null);
+  const [newLibInitialGroup, setNewLibInitialGroup] = useState<string | undefined>(undefined);
   const [newLibOpen, setNewLibOpen] = useState(false);
+
+  // Custom group names & Dashboard AI Summaries
+  const [customGroupNames, setCustomGroupNames] = useState<string[]>(() =>
+    loadLocalJson<string[]>(STORAGE_KEYS.customGroups, [])
+  );
+  const [dashboardSummaries, setDashboardSummaries] = useState<DashboardSummaryDef[]>(() =>
+    loadLocalJson<DashboardSummaryDef[]>(STORAGE_KEYS.dashboardSummaries, [])
+  );
+  const [refreshingSummaryIds, setRefreshingSummaryIds] = useState<string[]>([]);
 
   // Toast notifications
   const [toast, setToast] = useState<string | null>(null);
@@ -277,6 +294,9 @@ export default function App() {
     loadLocalJson<Record<string, SyncedFileEntry>>(STORAGE_KEYS.driveFileManifest, {})
   );
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [pendingSync, setPendingSync] = useState<PendingSyncState | null>(() =>
+    loadLocalJson<PendingSyncState | null>(STORAGE_KEYS.drivePendingSync, null)
+  );
   const [driveTombstones, setDriveTombstones] = useState<SyncTombstones>(() =>
     normalizeTombstones(loadLocalJson<SyncTombstones>(STORAGE_KEYS.driveTombstones, EMPTY_TOMBSTONES))
   );
@@ -294,6 +314,9 @@ export default function App() {
   const driveTombstonesRef = useRef(driveTombstones);
   const driveFilesFolderIdRef = useRef(driveFilesFolderId);
   const driveFileManifestRef = useRef(driveFileManifest);
+  const pendingSyncRef = useRef(pendingSync);
+  const customGroupNamesRef = useRef(customGroupNames);
+  const dashboardSummariesRef = useRef(dashboardSummaries);
   const fbUserRef = useRef(fbUser);
   const ownedSharedIdsRef = useRef(ownedSharedIds);
 
@@ -305,8 +328,25 @@ export default function App() {
   driveTombstonesRef.current = driveTombstones;
   driveFilesFolderIdRef.current = driveFilesFolderId;
   driveFileManifestRef.current = driveFileManifest;
+  pendingSyncRef.current = pendingSync;
+  customGroupNamesRef.current = customGroupNames;
+  dashboardSummariesRef.current = dashboardSummaries;
   fbUserRef.current = fbUser;
   ownedSharedIdsRef.current = ownedSharedIds;
+
+  const persistPendingSync = useCallback((next: PendingSyncState | null) => {
+    pendingSyncRef.current = next;
+    setPendingSync(next);
+    if (next) {
+      saveLocalJson(STORAGE_KEYS.drivePendingSync, next);
+    } else {
+      try {
+        localStorage.removeItem(STORAGE_KEYS.drivePendingSync);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
 
   const persistDriveFileManifest = useCallback((next: Record<string, SyncedFileEntry>) => {
     driveFileManifestRef.current = next;
@@ -477,6 +517,14 @@ export default function App() {
     if (!isIdbHydrated) return;
     saveLocalJson(STORAGE_KEYS.activity, activity);
   }, [isIdbHydrated, activity]);
+  useEffect(() => {
+    if (!isIdbHydrated) return;
+    saveLocalJson(STORAGE_KEYS.customGroups, customGroupNames);
+  }, [isIdbHydrated, customGroupNames]);
+  useEffect(() => {
+    if (!isIdbHydrated) return;
+    saveLocalJson(STORAGE_KEYS.dashboardSummaries, dashboardSummaries);
+  }, [isIdbHydrated, dashboardSummaries]);
 
   // Persist full snapshot to IndexedDB on any non-record state change (libraries, charts, backups, inline edits)
   useEffect(() => {
@@ -506,6 +554,29 @@ export default function App() {
       // ignore
     }
   }, [darkMode]);
+
+  // Reflect offline status cleanly in favicon and browser status-bar theme-color
+  useEffect(() => {
+    const themeColor = !isOnline ? '#4b5563' : darkMode ? '#141923' : '#1d5ce0';
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.content = themeColor;
+
+    const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (iconLink) {
+      if (!isOnline) {
+        const offlineSvg =
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="112" fill="#4b5563"/><g fill="none" stroke="#e5e7eb" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="256" cy="156" rx="116" ry="44"/><path d="M140 156v100c0 24.3 51.9 44 116 44s116-19.7 116-44V156"/><path d="M140 256v100c0 24.3 51.9 44 116 44s116-19.7 116-44V256"/></g></svg>';
+        iconLink.href = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(offlineSvg)}`;
+      } else {
+        iconLink.href = '/icon.svg';
+      }
+    }
+  }, [isOnline, darkMode]);
 
   // Firebase Auth readiness listener
   useEffect(() => {
@@ -634,8 +705,15 @@ export default function App() {
   );
 
   const existingGroups = useMemo(
-    () => Array.from(new Set(libraries.map((l) => l.group).filter(Boolean))),
-    [libraries]
+    () =>
+      Array.from(
+        new Set([
+          'My Libraries',
+          ...libraries.map((l) => l.group).filter(Boolean),
+          ...customGroupNames,
+        ])
+      ),
+    [libraries, customGroupNames]
   );
 
   const logActivity = useCallback((kind: ActivityEntry['kind'], summary: string) => {
@@ -1071,6 +1149,7 @@ export default function App() {
         setDriveFileId(remote.fileId);
         setDriveLastSynced(stamp);
         setDriveSyncStatus('synced');
+        persistPendingSync(null);
         persistDriveMeta(remote.fileId, stamp, opts?.email);
         showToast(summaryMsg);
         logActivity('backup', summaryMsg);
@@ -1092,6 +1171,7 @@ export default function App() {
       setDriveFileId(res.fileId);
       setDriveLastSynced(res.modifiedTime);
       setDriveSyncStatus('synced');
+      persistPendingSync(null);
       persistDriveMeta(res.fileId, res.modifiedTime, opts?.email);
       showToast(summaryMsg);
       logActivity('backup', `${summaryMsg} (${SYNC_FILE_NAME})`);
@@ -1102,6 +1182,7 @@ export default function App() {
       persistTombstones,
       persistDriveFileManifest,
       persistDriveFilesFolderId,
+      persistPendingSync,
       logActivity,
       showToast,
     ]
@@ -1109,9 +1190,20 @@ export default function App() {
 
   const handlePushDrive = useCallback(async (targetLibraryId?: string | null) => {
     if (!isOnline) {
+      const targetLib = targetLibraryId
+        ? librariesRef.current.find((l) => l.id === targetLibraryId)
+        : null;
+      persistPendingSync({
+        queuedAt: new Date().toISOString(),
+        reason: targetLib
+          ? `Sync queued while offline for "${targetLib.name}"`
+          : 'Workspace sync queued while offline',
+        targetLibraryId: targetLib?.id,
+        targetLibraryName: targetLib?.name,
+      });
       setDriveSyncStatus('error');
-      setDriveError('You are offline. Reconnect to the internet and tap Sync again.');
-      showToast('Offline — cannot sync right now');
+      setDriveError('You are offline. Sync is queued and will run when connected.');
+      showToast('Offline — sync queued as pending');
       return;
     }
     setDriveSyncing(true);
@@ -1155,7 +1247,36 @@ export default function App() {
     } finally {
       setDriveSyncing(false);
     }
-  }, [isOnline, driveUserEmail, mergeAndPushWorkspace, showToast]);
+  }, [isOnline, driveUserEmail, mergeAndPushWorkspace, persistPendingSync, showToast]);
+
+  const handleCheckPendingSync = useCallback(() => {
+    const current = pendingSyncRef.current;
+    const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
+    if (!onlineNow) {
+      if (current) {
+        persistPendingSync({ ...current, queuedAt: new Date().toISOString() });
+      }
+      showToast('Still offline — pending sync stays queued');
+      return;
+    }
+    void handlePushDrive(current?.targetLibraryId || null);
+  }, [isOnline, persistPendingSync, handlePushDrive, showToast]);
+
+  const handleCancelPendingSync = useCallback(() => {
+    persistPendingSync(null);
+    setDriveError(null);
+    if (driveSyncStatus === 'error') setDriveSyncStatus('idle');
+    showToast('Pending sync cancelled');
+  }, [persistPendingSync, driveSyncStatus, showToast]);
+
+  const prevOnlineForSyncRef = useRef(isOnline);
+  useEffect(() => {
+    const wasOnline = prevOnlineForSyncRef.current;
+    prevOnlineForSyncRef.current = isOnline;
+    if (!wasOnline && isOnline && pendingSyncRef.current && driveConnected) {
+      void handlePushDrive(pendingSyncRef.current.targetLibraryId || null);
+    }
+  }, [isOnline, driveConnected, handlePushDrive]);
 
   const handlePullDrive = useCallback(async () => {
     if (!isOnline) {
@@ -2025,40 +2146,51 @@ export default function App() {
     logActivity('import', `Imported ${built.length} records into ${libName}`);
   };
 
-  /* ---- Library CRUD ---- */
+  /* ---- Library & Group CRUD ---- */
 
-  const handleCreateLibrary = (newLib: LibraryDef) => {
-    const now = new Date().toISOString();
-    const stamped: LibraryDef = {
-      ...newLib,
-      createdAt: newLib.createdAt || now,
-      updatedAt: now,
-    };
-    if (driveTombstonesRef.current.libraries[stamped.id]) {
-      const nextLibTombstones = { ...driveTombstonesRef.current.libraries };
-      delete nextLibTombstones[stamped.id];
-      persistTombstones({ ...driveTombstonesRef.current, libraries: nextLibTombstones });
-    }
-    librariesRef.current = [...librariesRef.current, stamped];
-    recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: [] };
-    setLibraries((prev) => [...prev, stamped]);
-    setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: [] }));
-    setNewLibOpen(false);
-    setNewLibTemplateId(null);
-    setActiveLibraryId(stamped.id);
-    setActiveView(stamped.defaultView);
-    setActivePage('library');
-    logActivity('library', `Created library "${stamped.name}"`);
-  };
+  const handleCreateLibrary = useCallback(
+    (newLib: LibraryDef, options?: { navigate?: boolean }) => {
+      const shouldNavigate = options?.navigate !== false;
+      const now = new Date().toISOString();
+      const stamped: LibraryDef = {
+        ...newLib,
+        createdAt: newLib.createdAt || now,
+        updatedAt: now,
+      };
+      if (driveTombstonesRef.current.libraries[stamped.id]) {
+        const nextLibTombstones = { ...driveTombstonesRef.current.libraries };
+        delete nextLibTombstones[stamped.id];
+        persistTombstones({ ...driveTombstonesRef.current, libraries: nextLibTombstones });
+      }
+      librariesRef.current = [...librariesRef.current, stamped];
+      recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: [] };
+      setLibraries((prev) => [...prev, stamped]);
+      setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: [] }));
+      if (shouldNavigate) {
+        setNewLibOpen(false);
+        setNewLibTemplateId(null);
+        setNewLibInitialGroup(undefined);
+        setActiveLibraryId(stamped.id);
+        setActiveView(stamped.defaultView);
+        setActivePage('library');
+      }
+      logActivity('library', `Created library "${stamped.name}"`);
+    },
+    [persistTombstones, logActivity]
+  );
 
-  const handleSaveLibraryDesign = (updated: LibraryDef) => {
-    const stamped = { ...updated, updatedAt: new Date().toISOString() };
-    setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
-    logActivity('library', `Updated design of "${stamped.name}"`);
-    if (fbUser && ownedSharedIds.has(toSafeFirestoreId(stamped.id))) {
-      void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || []).catch(() => {});
-    }
-  };
+  const handleSaveLibraryDesign = useCallback(
+    (updated: LibraryDef) => {
+      const stamped = { ...updated, updatedAt: new Date().toISOString() };
+      librariesRef.current = librariesRef.current.map((l) => (l.id === stamped.id ? stamped : l));
+      setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
+      logActivity('library', `Updated design of "${stamped.name}"`);
+      if (fbUser && ownedSharedIds.has(toSafeFirestoreId(stamped.id))) {
+        void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || []).catch(() => {});
+      }
+    },
+    [fbUser, ownedSharedIds, logActivity]
+  );
 
   const handleAddFieldChoice = useCallback(
     (libraryId: string, fieldId: string, newOption: string) => {
@@ -2099,18 +2231,22 @@ export default function App() {
   };
 
   const handleDeleteLibrary = (libraryId: string) => {
-    const lib = libraries.find((l) => l.id === libraryId);
+    const lib = librariesRef.current.find((l) => l.id === libraryId);
     if (!lib || lib.locked) return;
     const now = new Date().toISOString();
-    const nextChartTombstones = { ...driveTombstones.charts };
-    savedCharts.forEach((c) => {
+    const nextChartTombstones = { ...driveTombstonesRef.current.charts };
+    savedChartsRef.current.forEach((c) => {
       if (c.libraryId === libraryId) nextChartTombstones[c.id] = now;
     });
     persistTombstones({
-      ...driveTombstones,
-      libraries: { ...driveTombstones.libraries, [libraryId]: now },
+      ...driveTombstonesRef.current,
+      libraries: { ...driveTombstonesRef.current.libraries, [libraryId]: now },
       charts: nextChartTombstones,
     });
+    librariesRef.current = librariesRef.current.filter((l) => l.id !== libraryId);
+    const nextRecs = { ...recordsByLibraryRef.current };
+    delete nextRecs[libraryId];
+    recordsByLibraryRef.current = nextRecs;
     setLibraries((prev) => prev.filter((l) => l.id !== libraryId));
     setRecordsByLibrary((prev) => {
       const next = { ...prev };
@@ -2118,6 +2254,7 @@ export default function App() {
       return next;
     });
     setSavedCharts((prev) => prev.filter((c) => c.libraryId !== libraryId));
+    setDashboardSummaries((prev) => prev.filter((s) => s.libraryId !== libraryId));
     setDesignerLibId(null);
     if (activeLibraryId === libraryId) {
       setActiveLibraryId(null);
@@ -2125,6 +2262,408 @@ export default function App() {
     }
     logActivity('library', `Deleted library "${lib.name}"`);
   };
+
+  /* ---- Charts, AI Summaries & Assistant Library/Group Actions ---- */
+
+  const handleSaveOrUpdateChart = useCallback((chart: SavedChartDef) => {
+    setSavedCharts((prev) => {
+      const idx = prev.findIndex((c) => c.id === chart.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = chart;
+        return next;
+      }
+      return [chart, ...prev];
+    });
+  }, []);
+
+  const buildSummarySnapshot = useCallback((lib: LibraryDef, rows: RecordRow[]): string => {
+    const dataFields = lib.fields.filter((f) => !isLayoutFieldType(f.type));
+    const lines: string[] = [
+      `Target Library: ${lib.name} (Group: ${lib.group || 'My Libraries'}, Total records: ${rows.length})`,
+      `Fields: ${dataFields.map((f) => `${f.label} [${f.key}] (${f.type})`).join(', ')}`,
+    ];
+    for (const f of dataFields) {
+      if (f.type === 'integer' || f.type === 'real' || f.type === 'rating' || f.type === 'range') {
+        const nums = rows.map((r) => Number(r[f.key])).filter((n) => Number.isFinite(n));
+        if (nums.length > 0) {
+          const sum = nums.reduce((a, b) => a + b, 0);
+          lines.push(
+            `Numeric stats for ${f.label}: count=${nums.length}, sum=${sum.toFixed(2)}, avg=${(sum / nums.length).toFixed(2)}, min=${Math.min(...nums)}, max=${Math.max(...nums)}`
+          );
+        }
+      }
+    }
+    const sample = rows.slice(0, 60);
+    if (sample.length > 0) {
+      lines.push(`Records (showing ${sample.length} of ${rows.length}):`);
+      sample.forEach((row, idx) => {
+        const pairs = dataFields
+          .map((f) => {
+            const v = row[f.key];
+            if (v === undefined || v === null || v === '') return null;
+            if (isMediaAsset(v)) return `${f.label}=[File: ${v.name}]`;
+            const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+            return `${f.label}=${s.length > 100 ? `${s.slice(0, 100)}...` : s}`;
+          })
+          .filter(Boolean)
+          .join('; ');
+        if (pairs) lines.push(`${idx + 1}. ${pairs}`);
+      });
+    }
+    return lines.join('\n');
+  }, []);
+
+  const handleRefreshSummary = useCallback(
+    async (summaryId: string) => {
+      const target = dashboardSummariesRef.current.find((s) => s.id === summaryId);
+      if (!target) return;
+      const lib = librariesRef.current.find((l) => l.id === target.libraryId);
+      if (!lib) {
+        showToast('Library for this summary no longer exists.');
+        return;
+      }
+      if (lib.passwordHash && !unlockedLibraryIds.has(lib.id)) {
+        showToast(`Unlock "${lib.name}" first to refresh this summary.`);
+        return;
+      }
+      if (!isOnline) {
+        showToast('Offline — connect to the internet to refresh AI summaries.');
+        return;
+      }
+      setRefreshingSummaryIds((prev) => (prev.includes(summaryId) ? prev : [...prev, summaryId]));
+      try {
+        const rows = recordsByLibraryRef.current[lib.id] || [];
+        const snapshot = buildSummarySnapshot(lib, rows);
+        const promptQuestion = `Generate a concise dashboard summary card titled "${target.title}" for the library "${lib.name}".\nUser instructions: ${target.prompt}\n\nProvide clear bullet points or key takeaways in clean markdown based strictly on the provided library records. Do not output any JSON action code blocks.`;
+        const reply = await requestAssistant({
+          question: promptQuestion,
+          history: [],
+          workspaceContext: snapshot,
+        });
+        const cleanReply = reply.replace(/```fieldbase-action[\s\S]*?```/gi, '').trim();
+        const now = new Date().toISOString();
+        setDashboardSummaries((prev) =>
+          prev.map((s) =>
+            s.id === summaryId ? { ...s, summaryText: cleanReply, lastRefreshedAt: now } : s
+          )
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to refresh AI summary.';
+        showToast(msg);
+      } finally {
+        setRefreshingSummaryIds((prev) => prev.filter((id) => id !== summaryId));
+      }
+    },
+    [isOnline, unlockedLibraryIds, buildSummarySnapshot, showToast]
+  );
+
+  const handleAddSummary = useCallback(
+    async (input: {
+      title: string;
+      libraryId: string;
+      prompt: string;
+      refreshSchedule: DashboardSummaryRefresh;
+    }) => {
+      const id = uid('sum');
+      const now = new Date().toISOString();
+      const created: DashboardSummaryDef = {
+        id,
+        title: input.title,
+        libraryId: input.libraryId,
+        prompt: input.prompt,
+        refreshSchedule: input.refreshSchedule,
+        summaryText: isOnline ? 'Generating summary…' : 'Queued — will generate when online.',
+        createdAt: now,
+      };
+      dashboardSummariesRef.current = [created, ...dashboardSummariesRef.current];
+      setDashboardSummaries((prev) => [created, ...prev]);
+      if (isOnline) {
+        await handleRefreshSummary(id);
+      }
+    },
+    [isOnline, handleRefreshSummary]
+  );
+
+  const handleUpdateSummary = useCallback(
+    async (
+      id: string,
+      patch: {
+        title: string;
+        libraryId: string;
+        prompt: string;
+        refreshSchedule: DashboardSummaryRefresh;
+      },
+      refreshNow?: boolean
+    ) => {
+      dashboardSummariesRef.current = dashboardSummariesRef.current.map((s) =>
+        s.id === id ? { ...s, ...patch } : s
+      );
+      setDashboardSummaries((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+      if (refreshNow && isOnline) {
+        await handleRefreshSummary(id);
+      }
+    },
+    [isOnline, handleRefreshSummary]
+  );
+
+  const handleDeleteSummary = useCallback(
+    (id: string) => {
+      setDashboardSummaries((prev) => prev.filter((s) => s.id !== id));
+      showToast('Deleted summary card');
+    },
+    [showToast]
+  );
+
+  // Auto-refresh Dashboard AI summary cards based on each card's refreshSchedule
+  const sessionRefreshedSummariesRef = useRef<Set<string>>(new Set());
+  const summaryOnlinePrevRef = useRef(isOnline);
+  useEffect(() => {
+    const wasOnline = summaryOnlinePrevRef.current;
+    summaryOnlinePrevRef.current = isOnline;
+    if (!wasOnline && isOnline) {
+      sessionRefreshedSummariesRef.current.clear();
+    }
+    if (!isOnline || !isIdbHydrated) return;
+
+    const nowMs = Date.now();
+    const toRefresh: string[] = [];
+    for (const s of dashboardSummariesRef.current) {
+      if (sessionRefreshedSummariesRef.current.has(s.id)) continue;
+      if (s.refreshSchedule === 'on_online') {
+        sessionRefreshedSummariesRef.current.add(s.id);
+        toRefresh.push(s.id);
+      } else if (s.refreshSchedule === 'daily_online') {
+        const lastMs = s.lastRefreshedAt ? Date.parse(s.lastRefreshedAt) : 0;
+        if (!lastMs || Number.isNaN(lastMs) || nowMs - lastMs >= 24 * 60 * 60 * 1000) {
+          sessionRefreshedSummariesRef.current.add(s.id);
+          toRefresh.push(s.id);
+        }
+      }
+    }
+    if (toRefresh.length > 0) {
+      toRefresh.forEach((id) => {
+        void handleRefreshSummary(id);
+      });
+    }
+  }, [isOnline, isIdbHydrated, dashboardSummaries.length, handleRefreshSummary]);
+
+  const toUniqueFieldKey = (label: string, usedKeys: Set<string>): string => {
+    const base =
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'field';
+    let candidate = base;
+    let i = 2;
+    while (usedKeys.has(candidate)) {
+      candidate = `${base}_${i++}`;
+    }
+    usedKeys.add(candidate);
+    return candidate;
+  };
+
+  const handleAiCreateLibrary = useCallback(
+    (input: {
+      name: string;
+      singularName?: string;
+      group?: string;
+      description?: string;
+      icon?: string;
+      color?: string;
+      fields?: ProposedLibraryFieldInput[];
+    }): { ok: boolean; error?: string; libraryId?: string } => {
+      const cleanName = (input.name || '').trim();
+      if (!cleanName) return { ok: false, error: 'Library name is required.' };
+      const usedKeys = new Set<string>();
+      const rawFields: ProposedLibraryFieldInput[] =
+        input.fields && input.fields.length > 0
+          ? input.fields
+          : [
+              { label: 'Title', type: 'text', required: true },
+              { label: 'Notes', type: 'textarea' },
+            ];
+      const builtFields: FieldDef[] = rawFields.map((rf, idx) => {
+        const cleanLabel = (rf.label || `Field ${idx + 1}`).trim();
+        return {
+          id: uid('fld'),
+          key: toUniqueFieldKey(cleanLabel, usedKeys),
+          label: cleanLabel,
+          type: rf.type || 'text',
+          section: 'Details',
+          width: rf.type === 'textarea' ? 'full' : 'half',
+          required: Boolean(rf.required),
+          isTitle: idx === 0,
+          showInTable: true,
+          showInCard: true,
+          options: rf.choices && rf.choices.length > 0 ? { choices: rf.choices } : undefined,
+        };
+      });
+      const allowedIcons = new Set<LibraryIconName>([
+        'building',
+        'users',
+        'checkSquare',
+        'clipboard',
+        'package',
+        'wallet',
+        'fileText',
+        'layers',
+        'calendar',
+        'briefcase',
+        'compass',
+        'bookmark',
+      ]);
+      const icon: LibraryIconName = allowedIcons.has(input.icon as LibraryIconName)
+        ? (input.icon as LibraryIconName)
+        : 'layers';
+      const color =
+        input.color && /^#[0-9a-f]{3,8}$/i.test(input.color)
+          ? input.color
+          : LIBRARY_COLORS[librariesRef.current.length % LIBRARY_COLORS.length];
+      const groupName = (input.group || '').trim() || 'My Libraries';
+      const now = new Date().toISOString();
+      const newLib: LibraryDef = {
+        id: uid('lib'),
+        name: cleanName,
+        singularName: (input.singularName || '').trim() || cleanName.replace(/s$/i, '') || 'Record',
+        group: groupName,
+        icon,
+        color,
+        description: (input.description || '').trim() || `${cleanName} library`,
+        isStarter: false,
+        locked: false,
+        defaultView: 'table',
+        fields: builtFields,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (groupName !== 'My Libraries') {
+        setCustomGroupNames((prev) => (prev.includes(groupName) ? prev : [...prev, groupName]));
+      }
+      handleCreateLibrary(newLib, { navigate: false });
+      showToast(`Created library "${newLib.name}"`);
+      return { ok: true, libraryId: newLib.id };
+    },
+    [handleCreateLibrary, showToast]
+  );
+
+  const handleAiUpdateLibrary = useCallback(
+    (
+      libraryId: string,
+      patch: {
+        name?: string;
+        singularName?: string;
+        group?: string;
+        description?: string;
+        addFields?: ProposedLibraryFieldInput[];
+      }
+    ): { ok: boolean; error?: string } => {
+      const existing = librariesRef.current.find((l) => l.id === libraryId);
+      if (!existing) return { ok: false, error: 'Library not found.' };
+      if (existing.locked) return { ok: false, error: 'Library is locked.' };
+      const usedKeys = new Set(existing.fields.map((f) => f.key));
+      const appendedFields: FieldDef[] = (patch.addFields || [])
+        .filter((af) => af.label && af.label.trim())
+        .map((af) => {
+          const label = af.label.trim();
+          return {
+            id: uid('fld'),
+            key: toUniqueFieldKey(label, usedKeys),
+            label,
+            type: af.type || 'text',
+            section: 'Details',
+            width: af.type === 'textarea' ? 'full' : 'half',
+            required: Boolean(af.required),
+            showInTable: true,
+            showInCard: true,
+            options: af.choices && af.choices.length > 0 ? { choices: af.choices } : undefined,
+          };
+        });
+      const nextGroup = patch.group !== undefined ? patch.group.trim() || existing.group : existing.group;
+      if (nextGroup && nextGroup !== 'My Libraries') {
+        setCustomGroupNames((prev) => (prev.includes(nextGroup) ? prev : [...prev, nextGroup]));
+      }
+      const updated: LibraryDef = {
+        ...existing,
+        name: patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
+        singularName:
+          patch.singularName !== undefined
+            ? patch.singularName.trim() || existing.singularName
+            : existing.singularName,
+        group: nextGroup,
+        description:
+          patch.description !== undefined ? patch.description.trim() : existing.description,
+        fields: appendedFields.length > 0 ? [...existing.fields, ...appendedFields] : existing.fields,
+      };
+      handleSaveLibraryDesign(updated);
+      showToast(`Updated library "${updated.name}"`);
+      return { ok: true };
+    },
+    [handleSaveLibraryDesign, showToast]
+  );
+
+  const handleAiDeleteLibrary = useCallback(
+    (libraryId: string): { ok: boolean; error?: string } => {
+      const existing = librariesRef.current.find((l) => l.id === libraryId);
+      if (!existing) return { ok: false, error: 'Library not found.' };
+      if (existing.locked) return { ok: false, error: 'Library is locked.' };
+      handleDeleteLibrary(libraryId);
+      showToast(`Deleted library "${existing.name}"`);
+      return { ok: true };
+    },
+    [showToast]
+  );
+
+  const handleAiCreateGroup = useCallback(
+    (groupName: string): { ok: boolean; error?: string } => {
+      const clean = groupName.trim();
+      if (!clean) return { ok: false, error: 'Group name cannot be empty.' };
+      setCustomGroupNames((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+      logActivity('library', `Created group "${clean}"`);
+      showToast(`Created group "${clean}"`);
+      return { ok: true };
+    },
+    [logActivity, showToast]
+  );
+
+  const handleAiRenameGroup = useCallback(
+    (groupName: string, newGroupName: string): { ok: boolean; error?: string } => {
+      const oldClean = groupName.trim();
+      const newClean = newGroupName.trim();
+      if (!oldClean || !newClean) return { ok: false, error: 'Both group names are required.' };
+      setCustomGroupNames((prev) => {
+        const filtered = prev.filter((g) => g !== oldClean);
+        return filtered.includes(newClean) ? filtered : [...filtered, newClean];
+      });
+      const now = new Date().toISOString();
+      setLibraries((prev) =>
+        prev.map((l) => (l.group === oldClean ? { ...l, group: newClean, updatedAt: now } : l))
+      );
+      logActivity('library', `Renamed group "${oldClean}" to "${newClean}"`);
+      showToast(`Renamed group to "${newClean}"`);
+      return { ok: true };
+    },
+    [logActivity, showToast]
+  );
+
+  const handleAiDeleteGroup = useCallback(
+    (groupName: string): { ok: boolean; error?: string } => {
+      const clean = groupName.trim();
+      if (!clean) return { ok: false, error: 'Group name is required.' };
+      if (clean === 'My Libraries') {
+        return { ok: false, error: '"My Libraries" is the default group and cannot be deleted.' };
+      }
+      setCustomGroupNames((prev) => prev.filter((g) => g !== clean));
+      const now = new Date().toISOString();
+      setLibraries((prev) =>
+        prev.map((l) => (l.group === clean ? { ...l, group: 'My Libraries', updatedAt: now } : l))
+      );
+      logActivity('library', `Deleted group "${clean}" (moved libraries to My Libraries)`);
+      showToast(`Deleted group "${clean}"`);
+      return { ok: true };
+    },
+    [logActivity, showToast]
+  );
 
   /* ---- Backups ---- */
 
@@ -2218,9 +2757,11 @@ export default function App() {
       <WorkspaceSidebar
         libraries={libraries}
         recordsByLibrary={recordsByLibrary}
+        customGroupNames={customGroupNames}
         activePage={activePage}
         activeLibraryId={activeLibraryId}
         darkMode={darkMode}
+        isOnline={isOnline}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onNavigate={(page) => {
@@ -2235,8 +2776,9 @@ export default function App() {
           setActiveSharedEntry(null);
           handleSelectLibrary(id);
         }}
-        onOpenNewLibrary={() => {
+        onOpenNewLibrary={(groupName) => {
           setNewLibTemplateId(null);
+          setNewLibInitialGroup(groupName);
           setNewLibOpen(true);
         }}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -2244,6 +2786,8 @@ export default function App() {
         driveSyncing={driveSyncing}
         driveSyncStatus={driveSyncStatus}
         driveLastSynced={driveLastSynced}
+        pendingSync={pendingSync}
+        onOpenSyncSettings={openSyncSettings}
         sharedLibraries={sharedIndexEntries}
         ownedSharedIds={ownedSharedIds}
         activeSharedLibraryId={activeSharedEntry?.libraryId || null}
@@ -2263,9 +2807,6 @@ export default function App() {
 
       {/* Main area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-        {/* Inline offline banner (never overlaps sidebar or footer controls) */}
-        <OfflineIndicator />
-
         {/* Mobile top strip when not on a library header */}
         {activePage !== 'library' && (
           <div className="lg:hidden h-12 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 shrink-0 min-w-0">
@@ -2288,6 +2829,13 @@ export default function App() {
             allLibraries={libraries}
             allRecords={recordsByLibrary}
             savedCharts={savedCharts}
+            summaries={dashboardSummaries}
+            refreshingSummaryIds={refreshingSummaryIds}
+            isOnline={isOnline}
+            onAddSummary={handleAddSummary}
+            onUpdateSummary={handleUpdateSummary}
+            onDeleteSummary={handleDeleteSummary}
+            onRefreshSummary={handleRefreshSummary}
             onToggleDashboard={(id) =>
               setSavedCharts((prev) =>
                 prev.map((x) =>
@@ -2336,6 +2884,7 @@ export default function App() {
             onOpenRecord={handleJumpToRecord}
             onOpenNewLibrary={() => {
               setNewLibTemplateId(null);
+              setNewLibInitialGroup(undefined);
               setNewLibOpen(true);
             }}
             onCreateFromTemplate={handleCreateFromTemplate}
@@ -2730,7 +3279,7 @@ export default function App() {
                     allLibraries={libraries}
                     allRecords={recordsByLibrary}
                     savedCharts={savedCharts}
-                    onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
+                    onSaveChart={handleSaveOrUpdateChart}
                     onToggleDashboard={(id) =>
                       setSavedCharts((prev) =>
                         prev.map((x) =>
@@ -2769,7 +3318,7 @@ export default function App() {
             allLibraries={libraries}
             allRecords={recordsByLibrary}
             savedCharts={savedCharts}
-            onSaveChart={(c) => setSavedCharts((prev) => [c, ...prev])}
+            onSaveChart={handleSaveOrUpdateChart}
             onToggleDashboard={(id) =>
               setSavedCharts((prev) =>
                 prev.map((x) =>
@@ -2816,11 +3365,14 @@ export default function App() {
             driveFilesFolderName={SYNC_FILES_FOLDER_NAME}
             driveFileManifest={driveFileManifest}
             isOnline={isOnline}
+            pendingSync={pendingSync}
             onConnectDrive={() => handleConnectDrive()}
             onSwitchDriveAccount={handleSwitchDriveAccount}
             onDisconnectDrive={handleDisconnectDrive}
             onPushDrive={() => handlePushDrive()}
             onPullDrive={handlePullDrive}
+            onCheckPendingSync={handleCheckPendingSync}
+            onCancelPendingSync={handleCancelPendingSync}
           />
         )}
 
@@ -2832,9 +3384,18 @@ export default function App() {
           <AIAssistantView
             libraries={effectiveLibraries}
             recordsByLibrary={effectiveRecordsByLibrary}
+            customGroupNames={customGroupNames}
+            savedCharts={savedCharts}
             unlockedLibraryIds={unlockedLibraryIds}
             onSaveRecord={handleSaveRecord}
             onJumpToRecord={handleJumpToRecord}
+            onSaveChart={handleSaveOrUpdateChart}
+            onCreateLibrary={handleAiCreateLibrary}
+            onUpdateLibrary={handleAiUpdateLibrary}
+            onDeleteLibrary={handleAiDeleteLibrary}
+            onCreateGroup={handleAiCreateGroup}
+            onRenameGroup={handleAiRenameGroup}
+            onDeleteGroup={handleAiDeleteGroup}
           />
         )}
       </div>
@@ -2918,12 +3479,14 @@ export default function App() {
       {newLibOpen && (
         <NewLibraryModal
           initialTemplateId={newLibTemplateId || undefined}
+          initialGroup={newLibInitialGroup}
           existingGroups={existingGroups}
           onClose={() => {
             setNewLibOpen(false);
             setNewLibTemplateId(null);
+            setNewLibInitialGroup(undefined);
           }}
-          onCreate={handleCreateLibrary}
+          onCreate={(lib) => handleCreateLibrary(lib)}
         />
       )}
       {/* Transient toast notification */}

@@ -240,6 +240,7 @@ interface MediaFieldProps {
   allowedExtensions?: string[];
   maxFileSizeMb?: number;
   multiple?: boolean;
+  onRegisterActiveRecorder?: (stopAndSave: (() => Promise<MediaAsset | null>) | null) => void;
 }
 
 export function checkFileSizeLimit(sizeBytes: number, maxFileSizeMb?: number): string | null {
@@ -520,6 +521,47 @@ export function CameraCaptureField({
   );
 }
 
+function getRecordingBarColorClass(ratio: number): string {
+  if (ratio < 0.5) return 'bg-emerald-500';
+  if (ratio < 0.75) return 'bg-lime-500';
+  if (ratio < 0.9) return 'bg-amber-500';
+  return 'bg-red-500';
+}
+
+function RecordingSizeBar({
+  recordedBytes,
+  maxBytes,
+  maxMb,
+}: {
+  recordedBytes: number;
+  maxBytes: number;
+  maxMb: number;
+}) {
+  const ratio = maxBytes > 0 ? Math.min(1, recordedBytes / maxBytes) : 0;
+  const pct = Math.max(2, Math.round(ratio * 100));
+  const barColor = getRecordingBarColorClass(ratio);
+
+  return (
+    <div className="space-y-1 pt-0.5">
+      <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-[#5b6270]">
+        <span className="inline-flex items-center gap-1.5 font-sans font-medium text-[#1f2937]">
+          <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+          Recording size
+        </span>
+        <span>
+          {formatBytes(recordedBytes)} / {maxMb} MB ({Math.round(ratio * 100)}%)
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-[#e5e7eb] overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all duration-200 ${barColor}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function AudioRecorderField({
   value,
   onChange,
@@ -527,15 +569,27 @@ export function AudioRecorderField({
   allowedMimeTypes,
   allowedExtensions,
   maxFileSizeMb,
+  onRegisterActiveRecorder,
 }: MediaFieldProps) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
+  const stopResolveRef = useRef<((asset: MediaAsset | null) => void) | null>(null);
+  const autoStoppedRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   const [recording, setRecording] = useState(false);
   const audioAccept = buildAcceptString('audio/*', allowedMimeTypes, allowedExtensions);
   const [elapsed, setElapsed] = useState(0);
+  const [recordedBytes, setRecordedBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const effectiveMaxMb =
+    maxFileSizeMb && Number.isFinite(maxFileSizeMb) && maxFileSizeMb > 0 ? maxFileSizeMb : 50;
+  const maxBytes = effectiveMaxMb * 1024 * 1024;
 
   const cleanup = () => {
     if (timerRef.current !== null) {
@@ -548,12 +602,41 @@ export function AudioRecorderField({
     }
     recorderRef.current = null;
     setRecording(false);
+    setRecordedBytes(0);
   };
 
   useEffect(() => cleanup, []);
 
+  const stopAndSave = (): Promise<MediaAsset | null> => {
+    const rec = recorderRef.current;
+    if (!rec || rec.state === 'inactive') {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      stopResolveRef.current = resolve;
+      try {
+        rec.stop();
+      } catch {
+        stopResolveRef.current = null;
+        resolve(null);
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (!onRegisterActiveRecorder) return;
+    if (recording) {
+      onRegisterActiveRecorder(stopAndSave);
+      return () => onRegisterActiveRecorder(null);
+    }
+    onRegisterActiveRecorder(null);
+    return undefined;
+  }, [recording, onRegisterActiveRecorder]);
+
   const startRecording = async () => {
     setError(null);
+    setNotice(null);
+    autoStoppedRef.current = false;
     if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
       setError('Audio recording API unavailable. Use Upload Audio instead.');
       return;
@@ -562,6 +645,7 @@ export function AudioRecorderField({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
       chunksRef.current = [];
+      let accumulatedBytes = 0;
       const mimeType = MediaRecorder.isTypeSupported('audio/webm')
         ? 'audio/webm'
         : MediaRecorder.isTypeSupported('audio/ogg')
@@ -571,16 +655,34 @@ export function AudioRecorderField({
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+          accumulatedBytes += ev.data.size;
+          setRecordedBytes(accumulatedBytes);
+          if (accumulatedBytes >= maxBytes && !autoStoppedRef.current && recorder.state !== 'inactive') {
+            autoStoppedRef.current = true;
+            try {
+              recorder.stop();
+            } catch {
+              // ignore
+            }
+          }
+        }
       };
       recorder.onstop = async () => {
+        const wasAutoStopped = autoStoppedRef.current;
         const finalMime = normalizeMime(recorder.mimeType || mimeType || 'audio/webm');
         const blob = new Blob(chunksRef.current, { type: finalMime });
-        const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
-        if (sizeErr) {
-          setError(sizeErr);
-          cleanup();
-          return;
+        if (!wasAutoStopped) {
+          const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+          if (sizeErr) {
+            setError(sizeErr);
+            const resolver = stopResolveRef.current;
+            stopResolveRef.current = null;
+            cleanup();
+            resolver?.(null);
+            return;
+          }
         }
         const ext = finalMime.includes('ogg') ? 'ogg' : finalMime.includes('mp4') ? 'm4a' : 'webm';
         const { asset, error: saveErr } = await persistMediaBlob(
@@ -591,14 +693,25 @@ export function AudioRecorderField({
         );
         if (saveErr || !asset) {
           setError(saveErr || 'Could not save audio recording to local storage.');
+          const resolver = stopResolveRef.current;
+          stopResolveRef.current = null;
+          cleanup();
+          resolver?.(null);
         } else {
-          onChange(asset);
+          onChangeRef.current(asset);
+          if (wasAutoStopped) {
+            setNotice(`Maximum recording size (${effectiveMaxMb} MB) reached — stopped and saved automatically.`);
+          }
+          const resolver = stopResolveRef.current;
+          stopResolveRef.current = null;
+          cleanup();
+          resolver?.(asset);
         }
-        cleanup();
       };
 
-      recorder.start();
+      recorder.start(500);
       setElapsed(0);
+      setRecordedBytes(0);
       setRecording(true);
       timerRef.current = window.setInterval(() => setElapsed((s) => s + 1), 1000);
     } catch {
@@ -615,6 +728,7 @@ export function AudioRecorderField({
 
   const handleFallback = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
+    setNotice(null);
     const file = e.target.files?.[0];
     if (!file) return;
     const sizeErr = checkFileSizeLimit(file.size, maxFileSizeMb);
@@ -635,7 +749,13 @@ export function AudioRecorderField({
   };
 
   return (
-    <div className="space-y-2 border border-[#e1ded7] rounded p-2.5 bg-[#fcfbf9]">
+    <div
+      className={`space-y-2 rounded-lg border p-2.5 transition-all ${
+        recording
+          ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)] bg-white'
+          : 'border-[#e1ded7] bg-[#fcfbf9]'
+      }`}
+    >
       <div className="flex flex-wrap items-center gap-2">
         {!recording ? (
           <button
@@ -653,8 +773,9 @@ export function AudioRecorderField({
             onClick={stopRecording}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#9e2f2f] hover:bg-[#822424] text-white text-xs font-medium cursor-pointer"
           >
+            <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
             <Square className="w-3 h-3" />
-            Stop ({formatTimer(elapsed)})
+            Stop &amp; Save ({formatTimer(elapsed)})
           </button>
         )}
         <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] text-xs font-medium cursor-pointer">
@@ -665,11 +786,21 @@ export function AudioRecorderField({
             accept={audioAccept}
             capture="user"
             onChange={handleFallback}
-            disabled={disabled}
+            disabled={disabled || recording}
             className="sr-only"
           />
         </label>
+        {recording && (
+          <span className="ml-auto inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+            REC ACTIVE
+          </span>
+        )}
       </div>
+      {recording && (
+        <RecordingSizeBar recordedBytes={recordedBytes} maxBytes={maxBytes} maxMb={effectiveMaxMb} />
+      )}
+      {notice && <p className="text-[11px] text-[#1d6b66] font-medium">{notice}</p>}
       {error && <p className="text-[11px] text-[#9e2f2f]">{error}</p>}
       {value && <SelectedAssetCard asset={value} onClear={() => onChange(null)} disabled={disabled} />}
     </div>
@@ -683,6 +814,7 @@ export function VideoRecorderField({
   allowedMimeTypes,
   allowedExtensions,
   maxFileSizeMb,
+  onRegisterActiveRecorder,
 }: MediaFieldProps) {
   const previewRef = useRef<HTMLVideoElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -690,9 +822,20 @@ export function VideoRecorderField({
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
+  const stopResolveRef = useRef<((asset: MediaAsset | null) => void) | null>(null);
+  const autoStoppedRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   const [recording, setRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [recordedBytes, setRecordedBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const effectiveMaxMb =
+    maxFileSizeMb && Number.isFinite(maxFileSizeMb) && maxFileSizeMb > 0 ? maxFileSizeMb : 100;
+  const maxBytes = effectiveMaxMb * 1024 * 1024;
 
   const cleanup = () => {
     if (timerRef.current !== null) {
@@ -708,12 +851,41 @@ export function VideoRecorderField({
     }
     recorderRef.current = null;
     setRecording(false);
+    setRecordedBytes(0);
   };
 
   useEffect(() => cleanup, []);
 
+  const stopAndSave = (): Promise<MediaAsset | null> => {
+    const rec = recorderRef.current;
+    if (!rec || rec.state === 'inactive') {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      stopResolveRef.current = resolve;
+      try {
+        rec.stop();
+      } catch {
+        stopResolveRef.current = null;
+        resolve(null);
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (!onRegisterActiveRecorder) return;
+    if (recording) {
+      onRegisterActiveRecorder(stopAndSave);
+      return () => onRegisterActiveRecorder(null);
+    }
+    onRegisterActiveRecorder(null);
+    return undefined;
+  }, [recording, onRegisterActiveRecorder]);
+
   const startRecording = async () => {
     setError(null);
+    setNotice(null);
+    autoStoppedRef.current = false;
     if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
       setError('Video recording API unavailable. Use Upload Video instead.');
       return;
@@ -722,6 +894,7 @@ export function VideoRecorderField({
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       streamRef.current = stream;
       chunksRef.current = [];
+      let accumulatedBytes = 0;
       const mimeType = MediaRecorder.isTypeSupported('video/webm')
         ? 'video/webm'
         : MediaRecorder.isTypeSupported('video/mp4')
@@ -732,6 +905,7 @@ export function VideoRecorderField({
 
       setRecording(true);
       setElapsed(0);
+      setRecordedBytes(0);
       window.setTimeout(() => {
         if (previewRef.current) {
           previewRef.current.srcObject = stream;
@@ -740,16 +914,34 @@ export function VideoRecorderField({
       }, 20);
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+          accumulatedBytes += ev.data.size;
+          setRecordedBytes(accumulatedBytes);
+          if (accumulatedBytes >= maxBytes && !autoStoppedRef.current && recorder.state !== 'inactive') {
+            autoStoppedRef.current = true;
+            try {
+              recorder.stop();
+            } catch {
+              // ignore
+            }
+          }
+        }
       };
       recorder.onstop = async () => {
+        const wasAutoStopped = autoStoppedRef.current;
         const finalMime = normalizeMime(recorder.mimeType || mimeType || 'video/webm');
         const blob = new Blob(chunksRef.current, { type: finalMime });
-        const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
-        if (sizeErr) {
-          setError(sizeErr);
-          cleanup();
-          return;
+        if (!wasAutoStopped) {
+          const sizeErr = checkFileSizeLimit(blob.size, maxFileSizeMb);
+          if (sizeErr) {
+            setError(sizeErr);
+            const resolver = stopResolveRef.current;
+            stopResolveRef.current = null;
+            cleanup();
+            resolver?.(null);
+            return;
+          }
         }
         const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
         const { asset, error: saveErr } = await persistMediaBlob(
@@ -760,13 +952,23 @@ export function VideoRecorderField({
         );
         if (saveErr || !asset) {
           setError(saveErr || 'Could not save video recording to local storage.');
+          const resolver = stopResolveRef.current;
+          stopResolveRef.current = null;
+          cleanup();
+          resolver?.(null);
         } else {
-          onChange(asset);
+          onChangeRef.current(asset);
+          if (wasAutoStopped) {
+            setNotice(`Maximum recording size (${effectiveMaxMb} MB) reached — stopped and saved automatically.`);
+          }
+          const resolver = stopResolveRef.current;
+          stopResolveRef.current = null;
+          cleanup();
+          resolver?.(asset);
         }
-        cleanup();
       };
 
-      recorder.start();
+      recorder.start(500);
       timerRef.current = window.setInterval(() => setElapsed((s) => s + 1), 1000);
     } catch {
       setError('Camera/microphone permission denied or unavailable. Use the video file picker fallback below.');
@@ -782,6 +984,7 @@ export function VideoRecorderField({
 
   const handleFallback = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
+    setNotice(null);
     const file = e.target.files?.[0];
     if (!file) return;
     const sizeErr = checkFileSizeLimit(file.size, maxFileSizeMb);
@@ -802,7 +1005,13 @@ export function VideoRecorderField({
   };
 
   return (
-    <div className="space-y-2 border border-[#e1ded7] rounded p-2.5 bg-[#fcfbf9]">
+    <div
+      className={`space-y-2 rounded-lg border p-2.5 transition-all ${
+        recording
+          ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)] bg-white'
+          : 'border-[#e1ded7] bg-[#fcfbf9]'
+      }`}
+    >
       <div className="flex flex-wrap items-center gap-2">
         {!recording ? (
           <button
@@ -820,8 +1029,9 @@ export function VideoRecorderField({
             onClick={stopRecording}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#9e2f2f] hover:bg-[#822424] text-white text-xs font-medium cursor-pointer"
           >
+            <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
             <Square className="w-3 h-3" />
-            Stop ({formatTimer(elapsed)})
+            Stop &amp; Save ({formatTimer(elapsed)})
           </button>
         )}
         <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#cbc6bc] bg-white hover:bg-[#f0eee8] text-xs font-medium cursor-pointer">
@@ -832,20 +1042,30 @@ export function VideoRecorderField({
             accept={videoAccept}
             capture="environment"
             onChange={handleFallback}
-            disabled={disabled}
+            disabled={disabled || recording}
             className="sr-only"
           />
         </label>
+        {recording && (
+          <span className="ml-auto inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+            REC ACTIVE
+          </span>
+        )}
       </div>
+      {recording && (
+        <RecordingSizeBar recordedBytes={recordedBytes} maxBytes={maxBytes} maxMb={effectiveMaxMb} />
+      )}
       {recording && (
         <video
           ref={previewRef}
           autoPlay
           playsInline
           muted
-          className="w-full max-w-[360px] rounded border border-[#cbc6bc] bg-black"
+          className="w-full max-w-[360px] rounded border border-[var(--accent)] bg-black"
         />
       )}
+      {notice && <p className="text-[11px] text-[#1d6b66] font-medium">{notice}</p>}
       {error && <p className="text-[11px] text-[#9e2f2f]">{error}</p>}
       {value && <SelectedAssetCard asset={value} onClear={() => onChange(null)} disabled={disabled} />}
     </div>

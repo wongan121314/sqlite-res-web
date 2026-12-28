@@ -28,7 +28,7 @@ import {
   LogIn,
   Bot,
 } from 'lucide-react';
-import { LibraryDef, RecordRow } from '../types/database';
+import { LibraryDef, PendingSyncState, RecordRow } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { SharedLibraryIndexEntry } from '../services/firestoreSharing';
@@ -38,19 +38,23 @@ export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'cha
 interface WorkspaceSidebarProps {
   libraries: LibraryDef[];
   recordsByLibrary: Record<string, RecordRow[]>;
+  customGroupNames?: string[];
   activePage: WorkspacePage;
   activeLibraryId: string | null;
   darkMode: boolean;
+  isOnline?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onNavigate: (page: WorkspacePage) => void;
   onSelectLibrary: (libraryId: string) => void;
-  onOpenNewLibrary: () => void;
+  onOpenNewLibrary: (groupName?: string) => void;
   onToggleDarkMode: () => void;
   driveConnected?: boolean;
   driveSyncing?: boolean;
   driveSyncStatus?: 'idle' | 'syncing' | 'synced' | 'expired' | 'error';
   driveLastSynced?: string | null;
+  pendingSync?: PendingSyncState | null;
+  onOpenSyncSettings?: () => void;
   sharedLibraries?: SharedLibraryIndexEntry[];
   ownedSharedIds?: Set<string>;
   activeSharedLibraryId?: string | null;
@@ -62,9 +66,11 @@ interface WorkspaceSidebarProps {
 export function WorkspaceSidebar({
   libraries,
   recordsByLibrary,
+  customGroupNames = [],
   activePage,
   activeLibraryId,
   darkMode,
+  isOnline = true,
   mobileOpen,
   onCloseMobile,
   onNavigate,
@@ -75,6 +81,8 @@ export function WorkspaceSidebar({
   driveSyncing = false,
   driveSyncStatus = 'idle',
   driveLastSynced = null,
+  pendingSync = null,
+  onOpenSyncSettings,
   sharedLibraries = [],
   ownedSharedIds,
   activeSharedLibraryId = null,
@@ -104,6 +112,12 @@ export function WorkspaceSidebar({
 
   const customGroups = useMemo(() => {
     const map = new Map<string, LibraryDef[]>();
+    if (!query.trim()) {
+      customGroupNames.forEach((raw) => {
+        const g = raw.trim();
+        if (g && !map.has(g)) map.set(g, []);
+      });
+    }
     filtered
       .filter((l) => !l.isStarter)
       .forEach((l) => {
@@ -122,11 +136,14 @@ export function WorkspaceSidebar({
       entries.push(['My Libraries', []]);
     }
     return entries;
-  }, [filtered]);
+  }, [filtered, customGroupNames, query]);
 
   const starterLibraries = useMemo(() => filtered.filter((l) => Boolean(l.isStarter)), [filtered]);
 
   const syncTooltip = useMemo(() => {
+    if (!isOnline && pendingSync) return 'Offline · Pending sync queued (click Sync settings to check or cancel)';
+    if (!isOnline) return 'Offline — changes saved locally';
+    if (pendingSync) return 'Pending sync ready — click Settings to run or cancel';
     if (driveSyncing || driveSyncStatus === 'syncing') return 'Syncing to Google Drive…';
     if (driveSyncStatus === 'error') return 'Sync error — check Settings';
     if (driveSyncStatus === 'expired') return 'Sync paused — reconnect in Settings';
@@ -136,9 +153,23 @@ export function WorkspaceSidebar({
         : 'Sync active';
     }
     return 'Local only (sync inactive)';
-  }, [driveConnected, driveSyncing, driveSyncStatus, driveLastSynced]);
+  }, [isOnline, pendingSync, driveConnected, driveSyncing, driveSyncStatus, driveLastSynced]);
 
   const renderSyncIndicator = () => {
+    if (!isOnline) {
+      return (
+        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+          <CloudOff className={`w-3 h-3 ${pendingSync ? 'text-amber-500' : 'text-[#667085] dark:text-[#64748b]'}`} />
+        </span>
+      );
+    }
+    if (pendingSync) {
+      return (
+        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+          <Cloud className="w-3 h-3 text-amber-500" />
+        </span>
+      );
+    }
     if (driveSyncing || driveSyncStatus === 'syncing') {
       return (
         <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
@@ -236,28 +267,48 @@ export function WorkspaceSidebar({
   const sidebarBody = (
     <div className="flex flex-col h-full bg-[#ffffff] dark:bg-[#131926] border-r border-[#e4e7ec] dark:border-[#232c3f]">
       {/* Brand header */}
-      <div className="h-14 px-4 flex items-center justify-between border-b border-[#e4e7ec] dark:border-[#232c3f] shrink-0">
+      <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-[#e4e7ec] dark:border-[#232c3f] shrink-0">
         <button
           type="button"
           onClick={() => {
             onNavigate('home');
             onCloseMobile();
           }}
-          className="flex items-center gap-2 text-[15px] font-bold tracking-tight text-[#101828] dark:text-[#f1f5f9] whitespace-nowrap cursor-pointer"
+          className="flex items-center gap-2 text-[15px] font-bold tracking-tight text-[#101828] dark:text-[#f1f5f9] whitespace-nowrap cursor-pointer min-w-0"
         >
-          <span className="w-7 h-7 rounded-lg bg-[#1d5ce0] text-white flex items-center justify-center shrink-0">
+          <span
+            className={`w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 transition-colors ${
+              isOnline ? 'bg-[#1d5ce0]' : 'bg-[#475467] dark:bg-[#334155]'
+            }`}
+            title={isOnline ? 'Online' : 'Offline — saved locally'}
+          >
             <Database className="w-4 h-4" />
           </span>
-          <span>Fieldbase</span>
+          <span className="truncate">Fieldbase</span>
         </button>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          className="lg:hidden p-1.5 rounded-md text-[#667085] hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] cursor-pointer"
-          aria-label="Close sidebar"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {pendingSync && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSyncSettings?.();
+                onCloseMobile();
+              }}
+              title="Pending sync queued — open Sync Settings to check or cancel"
+              className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10.5px] font-semibold hover:bg-amber-500/25 cursor-pointer"
+            >
+              Pending sync
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="lg:hidden p-1.5 rounded-md text-[#667085] hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] cursor-pointer"
+            aria-label="Close sidebar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Quick search */}
@@ -431,7 +482,7 @@ export function WorkspaceSidebar({
         </div>
 
         {/* Custom Library Groups */}
-        {customGroups.map(([groupName, groupLibs], idx) => {
+        {customGroups.map(([groupName, groupLibs]) => {
           const isOpen = !collapsedGroups[groupName];
           return (
             <div key={groupName} className="space-y-1">
@@ -451,20 +502,18 @@ export function WorkspaceSidebar({
                     {groupLibs.length}
                   </span>
                 </button>
-                {idx === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenNewLibrary();
-                      onCloseMobile();
-                    }}
-                    className="p-1 rounded hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] text-[#475467] dark:text-[#94a3b8] cursor-pointer shrink-0"
-                    title="Create new library"
-                    aria-label="Create new library"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenNewLibrary(groupName);
+                    onCloseMobile();
+                  }}
+                  className="p-1 rounded hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333] text-[#475467] dark:text-[#94a3b8] cursor-pointer shrink-0"
+                  title={`Add library to ${groupName}`}
+                  aria-label={`Add library to ${groupName}`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
               </div>
               {isOpen && (
                 <div className="space-y-0.5 pt-0.5">
@@ -474,12 +523,12 @@ export function WorkspaceSidebar({
                     <button
                       type="button"
                       onClick={() => {
-                        onOpenNewLibrary();
+                        onOpenNewLibrary(groupName);
                         onCloseMobile();
                       }}
                       className="w-full text-left px-2.5 py-2 rounded-lg border border-dashed border-[#d0d5dd] dark:border-[#323e56] text-[12px] text-[#667085] dark:text-[#94a3b8] hover:border-[#1d5ce0] hover:text-[#1d5ce0] transition-colors cursor-pointer"
                     >
-                      + Create your first library
+                      + Add library to {groupName}
                     </button>
                   )}
                 </div>

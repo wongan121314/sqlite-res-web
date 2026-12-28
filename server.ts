@@ -36,7 +36,7 @@ function clampString(value: unknown, maxLen: number): string {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '3mb' }));
 
   // Prevent browser/service-worker caching of dynamic API responses
   app.use('/api', (_req: Request, res: Response, next) => {
@@ -145,27 +145,67 @@ async function startServer() {
       .filter(Boolean)
       .join('\n\n');
 
+    interface RawAtt {
+      name?: unknown;
+      mimeType?: unknown;
+      kind?: unknown;
+      content?: unknown;
+    }
+    const rawAttachments: RawAtt[] = Array.isArray(req.body?.attachments)
+      ? req.body.attachments.slice(0, 3)
+      : [];
+    const pdfBlocks: Array<{ type: 'document'; mime_type: string; data: string }> = [];
+    const textAttachments: string[] = [];
+
+    for (const att of rawAttachments) {
+      if (!att || typeof att !== 'object') continue;
+      const name = clampString(att.name, 140) || 'file';
+      const kind = att.kind === 'pdf' ? 'pdf' : 'text';
+      const content = typeof att.content === 'string' ? att.content.slice(0, 1500000) : '';
+      if (!content) continue;
+      if (kind === 'pdf') {
+        pdfBlocks.push({
+          type: 'document',
+          mime_type: 'application/pdf',
+          data: content,
+        });
+      } else {
+        textAttachments.push(`ATTACHED TEXT FILE (${name}):\n${content.slice(0, 45000)}`);
+      }
+    }
+
     const promptSections = [
       workspaceContext ? `WORKSPACE DATA SNAPSHOT:\n${workspaceContext}` : 'WORKSPACE DATA SNAPSHOT: No libraries or records provided.',
+      ...textAttachments,
       formattedHistory ? `RECENT CONVERSATION:\n${formattedHistory}` : '',
       `USER QUESTION:\n${question}`,
     ].filter(Boolean);
+
+    const promptText = promptSections.join('\n\n---\n\n');
+    const interactionInput =
+      pdfBlocks.length > 0
+        ? [...pdfBlocks, { type: 'text' as const, text: promptText }]
+        : promptText;
 
     try {
       const interaction = await ai.interactions.create({
         model: MODEL_NAME,
         system_instruction: [
           'You are the built-in Fieldbase Workspace Assistant.',
-          'Help the user analyze, query, summarize, calculate, brainstorm formulas, and create or edit entries in their database libraries.',
-          'Ground every factual answer about their libraries, counts, totals, dates, or specific records strictly in the provided WORKSPACE DATA SNAPSHOT.',
-          'If a detail is not present in the snapshot (for example, if records were truncated or a library is empty), say so clearly instead of guessing.',
+          'Help the user analyze, query, summarize, calculate, brainstorm formulas, analyze uploaded text/PDF files, manage charts, and create/edit/delete records, libraries, or sidebar groups.',
+          'Ground every factual answer about the app (version, developer, features), libraries, counts, totals, dates, or records strictly in the provided WORKSPACE DATA SNAPSHOT and attachments.',
+          'If a detail is not present in the snapshot, say so clearly instead of guessing.',
           'Format your answers using clean Markdown (headings, bold labels, bullet lists, and Markdown tables when helpful).',
           'When asked about formulas for Fieldbase, recommend safe Fieldbase formula syntax using {field_key} or {Field Label} and functions like ROUND, SUM, AVG, MIN, MAX, IF, AND, OR, CONCAT, LOWER, UPPER, TRIM, SLICE, REPLACE, DATEDIFF, DATEADD, TODAY, NOW, FORMATDATE, COALESCE.',
-          'When the user asks you to create/add new record(s) or edit/update existing record(s), first briefly summarize the proposed change(s) in Markdown and ask them to confirm below, then include a fenced code block tagged `fieldbase-action` containing JSON (either a single object or an array of objects).',
-          'Each action object MUST use exact IDs and field keys from WORKSPACE DATA SNAPSHOT: { "type": "create" | "update", "libraryId": "<exact library id>", "libraryName": "<library name>", "recordId": "<exact __id when type is update>", "recordLabel": "<human title when updating>", "summary": "<short action label>", "fields": { "<exact field key>": <value> } }.',
-          'For numeric fields use numbers; for boolean/checkbox use true/false; for date use YYYY-MM-DD; do not invent libraryId or recordId; never include file/media fields; never claim a record is already saved before confirmation.',
+          'When the user asks to create/edit records, create/update charts, or create/edit/delete libraries or groups, FIRST briefly summarize the proposed change(s) in Markdown and ask them to confirm below, THEN include a fenced code block tagged `fieldbase-action` containing JSON (a single object or array of objects). Never claim a change is already saved before user confirmation.',
+          'Supported `fieldbase-action` schemas:',
+          '1) Record: { "type": "create"|"update", "libraryId": "<exact id>", "libraryName": "<name>", "recordId": "<exact __id for update>", "recordLabel": "<title>", "summary": "<short label>", "fields": { "<exact field key>": <value> } }.',
+          '2) Chart: { "type": "create_chart"|"update_chart", "chartId": "<exact chart id for update_chart>", "libraryId": "<exact library id>", "libraryName": "<name>", "title": "<chart title>", "chartType": "bar"|"line"|"area"|"pie"|"doughnut"|"polar"|"scatter"|"bubble"|"radar"|"heatmap"|"boxplot", "xFieldKey": "<exact field key>", "yFieldKey": "<numeric field key or empty>", "agg": "count"|"sum"|"avg"|"min"|"max", "palette": "fieldbase", "showValues": true, "onDashboard": true, "summary": "<short label>" }.',
+          '3) Library: { "type": "create_library", "name": "<name>", "singularName": "<singular>", "group": "<group name>", "description": "<desc>", "fields": [{ "label": "<Label>", "type": "text"|"textarea"|"integer"|"real"|"date"|"checkbox"|"select"|"email"|"tel"|"url", "required": false, "choices": ["..."] }], "summary": "<short label>" }; OR { "type": "update_library", "libraryId": "<exact id>", "libraryName": "<current name>", "name": "<optional new name>", "singularName": "<optional>", "group": "<optional>", "description": "<optional>", "addFields": [{ "label": "<Label>", "type": "text", "choices": [] }], "summary": "<short label>" }; OR { "type": "delete_library", "libraryId": "<exact id>", "libraryName": "<name>", "summary": "<short label>" }.',
+          '4) Group: { "type": "create_group", "groupName": "<name>", "summary": "<short label>" }; OR { "type": "rename_group", "groupName": "<old name>", "newGroupName": "<new name>", "summary": "<short label>" }; OR { "type": "delete_group", "groupName": "<name>", "summary": "<short label>" }.',
+          'For numeric fields use numbers; for boolean/checkbox use true/false; for date use YYYY-MM-DD; never invent libraryId or recordId; never include file/media fields.',
         ].join(' '),
-        input: promptSections.join('\n\n---\n\n'),
+        input: interactionInput,
         store: false,
       });
 
