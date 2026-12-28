@@ -25,10 +25,13 @@ import {
   FIELD_PALETTE,
   FieldDef,
   FieldPaletteItem,
+  FieldValueRule,
   LIBRARY_COLORS,
   LayoutContainerStyle,
   LibraryDef,
   NumberValidationOp,
+  RatingShape,
+  ValueRuleAction,
   ViewMode,
   VisibilityOp,
   WorkflowStage,
@@ -1552,77 +1555,157 @@ export function FieldDesignerModal({
                   )}
 
                   {/* RATING */}
-                  {selectedField.type === 'rating' && (
-                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">Min</label>
-                          <input
-                            type="number"
-                            value={selectedField.options?.min ?? 1}
-                            onChange={(e) =>
-                              updateFieldOptions(selectedField.id, { min: Number(e.target.value) })
-                            }
-                            className={`${INPUT_SM} font-mono`}
-                          />
+                  {selectedField.type === 'rating' && (() => {
+                    const shape = selectedField.options?.ratingShape || 'star';
+                    const emojiGlyph = selectedField.options?.ratingEmoji || '⭐';
+                    const shapeSymbolMap: Record<RatingShape, string> = {
+                      star: '★',
+                      heart: '♥',
+                      thumbs: '👍',
+                      flame: '🔥',
+                      trophy: '🏆',
+                      crown: '👑',
+                      circle: '●',
+                      smile: '☺',
+                      emoji: emojiGlyph,
+                    };
+                    const symbol = shapeSymbolMap[shape] || '★';
+                    return (
+                      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">Min</label>
+                            <input
+                              type="number"
+                              value={selectedField.options?.min ?? 1}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, { min: Number(e.target.value) })
+                              }
+                              className={`${INPUT_SM} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">Max</label>
+                            <input
+                              type="number"
+                              min="2"
+                              max="10"
+                              value={selectedField.options?.max ?? 5}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, { max: Number(e.target.value) })
+                              }
+                              className={`${INPUT_SM} font-mono`}
+                            />
+                          </div>
                         </div>
+
                         <div>
-                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">Max</label>
-                          <input
-                            type="number"
-                            min="2"
-                            max="10"
-                            value={selectedField.options?.max ?? 5}
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Rating Shape
+                          </label>
+                          <select
+                            value={shape}
                             onChange={(e) =>
-                              updateFieldOptions(selectedField.id, { max: Number(e.target.value) })
+                              updateFieldOptions(selectedField.id, {
+                                ratingShape: e.target.value as RatingShape,
+                              })
                             }
-                            className={`${INPUT_SM} font-mono`}
-                          />
+                            className={INPUT_SM}
+                          >
+                            <option value="star">Stars (★)</option>
+                            <option value="heart">Hearts (♥)</option>
+                            <option value="thumbs">Thumbs Up (👍)</option>
+                            <option value="flame">Flames (🔥)</option>
+                            <option value="trophy">Trophies (🏆)</option>
+                            <option value="crown">Crowns (👑)</option>
+                            <option value="smile">Smiles (☺)</option>
+                            <option value="circle">Dots / Circles (●)</option>
+                            <option value="emoji">Custom Emoji</option>
+                          </select>
                         </div>
-                      </div>
-                      {(() => {
-                        const minVal = selectedField.options?.min ?? 1;
-                        const maxVal = selectedField.options?.max ?? 5;
-                        const count = Math.round(maxVal - minVal + 1);
-                        if (!Number.isInteger(minVal) || !Number.isInteger(maxVal) || count < 1 || count > 10) {
-                          return null;
-                        }
-                        const currentLabels = selectedField.options?.ratingLabels || {};
-                        return (
+
+                        {shape === 'emoji' && (
                           <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5">
-                              <span>Star Labels</span>
-                              <InfoTooltip text="Optional label shown beside and on hover for each star rating value." />
-                            </div>
-                            <div className="space-y-1">
-                              {Array.from({ length: count }, (_, i) => {
-                                const starNum = minVal + i;
-                                return (
-                                  <div key={starNum} className="flex items-center gap-2">
-                                    <span className="w-12 text-[11.5px] font-mono text-[var(--text-muted)] shrink-0">
-                                      {starNum} ★
-                                    </span>
-                                    <input
-                                      type="text"
-                                      value={currentLabels[starNum] || ''}
-                                      onChange={(e) => {
-                                        const nextLabels: Record<number, string> = { ...currentLabels };
-                                        if (e.target.value) nextLabels[starNum] = e.target.value;
-                                        else delete nextLabels[starNum];
-                                        updateFieldOptions(selectedField.id, { ratingLabels: nextLabels });
-                                      }}
-                                      placeholder={`Label for ${starNum} star${starNum === 1 ? '' : 's'}...`}
-                                      className={INPUT_SM}
-                                    />
-                                  </div>
-                                );
-                              })}
+                            <label className="block text-[11px] text-[var(--text-muted)]">
+                              Custom Emoji
+                            </label>
+                            <input
+                              type="text"
+                              value={selectedField.options?.ratingEmoji || '⭐'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  ratingEmoji: e.target.value.slice(0, 8) || '⭐',
+                                })
+                              }
+                              placeholder="⭐"
+                              className={INPUT_SM}
+                            />
+                            <div className="flex flex-wrap gap-1">
+                              {['⭐', '❤️', '👍', '🔥', '😊', '🤩', '🏆', '🚀', '✅', '💯'].map((em) => (
+                                <button
+                                  key={em}
+                                  type="button"
+                                  onClick={() =>
+                                    updateFieldOptions(selectedField.id, { ratingEmoji: em })
+                                  }
+                                  className={`h-7 w-7 rounded-md border text-[14px] flex items-center justify-center transition-colors ${
+                                    emojiGlyph === em
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
+                                  }`}
+                                  title={`Use ${em}`}
+                                >
+                                  {em}
+                                </button>
+                              ))}
                             </div>
                           </div>
-                        );
-                      })()}
-                    </div>
-                  )}
+                        )}
+
+                        {(() => {
+                          const minVal = selectedField.options?.min ?? 1;
+                          const maxVal = selectedField.options?.max ?? 5;
+                          const count = Math.round(maxVal - minVal + 1);
+                          if (!Number.isInteger(minVal) || !Number.isInteger(maxVal) || count < 1 || count > 10) {
+                            return null;
+                          }
+                          const currentLabels = selectedField.options?.ratingLabels || {};
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5">
+                                <span>Rating Labels</span>
+                                <InfoTooltip text="Optional label shown beside and on hover for each rating value." />
+                              </div>
+                              <div className="space-y-1">
+                                {Array.from({ length: count }, (_, i) => {
+                                  const starNum = minVal + i;
+                                  return (
+                                    <div key={starNum} className="flex items-center gap-2">
+                                      <span className="w-12 text-[11.5px] font-mono text-[var(--text-muted)] shrink-0">
+                                        {starNum} {symbol}
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={currentLabels[starNum] || ''}
+                                        onChange={(e) => {
+                                          const nextLabels: Record<number, string> = { ...currentLabels };
+                                          if (e.target.value) nextLabels[starNum] = e.target.value;
+                                          else delete nextLabels[starNum];
+                                          updateFieldOptions(selectedField.id, { ratingLabels: nextLabels });
+                                        }}
+                                        placeholder={`Label for ${starNum}…`}
+                                        className={INPUT_SM}
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    );
+                  })()}
 
                   {/* STATUS / WORKFLOW */}
                   {selectedField.type === 'status' && (() => {
@@ -2949,6 +3032,84 @@ export function FieldDesignerModal({
                       </div>
                     )}
 
+                  {/* CHARACTER / WORD COUNT & MAX LIMITS */}
+                  {['text', 'textarea', 'email', 'url', 'tel', 'address'].includes(selectedField.type) && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-[12px] text-[var(--text-secondary)]">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5">
+                        <span>Character &amp; Word Limits</span>
+                        <InfoTooltip text="Show live character/word counts and optionally enforce maximum limits with a red outline warning in forms." />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.showCharCount)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                showCharCount: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show character count</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.showWordCount)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                showWordCount: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Show word count</span>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Max characters
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={selectedField.options?.maxLength ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const n = Number(raw);
+                              updateFieldOptions(selectedField.id, {
+                                maxLength: raw === '' || !Number.isFinite(n) || n <= 0 ? undefined : Math.floor(n),
+                              });
+                            }}
+                            placeholder="No limit"
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Max words
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={selectedField.options?.maxWords ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const n = Number(raw);
+                              updateFieldOptions(selectedField.id, {
+                                maxWords: raw === '' || !Number.isFinite(n) || n <= 0 ? undefined : Math.floor(n),
+                              });
+                            }}
+                            placeholder="No limit"
+                            className={`${INPUT_SM} font-mono`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* UNIVERSAL DEFAULT IS PREVIOUS VALUE */}
                   {!isLayoutFieldType(selectedField.type) &&
                     !['formula', 'lookup', 'rollup'].includes(selectedField.type) && (
@@ -3394,6 +3555,192 @@ export function FieldDesignerModal({
                       );
                     })()}
                   </div>
+
+                  {/* VALUE DEPENDENCY RULES */}
+                  {!isLayoutFieldType(selectedField.type) &&
+                    !['formula', 'lookup', 'rollup'].includes(selectedField.type) && (() => {
+                      const rawRules: FieldValueRule[] =
+                        selectedField.options?.valueRules && selectedField.options.valueRules.length > 0
+                          ? selectedField.options.valueRules
+                          : selectedField.options?.valueRule?.fieldKey
+                            ? [selectedField.options.valueRule]
+                            : [];
+                      const otherDataFields = draftLib.fields.filter(
+                        (f) => f.id !== selectedField.id && !isLayoutFieldType(f.type)
+                      );
+                      const setRules = (next: FieldValueRule[]) => {
+                        updateFieldOptions(selectedField.id, {
+                          valueRules: next.length > 0 ? next : undefined,
+                          valueRule: undefined,
+                        });
+                      };
+                      const updateRuleAt = (idx: number, patch: Partial<FieldValueRule>) => {
+                        setRules(rawRules.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+                      };
+                      return (
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                              Value Dependency
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {rawRules.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRules([])}
+                                  className="text-[11px] text-[var(--danger)] hover:underline"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                              {otherDataFields.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRules([
+                                      ...rawRules,
+                                      {
+                                        id: uid('vr'),
+                                        fieldKey: otherDataFields[0].key,
+                                        op: 'is_not_empty',
+                                        value: '',
+                                        action: 'set_value',
+                                        targetValue: '',
+                                      },
+                                    ])
+                                  }
+                                  className="text-[11px] font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-0.5"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  Add rule
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-[var(--text-faint)] leading-snug">
+                            Automatically set, copy, clear, require, or lock this field depending on another field&apos;s value.
+                          </p>
+                          {rawRules.length === 0 ? (
+                            <div className="text-[11px] text-[var(--text-faint)] italic">
+                              No value dependency rules configured.
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {rawRules.map((rule, idx) => {
+                                const needsCondVal = ['eq', 'neq', 'contains', 'gt', 'lt'].includes(rule.op);
+                                const needsActionText =
+                                  rule.action === 'set_value' || rule.action === 'append_text';
+                                const needsSourceField = rule.action === 'copy_from_field';
+                                return (
+                                  <div
+                                    key={rule.id || idx}
+                                    className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 space-y-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                                        Rule {idx + 1}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setRules(rawRules.filter((_, i) => i !== idx))}
+                                        className="text-[11px] text-[var(--danger)] hover:underline inline-flex items-center gap-0.5"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        Remove
+                                      </button>
+                                    </div>
+                                    <select
+                                      value={rule.fieldKey || ''}
+                                      onChange={(e) => updateRuleAt(idx, { fieldKey: e.target.value })}
+                                      className={INPUT_SM}
+                                    >
+                                      {otherDataFields.map((f) => (
+                                        <option key={f.id} value={f.key}>
+                                          When &quot;{f.label}&quot;…
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <select
+                                      value={rule.op}
+                                      onChange={(e) =>
+                                        updateRuleAt(idx, { op: e.target.value as VisibilityOp })
+                                      }
+                                      className={INPUT_SM}
+                                    >
+                                      <option value="is_not_empty">is not empty</option>
+                                      <option value="is_empty">is empty</option>
+                                      <option value="eq">equals</option>
+                                      <option value="neq">does not equal</option>
+                                      <option value="contains">contains</option>
+                                      <option value="gt">is greater than</option>
+                                      <option value="lt">is less than</option>
+                                      <option value="is_true">is checked / Yes</option>
+                                      <option value="is_false">is unchecked / No</option>
+                                    </select>
+                                    {needsCondVal && (
+                                      <input
+                                        type="text"
+                                        value={rule.value || ''}
+                                        onChange={(e) => updateRuleAt(idx, { value: e.target.value })}
+                                        placeholder="Condition value to match…"
+                                        className={INPUT_SM}
+                                      />
+                                    )}
+                                    <select
+                                      value={rule.action}
+                                      onChange={(e) =>
+                                        updateRuleAt(idx, {
+                                          action: e.target.value as ValueRuleAction,
+                                        })
+                                      }
+                                      className={INPUT_SM}
+                                    >
+                                      <option value="set_value">Set this field&apos;s value to…</option>
+                                      <option value="copy_from_field">Copy value from field…</option>
+                                      <option value="append_text">Append text to this field…</option>
+                                      <option value="clear_value">Clear this field&apos;s value</option>
+                                      <option value="make_required">Make this field required</option>
+                                      <option value="make_readonly">Make this field read-only</option>
+                                    </select>
+                                    {needsActionText && (
+                                      <input
+                                        type="text"
+                                        value={rule.targetValue || ''}
+                                        onChange={(e) =>
+                                          updateRuleAt(idx, { targetValue: e.target.value })
+                                        }
+                                        placeholder={
+                                          rule.action === 'append_text'
+                                            ? 'Text to append…'
+                                            : 'Value to set…'
+                                        }
+                                        className={INPUT_SM}
+                                      />
+                                    )}
+                                    {needsSourceField && (
+                                      <select
+                                        value={rule.sourceFieldKey || ''}
+                                        onChange={(e) =>
+                                          updateRuleAt(idx, { sourceFieldKey: e.target.value })
+                                        }
+                                        className={INPUT_SM}
+                                      >
+                                        <option value="">— Select source field —</option>
+                                        {otherDataFields.map((f) => (
+                                          <option key={f.id} value={f.key}>
+                                            Copy from &quot;{f.label}&quot;
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                 </>
               )}
             </div>

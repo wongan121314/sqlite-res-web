@@ -108,10 +108,17 @@ export function ShareLibraryModal({
       return;
     }
     setLoadingMembers(true);
-    const unsub = subscribeLibraryMembers(library.id, (list) => {
-      setMembers(list);
-      setLoadingMembers(false);
-    });
+    const unsub = subscribeLibraryMembers(
+      library.id,
+      (list) => {
+        setMembers(list);
+        setLoadingMembers(false);
+      },
+      (err) => {
+        setLoadingMembers(false);
+        setError(err.message || 'Could not load invited members.');
+      }
+    );
     return () => {
       unsub();
     };

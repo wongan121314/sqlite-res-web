@@ -593,9 +593,11 @@ export async function publishLibraryToCloud(
   const ownerName = (user.displayName || ownerEmail.split('@')[0] || 'Owner').slice(0, 120);
 
   try {
+    const cleanName = (library.name || '').trim().slice(0, 120) || 'Untitled';
+    const cleanSingular = (library.singularName || library.name || '').trim().slice(0, 80) || 'Record';
     const basePayload: Record<string, unknown> = {
-      name: (library.name || 'Untitled').slice(0, 120),
-      singularName: (library.singularName || library.name || 'Record').slice(0, 80),
+      name: cleanName,
+      singularName: cleanSingular,
       description: (library.description || '').slice(0, 1000),
       icon: (library.icon || 'database').slice(0, 60),
       color: (library.color || '#1d5ce0').slice(0, 32),
@@ -606,35 +608,75 @@ export async function publishLibraryToCloud(
       updatedAt: serverTimestamp(),
     };
 
+    const fullCreatePayload = (createdAtVal: unknown) => ({
+      ...basePayload,
+      libraryId,
+      ownerUid: user.uid,
+      ownerEmail,
+      createdAt: createdAtVal,
+    });
+
     if (!isAlreadyPublished) {
       // Create directly so we don't trigger a denied getDoc on a non-existent doc
       try {
-        await setDoc(libRef, {
-          ...basePayload,
-          libraryId,
-          ownerUid: user.uid,
-          ownerEmail,
-          createdAt: serverTimestamp(),
-        });
+        await setDoc(libRef, fullCreatePayload(serverTimestamp()));
       } catch (createErr) {
-        // If doc already exists and belongs to this user, update it instead
+        // If doc already exists and belongs to this user, update/repair it cleanly
         const existing = await getDoc(libRef).catch(() => null);
         if (existing && existing.exists()) {
-          await updateDoc(libRef, basePayload);
+          const exData = existing.data() as { ownerUid?: string; createdAt?: unknown };
+          if (exData.ownerUid && exData.ownerUid !== user.uid) {
+            throw new Error('This library ID is already shared in Firestore by another account.');
+          }
+          try {
+            await updateDoc(libRef, basePayload);
+          } catch {
+            await setDoc(
+              libRef,
+              fullCreatePayload(exData.createdAt instanceof Timestamp ? exData.createdAt : serverTimestamp())
+            );
+          }
         } else {
           throw createErr;
         }
       }
     } else {
-      await updateDoc(libRef, basePayload);
+      try {
+        await updateDoc(libRef, basePayload);
+      } catch {
+        const existing = await getDoc(libRef).catch(() => null);
+        if (existing && existing.exists()) {
+          const exData = existing.data() as { ownerUid?: string; createdAt?: unknown };
+          await setDoc(
+            libRef,
+            fullCreatePayload(exData.createdAt instanceof Timestamp ? exData.createdAt : serverTimestamp())
+          );
+        } else {
+          await setDoc(libRef, fullCreatePayload(serverTimestamp()));
+        }
+      }
     }
   } catch (err) {
+    if (err instanceof Error && err.message.includes('already shared in Firestore by another account')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, libPath);
   }
 
   // Upload any local / Drive-backed attachment binaries into Firestore so all collaborators can view & download files
   for (const row of records) {
     await uploadRecordAttachmentsToFirestore(user, libraryId, user.uid, row as Record<string, unknown>);
+  }
+
+  // Detect already-existing cloud record IDs so existing docs use update (preserving createdAt)
+  const existingRecordIds = new Set<string>();
+  try {
+    const existingRecsSnap = await getDocs(
+      query(collection(db, 'sharedLibraries', libraryId, 'records'), limit(500))
+    );
+    existingRecsSnap.docs.forEach((d) => existingRecordIds.add(d.id));
+  } catch {
+    // proceed with create path if listing is empty/unavailable
   }
 
   // Push records in batches (safe under 500-op Firestore batch limit)
@@ -645,18 +687,28 @@ export async function publishLibraryToCloud(
     for (const row of chunk) {
       const recordId = toSafeFirestoreId(row.__id);
       const recRef = doc(db, 'sharedLibraries', libraryId, 'records', recordId);
-      batch.set(recRef, {
-        recordId,
-        libraryId,
-        ownerUid: user.uid,
-        data: sanitizeRecordDataForFirestore(row, libraryId),
-        createdByUid: user.uid,
-        createdByEmail: ownerEmail,
-        updatedByUid: user.uid,
-        updatedByEmail: ownerEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const cleanData = sanitizeRecordDataForFirestore(row, libraryId);
+      if (existingRecordIds.has(recordId)) {
+        batch.update(recRef, {
+          data: cleanData,
+          updatedByUid: user.uid,
+          updatedByEmail: ownerEmail,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(recRef, {
+          recordId,
+          libraryId,
+          ownerUid: user.uid,
+          data: cleanData,
+          createdByUid: user.uid,
+          createdByEmail: ownerEmail,
+          updatedByUid: user.uid,
+          updatedByEmail: ownerEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
     try {
       await batch.commit();
@@ -679,10 +731,20 @@ export async function updateSharedLibrarySchema(
   const ownerName = (user.displayName || user.email.split('@')[0] || 'Owner').slice(0, 120);
 
   try {
+    const cleanName = (library.name || '').trim().slice(0, 120) || 'Untitled';
+    const cleanSingular = (library.singularName || library.name || '').trim().slice(0, 80) || 'Record';
+    const indexChecks = await Promise.all(
+      members.map(async (m) => {
+        const ref = doc(db, 'userSharedIndex', m.memberKey, 'libraries', libraryId);
+        const snap = await getDoc(ref).catch(() => null);
+        return snap && snap.exists() ? ref : null;
+      })
+    );
+
     const batch = writeBatch(db);
     batch.update(doc(db, 'sharedLibraries', libraryId), {
-      name: (library.name || 'Untitled').slice(0, 120),
-      singularName: (library.singularName || library.name || 'Record').slice(0, 80),
+      name: cleanName,
+      singularName: cleanSingular,
       description: (library.description || '').slice(0, 1000),
       icon: (library.icon || 'database').slice(0, 60),
       color: (library.color || '#1d5ce0').slice(0, 32),
@@ -692,10 +754,11 @@ export async function updateSharedLibrarySchema(
       ownerName,
       updatedAt: serverTimestamp(),
     });
-    // Sync display metadata on each invited member's index entry
-    for (const m of members) {
-      batch.update(doc(db, 'userSharedIndex', m.memberKey, 'libraries', libraryId), {
-        libraryName: (library.name || 'Untitled').slice(0, 120),
+    // Sync display metadata on each invited member's existing index entry
+    for (const ref of indexChecks) {
+      if (!ref) continue;
+      batch.update(ref, {
+        libraryName: cleanName,
         libraryIcon: (library.icon || 'database').slice(0, 60),
         libraryColor: (library.color || '#1d5ce0').slice(0, 32),
         ownerName,
@@ -730,6 +793,7 @@ export async function inviteOrUpdateMember(
   const memberKey = emailToMemberKey(normalizedEmail);
   const ownerEmail = user.email.toLowerCase().slice(0, 254);
   const ownerName = (user.displayName || ownerEmail.split('@')[0] || 'Owner').slice(0, 120);
+  const cleanLibraryName = (library.name || '').trim().slice(0, 120) || 'Untitled';
   const safePerms: MemberPermissions = {
     canView: true, // Always grant view when sharing so member can access the library
     canAdd: Boolean(permissions.canAdd),
@@ -743,7 +807,10 @@ export async function inviteOrUpdateMember(
   const path = `sharedLibraries/${libraryId}/members/${memberKey}`;
 
   try {
-    const existingMember = await getDoc(memberRef);
+    const [existingMember, existingIndex] = await Promise.all([
+      getDoc(memberRef),
+      getDoc(indexRef).catch(() => null),
+    ]);
     const batch = writeBatch(db);
     if (!existingMember.exists()) {
       batch.set(memberRef, {
@@ -757,13 +824,22 @@ export async function inviteOrUpdateMember(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } else {
+      batch.update(memberRef, {
+        role,
+        ...safePerms,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (!existingIndex || !existingIndex.exists()) {
       batch.set(indexRef, {
         libraryId,
         memberKey,
         ownerUid: user.uid,
         ownerEmail,
         ownerName,
-        libraryName: (library.name || 'Untitled').slice(0, 120),
+        libraryName: cleanLibraryName,
         libraryIcon: (library.icon || 'database').slice(0, 60),
         libraryColor: (library.color || '#1d5ce0').slice(0, 32),
         role,
@@ -772,13 +848,8 @@ export async function inviteOrUpdateMember(
         updatedAt: serverTimestamp(),
       });
     } else {
-      batch.update(memberRef, {
-        role,
-        ...safePerms,
-        updatedAt: serverTimestamp(),
-      });
       batch.update(indexRef, {
-        libraryName: (library.name || 'Untitled').slice(0, 120),
+        libraryName: cleanLibraryName,
         libraryIcon: (library.icon || 'database').slice(0, 60),
         libraryColor: (library.color || '#1d5ce0').slice(0, 32),
         ownerName,
@@ -902,7 +973,8 @@ export function subscribeMyOwnedSharedLibraryIds(
 
 export function subscribeLibraryMembers(
   libraryIdRaw: string,
-  onChange: (members: SharedLibraryMember[]) => void
+  onChange: (members: SharedLibraryMember[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const libraryId = toSafeFirestoreId(libraryIdRaw);
   const path = `sharedLibraries/${libraryId}/members`;
@@ -913,6 +985,10 @@ export function subscribeLibraryMembers(
       onChange(snap.docs.map((d) => d.data() as SharedLibraryMember));
     },
     (err) => {
+      if (onError) {
+        onError(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );

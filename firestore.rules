@@ -360,14 +360,25 @@ service cloud.firestore {
         && isValidSharedLibrary(incoming(), libraryId)
         && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid
-        && incoming().ownerEmail == existing().ownerEmail
         && incoming().libraryId == existing().libraryId
-        && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'singularName', 'description', 'icon', 'color',
-          'group', 'fields', 'structureLocked', 'ownerName', 'updatedAt'
-        ])
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().ownerEmail == existing().ownerEmail
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'singularName', 'description', 'icon', 'color',
+              'group', 'fields', 'structureLocked', 'ownerName', 'updatedAt'
+            ])
+          )
+          || (
+            incoming().ownerEmail.lower() == request.auth.token.email.lower()
+            && (
+              !(existing().createdAt is timestamp)
+              || incoming().createdAt == existing().createdAt
+            )
+          )
+        );
 
       allow delete: if isVerifiedUser()
         && isValidId(libraryId)

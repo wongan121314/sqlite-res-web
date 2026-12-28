@@ -166,6 +166,17 @@ export type ChoiceDisplayAs =
   | 'pills'
   | 'list';
 
+export type RatingShape =
+  | 'star'
+  | 'heart'
+  | 'thumbs'
+  | 'flame'
+  | 'trophy'
+  | 'crown'
+  | 'circle'
+  | 'smile'
+  | 'emoji';
+
 export interface FieldOptions {
   // Range & Rating
   min?: number;
@@ -176,6 +187,8 @@ export interface FieldOptions {
   showNumberInput?: boolean;
   unit?: string;
   ratingLabels?: Record<number, string>;
+  ratingShape?: RatingShape;
+  ratingEmoji?: string;
 
   // Choice & Multi-choice
   choices?: string[];
@@ -194,9 +207,12 @@ export interface FieldOptions {
   thousandsSeparator?: boolean;
   numberValidation?: NumberValidationRule;
 
-  // Text validation
+  // Text validation & counters
   minLength?: number;
   maxLength?: number;
+  maxWords?: number;
+  showCharCount?: boolean;
+  showWordCount?: boolean;
   placeholder?: string;
 
   // Boolean (internal type: 'checkbox')
@@ -289,6 +305,10 @@ export interface FieldOptions {
   // Conditional field visibility / dependency
   visibilityRule?: FieldVisibilityRule;
 
+  // Conditional value / behavior dependency
+  valueRule?: FieldValueRule;
+  valueRules?: FieldValueRule[];
+
   // UI / Layout container options
   layoutStyle?: LayoutContainerStyle;
   layoutColumns?: number; // for layout_row (1-4)
@@ -319,6 +339,24 @@ export interface FieldVisibilityRule {
   fieldKey: string;
   op: VisibilityOp;
   value?: string;
+}
+
+export type ValueRuleAction =
+  | 'set_value'
+  | 'copy_from_field'
+  | 'clear_value'
+  | 'make_required'
+  | 'make_readonly'
+  | 'append_text';
+
+export interface FieldValueRule {
+  id?: string;
+  fieldKey: string;
+  op: VisibilityOp;
+  value?: string;
+  action: ValueRuleAction;
+  targetValue?: string;
+  sourceFieldKey?: string;
 }
 
 export interface FieldDef {
@@ -729,16 +767,16 @@ export function computeRecordChangesCount(
 }
 
 /**
- * Evaluates a field's optional visibility/dependency rule against the current record draft.
- * Returns true if the field should be shown (and validated).
+ * Evaluates a single condition rule against the current record draft.
  */
-export function evaluateFieldVisibility(
-  field: FieldDef,
-  draft: Record<string, CellValue | undefined>
+export function evaluateConditionRule(
+  rule: { fieldKey?: string; op?: VisibilityOp; value?: string } | undefined,
+  targetFieldKey: string,
+  draft: Record<string, CellValue | undefined>,
+  fallbackOnEmpty = true
 ): boolean {
-  const rule = field.options?.visibilityRule;
-  if (!rule || !rule.fieldKey) return true;
-  if (rule.fieldKey === field.key) return true; // avoid self-dependency
+  if (!rule || !rule.fieldKey) return fallbackOnEmpty;
+  if (rule.fieldKey === targetFieldKey) return fallbackOnEmpty; // avoid self-dependency
 
   const raw = draft[rule.fieldKey];
   const str =
@@ -776,8 +814,94 @@ export function evaluateFieldVisibility(
       return Number.isFinite(a) && Number.isFinite(b) ? a < b : str < target;
     }
     default:
-      return true;
+      return fallbackOnEmpty;
   }
+}
+
+/**
+ * Evaluates a field's optional visibility/dependency rule against the current record draft.
+ * Returns true if the field should be shown (and validated).
+ */
+export function evaluateFieldVisibility(
+  field: FieldDef,
+  draft: Record<string, CellValue | undefined>
+): boolean {
+  return evaluateConditionRule(field.options?.visibilityRule, field.key, draft, true);
+}
+
+export function getFieldValueRules(field: FieldDef): FieldValueRule[] {
+  const list = Array.isArray(field.options?.valueRules) ? field.options!.valueRules! : [];
+  if (list.length > 0) return list;
+  if (field.options?.valueRule?.fieldKey) return [field.options.valueRule];
+  return [];
+}
+
+export function countWords(text: string): number {
+  const trimmed = text.trim();
+  return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+export interface TextLimitStatus {
+  chars: number;
+  words: number;
+  maxChars?: number;
+  maxWords?: number;
+  charsAtLimit: boolean;
+  charsExceeded: boolean;
+  wordsAtLimit: boolean;
+  wordsExceeded: boolean;
+  hasWarning: boolean;
+  hasError: boolean;
+  warningMessage: string | null;
+}
+
+export function getTextLimitStatus(
+  field: FieldDef,
+  raw: CellValue | undefined
+): TextLimitStatus {
+  const text =
+    raw === null || raw === undefined || typeof raw === 'object' ? '' : String(raw);
+  const chars = text.length;
+  const words = countWords(text);
+  const maxChars =
+    typeof field.options?.maxLength === 'number' && field.options.maxLength > 0
+      ? Math.floor(field.options.maxLength)
+      : undefined;
+  const maxWords =
+    typeof field.options?.maxWords === 'number' && field.options.maxWords > 0
+      ? Math.floor(field.options.maxWords)
+      : undefined;
+
+  const charsAtLimit = Boolean(maxChars && chars === maxChars);
+  const charsExceeded = Boolean(maxChars && chars > maxChars);
+  const wordsAtLimit = Boolean(maxWords && words === maxWords);
+  const wordsExceeded = Boolean(maxWords && words > maxWords);
+
+  const warnings: string[] = [];
+  if (charsExceeded && maxChars) {
+    warnings.push(`Max characters exceeded (${chars} / ${maxChars})`);
+  } else if (charsAtLimit && maxChars) {
+    warnings.push(`Max character limit reached (${chars} / ${maxChars})`);
+  }
+  if (wordsExceeded && maxWords) {
+    warnings.push(`Max words exceeded (${words} / ${maxWords})`);
+  } else if (wordsAtLimit && maxWords) {
+    warnings.push(`Max word limit reached (${words} / ${maxWords})`);
+  }
+
+  return {
+    chars,
+    words,
+    maxChars,
+    maxWords,
+    charsAtLimit,
+    charsExceeded,
+    wordsAtLimit,
+    wordsExceeded,
+    hasWarning: charsAtLimit || charsExceeded || wordsAtLimit || wordsExceeded,
+    hasError: charsExceeded || wordsExceeded,
+    warningMessage: warnings.length > 0 ? warnings.join(' · ') : null,
+  };
 }
 
 /**

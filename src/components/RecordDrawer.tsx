@@ -48,12 +48,15 @@ import {
   LayoutContainerStyle,
   LibraryDef,
   RecordRow,
+  evaluateConditionRule,
   evaluateFieldVisibility,
   fieldStyleToCss,
   findUniqueConflict,
   formatNumberDisplay,
   getBooleanLabels,
   getChoicesForField,
+  getFieldValueRules,
+  getTextLimitStatus,
   isLayoutFieldType,
   isMediaAsset,
   isSafeHttpUrl,
@@ -266,7 +269,125 @@ function buildInitialDraft(
       draft[f.key] = '';
     }
   });
-  return draft;
+  return isNew ? applyValueDependencyTransitions(library.fields, draft, draft, null, true) : draft;
+}
+
+function getFieldRuleFlags(
+  field: FieldDef,
+  draft: Record<string, CellValue | undefined>
+): { isRequired: boolean; isReadonly: boolean; forceRequired: boolean; forceReadonly: boolean } {
+  const rules = getFieldValueRules(field);
+  let forceRequired = false;
+  let forceReadonly = false;
+  for (const r of rules) {
+    if (r.action !== 'make_required' && r.action !== 'make_readonly') continue;
+    if (evaluateConditionRule(r, field.key, draft, false)) {
+      if (r.action === 'make_required') forceRequired = true;
+      if (r.action === 'make_readonly') forceReadonly = true;
+    }
+  }
+  return {
+    isRequired: Boolean(field.required || forceRequired),
+    isReadonly: Boolean(field.readonly || forceReadonly),
+    forceRequired,
+    forceReadonly,
+  };
+}
+
+function applyValueDependencyTransitions(
+  fields: FieldDef[],
+  prevDraft: Record<string, CellValue>,
+  nextDraft: Record<string, CellValue>,
+  changedKey: string | null,
+  isInitial = false
+): Record<string, CellValue> {
+  const working: Record<string, CellValue> = { ...nextDraft };
+  const fired = new Set<string>();
+
+  for (let pass = 0; pass < 3; pass++) {
+    let anyChanged = false;
+    for (const tf of fields) {
+      if (isLayoutFieldType(tf.type) || ['formula', 'lookup', 'rollup'].includes(tf.type)) continue;
+      if (pass === 0 && changedKey && tf.key === changedKey) continue;
+      const rules = getFieldValueRules(tf);
+      for (let idx = 0; idx < rules.length; idx++) {
+        const rule = rules[idx];
+        const ruleId = `${tf.id}:${rule.id || idx}`;
+        if (fired.has(ruleId)) continue;
+        if (rule.action === 'make_required' || rule.action === 'make_readonly') continue;
+
+        const isMet = evaluateConditionRule(rule, tf.key, working, false);
+        if (!isMet) continue;
+        const wasMet = isInitial ? false : evaluateConditionRule(rule, tf.key, prevDraft, false);
+
+        if (rule.action === 'copy_from_field') {
+          const srcKey = rule.sourceFieldKey;
+          if (!srcKey || srcKey === tf.key) continue;
+          const srcChanged =
+            (pass === 0 && srcKey === changedKey) ||
+            (pass > 0 && working[srcKey] !== prevDraft[srcKey]);
+          if (isInitial || !wasMet || srcChanged) {
+            const copied = working[srcKey] ?? '';
+            if (working[tf.key] !== copied) {
+              working[tf.key] = copied;
+              anyChanged = true;
+            }
+            fired.add(ruleId);
+          }
+        } else if (rule.action === 'set_value') {
+          if (isInitial || !wasMet) {
+            const rawVal = rule.targetValue ?? '';
+            let coerced: CellValue = rawVal;
+            if (
+              tf.type === 'integer' ||
+              tf.type === 'real' ||
+              tf.type === 'range' ||
+              tf.type === 'rating'
+            ) {
+              const n = Number(rawVal);
+              coerced = rawVal.trim() !== '' && Number.isFinite(n) ? n : rawVal;
+            } else if (tf.type === 'checkbox') {
+              const low = rawVal.trim().toLowerCase();
+              coerced =
+                low === '1' || low === 'true' || low === 'yes' || low === 'on' ? 1 : 0;
+            }
+            if (working[tf.key] !== coerced) {
+              working[tf.key] = coerced;
+              anyChanged = true;
+            }
+            fired.add(ruleId);
+          }
+        } else if (rule.action === 'clear_value') {
+          if (isInitial || !wasMet) {
+            const cleared: CellValue = tf.type === 'checkbox' ? 0 : '';
+            if (working[tf.key] !== cleared) {
+              working[tf.key] = cleared;
+              anyChanged = true;
+            }
+            fired.add(ruleId);
+          }
+        } else if (rule.action === 'append_text') {
+          if (isInitial || !wasMet) {
+            const extra = rule.targetValue ?? '';
+            if (extra) {
+              const cur =
+                working[tf.key] === null || working[tf.key] === undefined
+                  ? ''
+                  : String(working[tf.key]);
+              if (!cur.includes(extra)) {
+                working[tf.key] = cur ? `${cur} ${extra}` : extra;
+                anyChanged = true;
+              }
+            }
+            fired.add(ruleId);
+          }
+        }
+      }
+    }
+    if (!anyChanged) break;
+  }
+
+  return working;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -521,7 +642,10 @@ export function RecordDrawer({
   }, [onClose, calcFieldKey, isNew, record, onDuplicate, siblingIds, onNavigateRecord]);
 
   const setVal = (key: string, value: CellValue) => {
-    setDraft((prev) => ({ ...prev, [key]: value }));
+    setDraft((prev) => {
+      const next = { ...prev, [key]: value };
+      return applyValueDependencyTransitions(library.fields, prev, next, key, false);
+    });
     setDirty(true);
     setError(null);
   };
@@ -606,14 +730,22 @@ export function RecordDrawer({
 
       for (const f of library.fields) {
         if (isLayoutFieldType(f.type)) continue;
-        if (['formula', 'lookup', 'rollup'].includes(f.type) || f.readonly) continue;
         if (!evaluateFieldVisibility(f, nextDraft)) continue;
+        const ruleFlags = getFieldRuleFlags(f, nextDraft);
+        if (['formula', 'lookup', 'rollup'].includes(f.type) || ruleFlags.isReadonly) continue;
         const v = nextDraft[f.key];
         const strV = typeof v === 'string' ? v.trim() : v === null || v === undefined ? '' : String(v);
         const isEmptyList = (f.type === 'multiselect' || f.type === 'checkbox_group' || f.type === 'list') && strV === '[]';
-        if (f.required && (strV === '' || isEmptyList)) {
+        if (ruleFlags.isRequired && (strV === '' || isEmptyList)) {
           setError(`"${f.label}" is required.`);
           return;
+        }
+        if (['text', 'textarea', 'email', 'url', 'tel', 'address'].includes(f.type)) {
+          const limitStatus = getTextLimitStatus(f, v);
+          if (limitStatus.hasError && limitStatus.warningMessage) {
+            setError(`"${f.label}": ${limitStatus.warningMessage}.`);
+            return;
+          }
         }
         if (f.options?.unique && strV !== '' && !isEmptyList) {
           const dup = findUniqueConflict(f, v, existingRows, record?.__id);
@@ -1212,6 +1344,20 @@ export function RecordDrawer({
                 ...(parseSafeInlineCss(field.options?.customCss) || {}),
                 ...fieldStyleToCss(field.options?.fieldStyle),
               } as React.CSSProperties;
+              const ruleFlags = getFieldRuleFlags(field, draft);
+              const isTextCountCapable = ['text', 'textarea', 'email', 'url', 'tel', 'address'].includes(
+                field.type
+              );
+              const textLimitStatus = isTextCountCapable
+                ? getTextLimitStatus(field, draft[field.key])
+                : null;
+              const showTextCounts = Boolean(
+                textLimitStatus &&
+                  (field.options?.showCharCount ||
+                    field.options?.showWordCount ||
+                    textLimitStatus.maxChars ||
+                    textLimitStatus.maxWords)
+              );
               const uniqueDup =
                 field.options?.unique && !['formula', 'lookup', 'rollup'].includes(field.type)
                   ? findUniqueConflict(field, draft[field.key], existingRows, record?.__id)
@@ -1232,7 +1378,12 @@ export function RecordDrawer({
                       style={{ color: field.options?.fieldStyle?.textColor || formTheme?.labelColor || undefined }}
                     >
                       {field.label}
-                      {field.required && <span className="text-[var(--danger)] ml-0.5">*</span>}
+                      {ruleFlags.isRequired && <span className="text-[var(--danger)] ml-0.5">*</span>}
+                      {ruleFlags.forceReadonly && !field.readonly && (
+                        <span className="ml-1.5 font-mono text-[10px] text-[var(--text-faint)]">
+                          locked
+                        </span>
+                      )}
                       {field.options?.unique && (
                         <span className="ml-1.5 font-mono text-[10px] text-[var(--text-faint)]">
                           unique
@@ -1249,7 +1400,7 @@ export function RecordDrawer({
                         <HelpExampleTileButton
                           field={field}
                           onUseExample={
-                            !field.readonly &&
+                            !ruleFlags.isReadonly &&
                             !['formula', 'lookup', 'rollup', 'file', 'camera', 'audio', 'video', 'signature', 'draw'].includes(
                               field.type
                             )
@@ -1258,7 +1409,7 @@ export function RecordDrawer({
                           }
                         />
                       )}
-                      {!field.readonly &&
+                      {!ruleFlags.isReadonly &&
                         !['formula', 'lookup', 'rollup'].includes(field.type) &&
                         field.options?.enableClearTile !== false &&
                         draft[field.key] !== undefined &&
@@ -1267,7 +1418,7 @@ export function RecordDrawer({
                           <ClearResetTileButton
                             fieldLabel={field.label}
                             hasDefault={field.options?.defaultValue !== undefined && field.options?.defaultValue !== ''}
-                            disabled={Boolean(field.readonly)}
+                            disabled={ruleFlags.isReadonly}
                             onClear={() => {
                               const def = field.options?.defaultValue;
                               if (def !== undefined && def !== '') {
@@ -1292,6 +1443,9 @@ export function RecordDrawer({
                     savedRecord={record}
                     value={draft[field.key]}
                     draft={draft}
+                    forceReadonly={ruleFlags.forceReadonly}
+                    forceRequired={ruleFlags.forceRequired}
+                    hasTextLimitWarning={Boolean(textLimitStatus?.hasWarning)}
                     allLibraries={allLibraries}
                     allRecords={allRecords}
                     onChange={(v) => setVal(field.key, v)}
@@ -1300,6 +1454,36 @@ export function RecordDrawer({
                     onAddFieldChoice={onAddFieldChoice}
                     onRegisterActiveRecorder={(fn) => registerActiveRecorder(field.key, fn)}
                   />
+
+                  {showTextCounts && textLimitStatus && (
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+                      <div
+                        className={`flex items-center gap-2.5 font-mono tabular-nums ${
+                          textLimitStatus.hasWarning
+                            ? 'text-[var(--danger)] font-semibold'
+                            : 'text-[var(--text-faint)]'
+                        }`}
+                      >
+                        {(field.options?.showCharCount || textLimitStatus.maxChars) && (
+                          <span>
+                            {textLimitStatus.chars}
+                            {textLimitStatus.maxChars ? ` / ${textLimitStatus.maxChars}` : ''} chars
+                          </span>
+                        )}
+                        {(field.options?.showWordCount || textLimitStatus.maxWords) && (
+                          <span>
+                            {textLimitStatus.words}
+                            {textLimitStatus.maxWords ? ` / ${textLimitStatus.maxWords}` : ''} words
+                          </span>
+                        )}
+                      </div>
+                      {textLimitStatus.warningMessage && (
+                        <span className="text-[var(--danger)] font-medium">
+                          {textLimitStatus.warningMessage}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {uniqueDup && (
                     <p className="mt-1 text-[11.5px] font-medium text-[var(--danger)]">
@@ -1492,6 +1676,9 @@ function FieldControl({
   savedRecord,
   value,
   draft,
+  forceReadonly,
+  forceRequired,
+  hasTextLimitWarning,
   allLibraries,
   allRecords,
   onChange,
@@ -1506,6 +1693,9 @@ function FieldControl({
   savedRecord?: RecordRow | null;
   value: CellValue | undefined;
   draft: Record<string, CellValue>;
+  forceReadonly?: boolean;
+  forceRequired?: boolean;
+  hasTextLimitWarning?: boolean;
   allLibraries: LibraryDef[];
   allRecords: Record<string, RecordRow[]>;
   onChange: (next: CellValue) => void;
@@ -1525,7 +1715,10 @@ function FieldControl({
 
   const strVal =
     value === null || value === undefined || typeof value === 'object' ? '' : String(value);
-  const disabled = Boolean(field.readonly);
+  const disabled = Boolean(field.readonly || forceReadonly);
+  const limitWarnCls = hasTextLimitWarning
+    ? '!border-[var(--danger)] focus:!border-[var(--danger)] focus-within:!border-[var(--danger)] ring-2 ring-[var(--danger)]/20'
+    : '';
   const mediaVal: MediaAsset | null = isMediaAsset(value) ? value : null;
   const prefix = field.options?.prefix || '';
   const suffix = field.options?.suffix || '';
@@ -1794,11 +1987,11 @@ function FieldControl({
 
       const editorSurface =
         mdOn && mdPreview ? (
-          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5 min-h-[96px]">
+          <div className={`rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5 min-h-[96px] ${limitWarnCls}`}>
             <MarkdownRenderer content={strVal} />
           </div>
         ) : (
-          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition-colors overflow-hidden">
+          <div className={`rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition-colors overflow-hidden ${limitWarnCls}`}>
             <textarea
               ref={textareaRef}
               rows={4}
@@ -2657,7 +2850,7 @@ function FieldControl({
               value={strVal}
               onChange={(e) => onChange(e.target.value)}
               placeholder={field.options?.placeholder || 'name@company.com'}
-              className={INPUT_BASE}
+              className={`${INPUT_BASE} ${limitWarnCls}`}
             />,
             emailTiles
           )}
@@ -2679,6 +2872,7 @@ function FieldControl({
           disabled={disabled}
           placeholder={field.options?.placeholder || '+1 (555) 000-0000'}
           showContactPicker={field.options?.enableContactPicker !== false}
+          hasLimitWarning={hasTextLimitWarning}
           suggestions={suggestions}
           autocompleteId={autocompleteId}
           onChange={(next) => onChange(next)}
@@ -2719,7 +2913,7 @@ function FieldControl({
               value={strVal}
               onChange={(e) => onChange(e.target.value)}
               placeholder={field.options?.placeholder || 'https://example.com'}
-              className={INPUT_BASE}
+              className={`${INPUT_BASE} ${limitWarnCls}`}
             />,
             urlTiles
           )}
@@ -2813,6 +3007,8 @@ function FieldControl({
             min={field.options?.min ?? 1}
             max={field.options?.max ?? 5}
             labels={field.options?.ratingLabels}
+            shape={field.options?.ratingShape}
+            emoji={field.options?.ratingEmoji}
             disabled={disabled}
             onChange={(next) => onChange(next)}
           />
@@ -2849,7 +3045,7 @@ function FieldControl({
           value={strVal}
           choices={getChoicesForField(field)}
           field={field}
-          required={field.required}
+          required={Boolean(field.required || forceRequired)}
           disabled={disabled}
           allowCreateOption={Boolean(field.options?.allowCreateOption)}
           onCreateChoice={(opt) => onAddFieldChoice?.(field.id, opt)}
@@ -2979,7 +3175,7 @@ function FieldControl({
     }
     case 'address':
       return renderInputWithTiles(
-        <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
+        <div className={`rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937] ${limitWarnCls}`}>
           <AddressField value={strVal} disabled={disabled} onChange={(next) => onChange(next)} />
         </div>,
         showPasteTile && !disabled ? (
@@ -3137,7 +3333,7 @@ function FieldControl({
                 spellCheck={showSpellcheckTile ? spellcheckOn : true}
                 onChange={(e) => onChange(e.target.value)}
                 placeholder={field.options?.placeholder || `Enter ${field.label.toLowerCase()}...`}
-                className={`${INPUT_BASE} min-w-[140px] ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''}`}
+                className={`${INPUT_BASE} min-w-[140px] ${prefix ? 'rounded-l-none' : ''} ${suffix ? 'rounded-r-none' : ''} ${limitWarnCls}`}
               />
             ),
             textTiles
@@ -3175,6 +3371,7 @@ function PhoneFieldWithContactPicker({
   disabled,
   placeholder,
   showContactPicker,
+  hasLimitWarning,
   suggestions,
   autocompleteId,
   onChange,
@@ -3183,6 +3380,7 @@ function PhoneFieldWithContactPicker({
   disabled?: boolean;
   placeholder: string;
   showContactPicker: boolean;
+  hasLimitWarning?: boolean;
   suggestions: string[];
   autocompleteId: string;
   onChange: (next: string) => void;
@@ -3254,7 +3452,11 @@ function PhoneFieldWithContactPicker({
             onChange(e.target.value);
           }}
           placeholder={placeholder}
-          className={`${INPUT_BASE} font-mono`}
+          className={`${INPUT_BASE} font-mono ${
+            hasLimitWarning
+              ? '!border-[var(--danger)] focus:!border-[var(--danger)] ring-2 ring-[var(--danger)]/20'
+              : ''
+          }`}
         />
         {showContactPicker && !disabled && (
           <>

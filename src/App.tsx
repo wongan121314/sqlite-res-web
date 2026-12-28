@@ -2186,7 +2186,7 @@ export default function App() {
       setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
       logActivity('library', `Updated design of "${stamped.name}"`);
       if (fbUser && ownedSharedIds.has(toSafeFirestoreId(stamped.id))) {
-        void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || []).catch(() => {});
+        void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || [], true).catch(() => {});
       }
     },
     [fbUser, ownedSharedIds, logActivity]

@@ -6,10 +6,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Calculator,
+  Crown,
   Eraser,
+  Flame,
+  Heart,
   Undo2,
   Redo2,
   MapPin,
+  Smile,
+  ThumbsUp,
+  Trophy,
   UserRound,
   Star,
   Plus,
@@ -17,6 +23,7 @@ import {
   Check,
   AlertCircle,
 } from 'lucide-react';
+import { RatingShape } from '../types/database';
 import { MediaAsset, checkFileSizeLimit } from './MediaPickers';
 import { loadAttachmentBlob, saveAttachmentBlobDetailed } from '../utils/persistence';
 import { evaluateCalculatorExpression, formatDuration } from '../utils/safeFormula';
@@ -459,12 +466,103 @@ export function DurationField({
   );
 }
 
+export function RatingShapeIcon({
+  shape = 'star',
+  emoji,
+  active,
+  sizeClass = 'w-5 h-5',
+}: {
+  shape?: RatingShape;
+  emoji?: string;
+  active: boolean;
+  sizeClass?: string;
+}) {
+  if (shape === 'emoji') {
+    const glyph = (emoji || '⭐').trim() || '⭐';
+    return (
+      <span
+        className={`inline-flex items-center justify-center leading-none select-none transition-opacity ${
+          sizeClass.includes('3.5') ? 'text-[13px]' : 'text-[18px]'
+        } ${active ? 'opacity-100' : 'opacity-25 grayscale'}`}
+      >
+        {glyph}
+      </span>
+    );
+  }
+  if (shape === 'circle') {
+    return (
+      <span
+        className={`inline-block rounded-full border transition-colors ${
+          sizeClass.includes('3.5') ? 'w-3 h-3' : 'w-4 h-4'
+        } ${
+          active
+            ? 'bg-[#2563eb] border-[#2563eb]'
+            : 'bg-transparent border-[#cbd5e1]'
+        }`}
+      />
+    );
+  }
+  switch (shape) {
+    case 'heart':
+      return (
+        <Heart
+          className={`${sizeClass} ${active ? 'text-[#e11d48]' : 'text-[#cbc6bc] hover:text-[#fda4af]'}`}
+          fill={active ? 'currentColor' : 'none'}
+        />
+      );
+    case 'thumbs':
+      return (
+        <ThumbsUp
+          className={`${sizeClass} ${active ? 'text-[#2563eb]' : 'text-[#cbc6bc] hover:text-[#93c5fd]'}`}
+          fill={active ? 'currentColor' : 'none'}
+        />
+      );
+    case 'flame':
+      return (
+        <Flame
+          className={`${sizeClass} ${active ? 'text-[#ea580c]' : 'text-[#cbc6bc] hover:text-[#fdba74]'}`}
+          fill={active ? 'currentColor' : 'none'}
+        />
+      );
+    case 'trophy':
+      return (
+        <Trophy
+          className={`${sizeClass} ${active ? 'text-[#d97706]' : 'text-[#cbc6bc] hover:text-[#fcd34d]'}`}
+          fill={active ? 'currentColor' : 'none'}
+        />
+      );
+    case 'crown':
+      return (
+        <Crown
+          className={`${sizeClass} ${active ? 'text-[#d97706]' : 'text-[#cbc6bc] hover:text-[#fcd34d]'}`}
+          fill={active ? 'currentColor' : 'none'}
+        />
+      );
+    case 'smile':
+      return (
+        <Smile
+          className={`${sizeClass} ${active ? 'text-[#16a34a]' : 'text-[#cbc6bc] hover:text-[#86efac]'}`}
+        />
+      );
+    case 'star':
+    default:
+      return (
+        <Star
+          className={`${sizeClass} ${active ? 'text-[#c98a10]' : 'text-[#cbc6bc] hover:text-[#9c8c68]'}`}
+          fill={active ? 'currentColor' : 'none'}
+        />
+      );
+  }
+}
+
 export function RatingField({
   value,
   onChange,
   min = 1,
   max = 5,
   labels,
+  shape = 'star',
+  emoji,
   disabled,
 }: {
   value: string;
@@ -472,6 +570,8 @@ export function RatingField({
   min?: number;
   max?: number;
   labels?: Record<number, string>;
+  shape?: RatingShape;
+  emoji?: string;
   disabled?: boolean;
 }) {
   const [hovered, setHovered] = React.useState<number | null>(null);
@@ -508,14 +608,12 @@ export function RatingField({
             type="button"
             disabled={disabled}
             onMouseEnter={() => setHovered(val)}
-            onClick={() => onChange(String(val))}
+            onClick={() => onChange(current === val ? '' : String(val))}
             title={starLabel ? `${val} — ${starLabel}` : `Rate ${val} out of ${max}`}
             aria-label={starLabel ? `Rate ${val} (${starLabel}) out of ${max}` : `Rate ${val} out of ${max}`}
-            className={`p-1 rounded cursor-pointer disabled:opacity-40 ${
-              active ? 'text-[#c98a10]' : 'text-[#cbc6bc] hover:text-[#9c8c68]'
-            }`}
+            className="p-1 rounded cursor-pointer disabled:opacity-40 hover:scale-110 transition-transform"
           >
-            <Star className="w-5 h-5" fill={active ? 'currentColor' : 'none'} />
+            <RatingShapeIcon shape={shape} emoji={emoji} active={active} sizeClass="w-5 h-5" />
           </button>
         );
       })}

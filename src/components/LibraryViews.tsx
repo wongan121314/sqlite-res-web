@@ -68,6 +68,7 @@ import {
   stripListItemPrefix,
   toggleListItemDone,
 } from './ListCheckboxRadioEditors';
+import { RatingShapeIcon } from './CustomFieldEditors';
 import { parseSubformEntries } from './WorkflowSubformEditors';
 import { loadAttachmentBlob } from '../utils/persistence';
 import { getDisplayAttachmentName, resolveOrDownloadAttachmentBlob } from '../utils/attachmentFetcher';
@@ -710,6 +711,8 @@ function CompactCell({
     const num = Math.max(0, Math.round(Number(raw) || 0));
     const max = field.options?.max ?? 5;
     const labels = field.options?.ratingLabels;
+    const shape = field.options?.ratingShape || 'star';
+    const emoji = field.options?.ratingEmoji;
     const activeLbl = num > 0 ? (labels?.[num] || '').trim() : '';
     return (
       <span
@@ -717,7 +720,7 @@ function CompactCell({
         onMouseDown={stopBubble}
         onClick={stopBubble}
         className="inline-flex items-center gap-0.5 text-[12.5px]"
-        title={`Click a star to rate (${num} / ${max}${activeLbl ? ` · ${activeLbl}` : ''})`}
+        title={`Click to rate (${num} / ${max}${activeLbl ? ` · ${activeLbl}` : ''})`}
       >
         {Array.from({ length: Math.min(max, 5) }).map((_, i) => {
           const val = i + 1;
@@ -737,11 +740,7 @@ function CompactCell({
               className="p-0.5 cursor-pointer hover:scale-110 transition-transform"
               aria-label={`Set ${field.label} to ${val}${starLbl ? ` (${starLbl})` : ''}`}
             >
-              <Star
-                className={`w-3.5 h-3.5 ${
-                  i < num ? 'fill-amber-400 text-amber-400' : 'text-[var(--border-strong)]'
-                }`}
-              />
+              <RatingShapeIcon shape={shape} emoji={emoji} active={i < num} sizeClass="w-3.5 h-3.5" />
             </button>
           );
         })}
@@ -1522,6 +1521,8 @@ function CompactCell({
   if (field.type === 'rating') {
     const num = Math.max(0, Math.round(Number(raw) || 0));
     const max = field.options?.max ?? 5;
+    const shape = field.options?.ratingShape || 'star';
+    const emoji = field.options?.ratingEmoji;
     const activeLbl = num > 0 ? (field.options?.ratingLabels?.[num] || '').trim() : '';
     return (
       <span
@@ -1530,12 +1531,7 @@ function CompactCell({
         title={`${num} / ${max}${activeLbl ? ` · ${activeLbl}` : ''}`}
       >
         {Array.from({ length: Math.min(max, 5) }).map((_, i) => (
-          <Star
-            key={i}
-            className={`w-3.5 h-3.5 ${
-              i < num ? 'fill-amber-400 text-amber-400' : 'text-[var(--border-strong)]'
-            }`}
-          />
+          <RatingShapeIcon key={i} shape={shape} emoji={emoji} active={i < num} sizeClass="w-3.5 h-3.5" />
         ))}
         {max > 5 && (
           <span className="ml-1 font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
