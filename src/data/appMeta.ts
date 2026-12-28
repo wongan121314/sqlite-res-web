@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.16';
+export const APP_VERSION = '3.17';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,29 +15,29 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
-    title: 'One-Click Bulk Confirmation in AI Assistant',
+    title: 'Resizable Sidebar & Collapse Toggle',
     description:
-      'When the AI Assistant proposes multiple data entries or workspace changes at once, confirm or cancel all pending actions together with a single click instead of approving them one by one.',
+      'Drag the right edge of the sidebar to resize it smoothly, or collapse it instantly with the toggle button for a full-screen workspace vibe.',
   },
   {
-    title: 'Edit & Delete Shared Library Chat Messages',
+    title: 'Favorite Entries & Quick Access Group',
     description:
-      'Edit your sent team chat messages inline with an edited timestamp badge, or delete messages whenever needed—protected by updated Firestore security rules.',
+      'Mark any record or entry as a favorite to see all your favorites instantly right alongside the Starter Libraries group in the sidebar.',
   },
   {
-    title: 'AI Assistant Access to Shared Library Chats',
+    title: 'Advanced SQL Console & Column Resizing',
     description:
-      'The AI Assistant can now read recent conversations from your shared libraries so you can summarize team chats, extract tasks, or draft records from discussions.',
+      'Run multi-statement SQL queries with line numbers, inspect schema details with @table or @show tables, export results, share reports, and adjust column widths seamlessly.',
   },
   {
-    title: 'Upgraded Offline-First PWA & Cloud Persistence',
+    title: 'Recycle Bin for Deleted Libraries & Records',
     description:
-      'Immediate service worker caching, non-blocking fonts, Firestore offline IndexedDB persistence, cached shared libraries & chats, and an Offline Cache Ready indicator in Install App so reloading after a phone restart works without internet.',
+      'Accidentally deleted a library or entry? Recover it easily from the new Recycle Bin in Settings.',
   },
   {
-    title: 'Team Chat (Voice & Files), Date-Aware AI & Camera Toggle',
+    title: 'Persistent AI Assistant & Multiline Input',
     description:
-      'Includes shared library chat with voice notes (< 2 MB) and files (< 5 MB), today’s date awareness in AI tools, and Front/Rear camera selection in video fields.',
+      'AI Assistant chat session stays active across pages until the app is closed, with an expanding multiline input (up to 4 lines).',
   },
 ];
 
