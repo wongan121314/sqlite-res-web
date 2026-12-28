@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -94,4 +94,123 @@ export function useOnlineStatus(): boolean {
   }, []);
 
   return isOnline;
+}
+
+export type OfflineCacheStatus =
+  | 'checking'
+  | 'ready'
+  | 'installing'
+  | 'unsupported'
+  | 'unavailable';
+
+export interface OfflineReadyInfo {
+  status: OfflineCacheStatus;
+  persistentStorage: boolean | null;
+  cacheCount: number;
+  refreshCache: () => Promise<boolean>;
+}
+
+async function inspectOfflineCaches(): Promise<{ cacheCount: number; persistentStorage: boolean | null }> {
+  let cacheCount = 0;
+  let persistentStorage: boolean | null = null;
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const keys = await window.caches.keys();
+      for (const k of keys) {
+        const cache = await window.caches.open(k);
+        const reqs = await cache.keys();
+        cacheCount += reqs.length;
+      }
+    }
+  } catch {
+    // ignore cache inspection failures
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persisted) {
+      persistentStorage = await navigator.storage.persisted();
+    }
+  } catch {
+    // ignore
+  }
+  return { cacheCount, persistentStorage };
+}
+
+export function useOfflineReadyStatus(): OfflineReadyInfo {
+  const [status, setStatus] = useState<OfflineCacheStatus>(() =>
+    typeof window !== 'undefined' && window.__fbSwStatus ? window.__fbSwStatus : 'checking'
+  );
+  const [cacheCount, setCacheCount] = useState(0);
+  const [persistentStorage, setPersistentStorage] = useState<boolean | null>(null);
+
+  const probe = useCallback(async (): Promise<boolean> => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      setStatus('unsupported');
+      return false;
+    }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const { cacheCount: cnt, persistentStorage: persisted } = await inspectOfflineCaches();
+      setCacheCount(cnt);
+      setPersistentStorage(persisted);
+      if (reg?.active) {
+        setStatus('ready');
+        return true;
+      }
+      if (reg?.installing || reg?.waiting) {
+        setStatus('installing');
+        return false;
+      }
+      if (window.__fbSwStatus) {
+        setStatus(window.__fbSwStatus);
+        return window.__fbSwStatus === 'ready';
+      }
+      setStatus('installing');
+      return false;
+    } catch {
+      setStatus('unavailable');
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void probe();
+
+    const onSwEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ status?: OfflineCacheStatus }>).detail;
+      if (detail?.status) {
+        setStatus(detail.status);
+      }
+      void probe();
+    };
+
+    window.addEventListener('fb-sw-status', onSwEvent);
+    return () => {
+      window.removeEventListener('fb-sw-status', onSwEvent);
+    };
+  }, [probe]);
+
+  const refreshCache = useCallback(async (): Promise<boolean> => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      setStatus('unsupported');
+      return false;
+    }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        await reg.update().catch(() => {});
+      } else if (window.__fbSwUpdate) {
+        await window.__fbSwUpdate(false).catch(() => {});
+      }
+      try {
+        await navigator.storage?.persist?.();
+      } catch {
+        // ignore
+      }
+      return await probe();
+    } catch {
+      return await probe();
+    }
+  }, [probe]);
+
+  return { status, persistentStorage, cacheCount, refreshCache };
 }

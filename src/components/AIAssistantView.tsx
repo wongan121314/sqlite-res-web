@@ -8,6 +8,7 @@ import {
   AlertCircle,
   BarChart3,
   Bot,
+  CheckCheck,
   CheckCircle2,
   Columns3,
   Database,
@@ -15,12 +16,14 @@ import {
   FileText,
   FolderPlus,
   Loader2,
+  MessageSquare,
   Mic,
   MicOff,
   Paperclip,
   Pencil,
   Play,
   PlusCircle,
+  RefreshCw,
   Send,
   Sparkles,
   Trash2,
@@ -42,6 +45,7 @@ import {
 import { ABOUT_APP_CONTEXT, getCurrentDateContextLine } from '../data/appMeta';
 import { evaluateSafeFormula } from '../utils/safeFormula';
 import { AssistantAttachmentPayload, requestAssistant } from '../services/aiClient';
+import { LibraryComment, commentTimestampToDate, toSafeFirestoreId } from '../services/firestoreSharing';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
 import { ChartAgg, ChartType, SvgChart } from './SvgChart';
@@ -259,12 +263,22 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
+export interface SharedLibraryChatMeta {
+  libraryId: string;
+  name: string;
+  isOwner: boolean;
+  ownerEmail?: string;
+}
+
 export interface AIAssistantViewProps {
   libraries: LibraryDef[];
   recordsByLibrary: Record<string, RecordRow[]>;
   customGroupNames?: string[];
   savedCharts?: SavedChartDef[];
   unlockedLibraryIds?: Set<string>;
+  sharedCommentsByLibrary?: Record<string, LibraryComment[]>;
+  sharedLibrariesMeta?: SharedLibraryChatMeta[];
+  onRefreshSharedChats?: () => Promise<void>;
   onSaveRecord?: (
     libraryId: string,
     draft: Record<string, CellValue>,
@@ -301,7 +315,7 @@ export interface AIAssistantViewProps {
 const STARTER_PROMPTS = [
   'Give me a complete summary of all my libraries and record counts.',
   'Create a bar chart from one of my libraries so I can review and save it.',
-  'Draft a new library or group structure for a project I am starting.',
+  'Summarize the recent messages and tasks from our shared library chats.',
   'What is new in Fieldbase, and who developed this app?',
 ];
 
@@ -339,7 +353,9 @@ function buildWorkspaceSnapshot(
   selectedLibId: string,
   customGroupNames: string[],
   savedCharts: SavedChartDef[],
-  activeChart: SavedChartDef | null
+  activeChart: SavedChartDef | null,
+  sharedCommentsByLibrary: Record<string, LibraryComment[]> = {},
+  sharedLibrariesMeta: SharedLibraryChatMeta[] = []
 ): string {
   const scopeLibs =
     selectedLibId === '__all__'
@@ -383,9 +399,16 @@ function buildWorkspaceSnapshot(
     );
   }
 
+  const scopedSharedChats = sharedLibrariesMeta.filter(
+    (meta) =>
+      selectedLibId === '__all__' ||
+      meta.libraryId === selectedLibId ||
+      meta.libraryId === toSafeFirestoreId(selectedLibId)
+  );
+  const sharedChatBudget = scopedSharedChats.length > 0 ? 7000 : 0;
   const perLibCharBudget = Math.max(
     1800,
-    Math.floor(44000 / Math.max(1, scopeLibs.length))
+    Math.floor((44000 - sharedChatBudget) / Math.max(1, scopeLibs.length))
   );
 
   for (const lib of scopeLibs) {
@@ -480,6 +503,43 @@ function buildWorkspaceSnapshot(
     }
 
     lines.push(libBlock.join('\n'));
+  }
+
+  if (scopedSharedChats.length > 0) {
+    const chatSection: string[] = ['\n=== SHARED LIBRARY TEAM CHATS ==='];
+    let usedChatChars = chatSection[0].length;
+    for (const meta of scopedSharedChats) {
+      const comments = sharedCommentsByLibrary[meta.libraryId] || [];
+      const roleDesc = meta.isOwner ? 'Owner' : `Invited member (owner: ${meta.ownerEmail || 'unknown'})`;
+      const header = `\n[Chat: ${meta.name} | libraryId=${meta.libraryId} | ${roleDesc} | messages=${comments.length}]`;
+      chatSection.push(header);
+      usedChatChars += header.length;
+
+      if (comments.length === 0) {
+        chatSection.push('- (No messages yet)');
+        usedChatChars += 22;
+        continue;
+      }
+
+      const recent = comments.slice(-25);
+      for (const c of recent) {
+        const dt = commentTimestampToDate(c.createdAt);
+        const timeStr = dt ? dt.toISOString().slice(0, 16).replace('T', ' ') : 'pending';
+        const attTag =
+          c.attachmentKind === 'voice'
+            ? ` [Voice note: ${c.attachmentName || 'audio'}]`
+            : c.attachmentKind === 'file'
+              ? ` [File: ${c.attachmentName || 'attachment'}]`
+              : '';
+        const editedTag = c.editedAt ? ' (edited)' : '';
+        const cleanBody = (c.text || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+        const line = `- [${timeStr}] ${c.authorName} (${c.authorEmail})${editedTag}: ${cleanBody}${attTag}`;
+        if (usedChatChars + line.length + 1 > 8500) break;
+        chatSection.push(line);
+        usedChatChars += line.length + 1;
+      }
+    }
+    lines.push(chatSection.join('\n'));
   }
 
   return lines.join('\n').slice(0, 58000);
@@ -742,6 +802,9 @@ export function AIAssistantView({
   customGroupNames = [],
   savedCharts = [],
   unlockedLibraryIds,
+  sharedCommentsByLibrary = {},
+  sharedLibrariesMeta = [],
+  onRefreshSharedChats,
   onSaveRecord,
   onJumpToRecord,
   onSaveChart,
@@ -763,11 +826,15 @@ export function AIAssistantView({
   const [listening, setListening] = useState(false);
   const [chartsDrawerOpen, setChartsDrawerOpen] = useState(false);
   const [activeChartId, setActiveChartId] = useState<string | null>(null);
+  const [bulkRunningMsgId, setBulkRunningMsgId] = useState<string | null>(null);
+  const [refreshingChats, setRefreshingChats] = useState(false);
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
 
   useEffect(() => {
     return () => {
@@ -1304,6 +1371,57 @@ export function AIAssistantView({
     }
   };
 
+  const handleConfirmAllActions = async (messageId: string) => {
+    if (bulkRunningMsgId) return;
+    const msg = messagesRef.current.find((m) => m.id === messageId);
+    if (!msg?.actions) return;
+    const targetIds = msg.actions
+      .filter((a) => a.status === 'pending' || a.status === 'error')
+      .map((a) => a.id);
+    if (targetIds.length === 0) return;
+
+    setBulkRunningMsgId(messageId);
+    try {
+      for (const actId of targetIds) {
+        const latestMsg = messagesRef.current.find((m) => m.id === messageId);
+        const latestAct = latestMsg?.actions?.find((a) => a.id === actId);
+        if (!latestAct || (latestAct.status !== 'pending' && latestAct.status !== 'error')) {
+          continue;
+        }
+        await handleConfirmAction(messageId, latestAct);
+      }
+    } finally {
+      setBulkRunningMsgId(null);
+    }
+  };
+
+  const handleDismissAllActions = (messageId: string) => {
+    if (bulkRunningMsgId === messageId) return;
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== messageId || !m.actions) return m;
+        return {
+          ...m,
+          actions: m.actions.map((a) =>
+            a.status === 'pending' || a.status === 'error'
+              ? { ...a, status: 'dismissed', error: undefined }
+              : a
+          ),
+        };
+      })
+    );
+  };
+
+  const handleRefreshChats = async () => {
+    if (!onRefreshSharedChats || refreshingChats) return;
+    setRefreshingChats(true);
+    try {
+      await onRefreshSharedChats();
+    } finally {
+      setRefreshingChats(false);
+    }
+  };
+
   const handleResumeChart = (chart: SavedChartDef) => {
     setActiveChartId(chart.id);
     setChartsDrawerOpen(false);
@@ -1350,7 +1468,9 @@ export function AIAssistantView({
         scopeLibId,
         customGroupNames,
         savedCharts,
-        activeChart
+        activeChart,
+        sharedCommentsByLibrary,
+        sharedLibrariesMeta
       );
 
       const reply = await requestAssistant({
@@ -1438,6 +1558,28 @@ export function AIAssistantView({
             <BarChart3 className="w-3.5 h-3.5" />
             <span>Saved Charts ({savedCharts.length})</span>
           </button>
+
+          {sharedLibrariesMeta.length > 0 && (
+            <button
+              type="button"
+              disabled={!onRefreshSharedChats || refreshingChats}
+              onClick={() => void handleRefreshChats()}
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              title="Shared library team chats are included in AI context. Click to refresh latest messages."
+            >
+              {refreshingChats ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+              ) : (
+                <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
+              )}
+              <span>
+                Shared Chats ({sharedLibrariesMeta.length})
+              </span>
+              {onRefreshSharedChats && !refreshingChats && (
+                <RefreshCw className="w-3 h-3 opacity-70" />
+              )}
+            </button>
+          )}
 
           {messages.length > 0 && (
             <button
@@ -1585,37 +1727,92 @@ export function AIAssistantView({
                       <MarkdownRenderer content={msg.content} />
                     )}
 
-                    {!isUser && msg.actions && msg.actions.length > 0 && (
-                      <div className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
-                        {msg.actions.map((act) => (
-                          <ActionConfirmationCard
-                            key={act.id}
-                            action={act}
-                            libraries={libraries}
-                            recordsByLibrary={recordsByLibrary}
-                            onUpdateFieldValue={(rawKey, nextVal) => {
-                              updateActionState(msg.id, act.id, (prev) =>
-                                prev.type === 'create' || prev.type === 'update'
-                                  ? {
-                                      ...prev,
-                                      fields: { ...prev.fields, [rawKey]: nextVal },
-                                    }
-                                  : prev
-                              );
-                            }}
-                            onConfirm={() => void handleConfirmAction(msg.id, act)}
-                            onDismiss={() =>
-                              updateActionState(msg.id, act.id, (prev) => ({
-                                ...prev,
-                                status: 'dismissed',
-                                error: undefined,
-                              }))
-                            }
-                            onJumpToRecord={onJumpToRecord}
-                          />
-                        ))}
-                      </div>
-                    )}
+                    {!isUser && msg.actions && msg.actions.length > 0 && (() => {
+                      const actionable = msg.actions.filter(
+                        (a) => a.status === 'pending' || a.status === 'error'
+                      );
+                      const hasDestructive = actionable.some(
+                        (a) => a.type === 'delete_library' || a.type === 'delete_group'
+                      );
+                      const isBulkRunning = bulkRunningMsgId === msg.id;
+                      const savedCount = msg.actions.filter((a) => a.status === 'saved').length;
+
+                      return (
+                        <div className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
+                          {msg.actions.length >= 2 && actionable.length >= 2 && (
+                            <div
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border ${
+                                hasDestructive
+                                  ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)]/50'
+                                  : 'border-[var(--accent)]/35 bg-[var(--accent-soft)]/60'
+                              }`}
+                            >
+                              <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                {actionable.length} changes awaiting confirmation
+                                {savedCount > 0 ? ` (${savedCount} saved)` : ''}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isBulkRunning || Boolean(bulkRunningMsgId)}
+                                  onClick={() => void handleConfirmAllActions(msg.id)}
+                                  className={`h-7 px-3 rounded-lg text-[11.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 ${
+                                    hasDestructive
+                                      ? 'bg-[var(--danger)] hover:opacity-90'
+                                      : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
+                                  }`}
+                                >
+                                  {isBulkRunning ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCheck className="w-3.5 h-3.5" />
+                                  )}
+                                  {isBulkRunning
+                                    ? 'Applying All…'
+                                    : `Confirm All (${actionable.length})`}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBulkRunning}
+                                  onClick={() => handleDismissAllActions(msg.id)}
+                                  className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer disabled:opacity-50"
+                                >
+                                  Cancel All
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {msg.actions.map((act) => (
+                            <ActionConfirmationCard
+                              key={act.id}
+                              action={act}
+                              libraries={libraries}
+                              recordsByLibrary={recordsByLibrary}
+                              onUpdateFieldValue={(rawKey, nextVal) => {
+                                updateActionState(msg.id, act.id, (prev) =>
+                                  prev.type === 'create' || prev.type === 'update'
+                                    ? {
+                                        ...prev,
+                                        fields: { ...prev.fields, [rawKey]: nextVal },
+                                      }
+                                    : prev
+                                );
+                              }}
+                              onConfirm={() => void handleConfirmAction(msg.id, act)}
+                              onDismiss={() =>
+                                updateActionState(msg.id, act.id, (prev) => ({
+                                  ...prev,
+                                  status: 'dismissed',
+                                  error: undefined,
+                                }))
+                              }
+                              onJumpToRecord={onJumpToRecord}
+                            />
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                   {isUser && (
                     <span className="w-7 h-7 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 mt-0.5">

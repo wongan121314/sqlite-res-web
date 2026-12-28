@@ -55,9 +55,19 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           ignoreURLParametersMatching: [/^source$/, /^utm_/, /^page$/],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           globIgnores: ['**/assets/aistudio/**', '**/node_modules/**', '**/*.map'],
           runtimeCaching: [
+            {
+              urlPattern: ({ url, request }) =>
+                request.destination === 'document' && url.origin === self.location.origin,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'app-shell-pages',
+                networkTimeoutSeconds: 3,
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

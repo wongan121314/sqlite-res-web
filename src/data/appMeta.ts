@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.15';
+export const APP_VERSION = '3.16';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,29 +15,29 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
-    title: 'Shared Library Chat (Text, Voice & Files)',
+    title: 'One-Click Bulk Confirmation in AI Assistant',
     description:
-      'Owners and shared members can now open Chat right from the view toolbar to exchange text messages, voice notes (under 2 MB), and file attachments (under 5 MB) in real time.',
+      'When the AI Assistant proposes multiple data entries or workspace changes at once, confirm or cancel all pending actions together with a single click instead of approving them one by one.',
   },
   {
-    title: 'Fast Member Invites & Manual Sync Notice',
+    title: 'Edit & Delete Shared Library Chat Messages',
     description:
-      'Enabling sharing and loading or inviting members is now instant without syncing records or files first, with a clear reminder to click Sync local changes when ready.',
+      'Edit your sent team chat messages inline with an edited timestamp badge, or delete messages whenever needed—protected by updated Firestore security rules.',
   },
   {
-    title: 'Date-Aware AI Assistant & Field Assist',
+    title: 'AI Assistant Access to Shared Library Chats',
     description:
-      'The AI Assistant, Field Assist, and Dashboard AI Summaries now know today’s exact date, weekday, local time, and timezone for accurate date reasoning.',
+      'The AI Assistant can now read recent conversations from your shared libraries so you can summarize team chats, extract tasks, or draft records from discussions.',
   },
   {
-    title: 'Front & Rear Camera Selection for Video Fields',
+    title: 'Upgraded Offline-First PWA & Cloud Persistence',
     description:
-      'Configure a default camera (Default, Front-facing, or Rear-facing) in Field Designer and switch camera direction directly inside video fields during data entry.',
+      'Immediate service worker caching, non-blocking fonts, Firestore offline IndexedDB persistence, cached shared libraries & chats, and an Offline Cache Ready indicator in Install App so reloading after a phone restart works without internet.',
   },
   {
-    title: 'Value Dependencies, Text Limits & Rating Shapes',
+    title: 'Team Chat (Voice & Files), Date-Aware AI & Camera Toggle',
     description:
-      'Added conditional Value Dependency rules, character/word counters with red limit warnings on text fields, and customizable Rating icons such as stars, hearts, thumbs, flames, and emojis.',
+      'Includes shared library chat with voice notes (< 2 MB) and files (< 5 MB), today’s date awareness in AI tools, and Front/Rear camera selection in video fields.',
   },
 ];
 

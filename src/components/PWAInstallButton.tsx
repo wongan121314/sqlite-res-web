@@ -10,11 +10,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  RefreshCw,
   Share,
+  ShieldCheck,
   Smartphone,
   X,
 } from 'lucide-react';
-import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useOfflineReadyStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
 export function PWAInstallButton({
   variant = 'sidebar',
@@ -22,10 +24,12 @@ export function PWAInstallButton({
   variant?: 'sidebar' | 'compact' | 'settings';
 }) {
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
+  const offlineReady = useOfflineReadyStatus();
   const [showModal, setShowModal] = useState(false);
   const [activeOption, setActiveOption] = useState<'pwa' | 'shortcut'>('pwa');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [installNotice, setInstallNotice] = useState<string | null>(null);
+  const [verifyingCache, setVerifyingCache] = useState(false);
 
   const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
@@ -33,6 +37,17 @@ export function PWAInstallButton({
     setInstallNotice(null);
     setActiveOption(isInstallable ? 'pwa' : 'pwa');
     setShowModal(true);
+  };
+
+  const handleVerifyOfflineCache = async () => {
+    setVerifyingCache(true);
+    const ready = await offlineReady.refreshCache();
+    setVerifyingCache(false);
+    setInstallNotice(
+      ready
+        ? 'Offline app shell is cached and ready for restarts without internet.'
+        : 'Still finishing offline cache setup. Keep this page open online for a few seconds and try again.'
+    );
   };
 
   const handleInstallPwa = async () => {
@@ -274,6 +289,44 @@ export function PWAInstallButton({
                 </div>
               </div>
             )}
+
+            {/* Offline Cache Status */}
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck
+                    className={`w-4 h-4 shrink-0 ${
+                      offlineReady.status === 'ready'
+                        ? 'text-[var(--success)]'
+                        : 'text-[var(--accent)]'
+                    }`}
+                  />
+                  <span className="text-[12px] font-semibold text-[var(--text-primary)] truncate">
+                    {offlineReady.status === 'ready'
+                      ? `Offline cache ready (${offlineReady.cacheCount} cached assets)`
+                      : offlineReady.status === 'installing' || offlineReady.status === 'checking'
+                        ? 'Preparing offline cache…'
+                        : 'Offline app cache unavailable'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={verifyingCache}
+                  onClick={() => void handleVerifyOfflineCache()}
+                  className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${verifyingCache ? 'animate-spin' : ''}`} />
+                  {verifyingCache ? 'Checking…' : 'Verify Cache'}
+                </button>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                For reliable offline launches after restarting your phone, open{' '}
+                <strong className="text-[var(--text-secondary)]">dbmanager.vercel.app</strong>{' '}
+                directly in Chrome or Safari (not Incognito or an in-app browser) until it shows
+                &ldquo;Offline cache ready&rdquo;, or install it to your Home Screen.
+                {offlineReady.persistentStorage === true ? ' Persistent storage is enabled.' : ''}
+              </p>
+            </div>
 
             {installNotice && (
               <p className="text-[12px] text-[var(--text-secondary)] bg-[var(--bg-subtle)] px-3 py-2 rounded-lg">

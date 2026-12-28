@@ -24,10 +24,13 @@ import {
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase/config';
 import {
+  LibraryComment,
   SharedLibraryIndexEntry,
   SharedLibraryMeta,
+  commentTimestampToDate,
   createSharedRecord,
   deleteSharedRecord,
+  fetchLibraryCommentsOnce,
   formatPermissionSummary,
   sharedLibraryMetaToLibraryDef,
   signInWithGoogle,
@@ -243,14 +246,25 @@ export default function App() {
     recordIds: string[];
   } | null>(null);
 
-  // Firebase Auth & Firestore Library Sharing state
+  // Firebase Auth & Firestore Library Sharing state (cached locally for offline-first startup)
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [fbAuthReady, setFbAuthReady] = useState(false);
-  const [sharedIndexEntries, setSharedIndexEntries] = useState<SharedLibraryIndexEntry[]>([]);
-  const [ownedSharedIds, setOwnedSharedIds] = useState<Set<string>>(() => new Set());
+  const [sharedIndexEntries, setSharedIndexEntries] = useState<SharedLibraryIndexEntry[]>(() =>
+    loadLocalJson<SharedLibraryIndexEntry[]>(STORAGE_KEYS.sharedIndex, [])
+  );
+  const [ownedSharedIds, setOwnedSharedIds] = useState<Set<string>>(
+    () => new Set(loadLocalJson<string[]>(STORAGE_KEYS.ownedSharedIds, []))
+  );
   const [activeSharedEntry, setActiveSharedEntry] = useState<SharedLibraryIndexEntry | null>(null);
-  const [sharedLibMeta, setSharedLibMeta] = useState<SharedLibraryMeta | null>(null);
-  const [sharedLibRecords, setSharedLibRecords] = useState<RecordRow[]>([]);
+  const [sharedMetaMap, setSharedMetaMap] = useState<Record<string, SharedLibraryMeta>>(() =>
+    loadLocalJson<Record<string, SharedLibraryMeta>>(STORAGE_KEYS.sharedMetaMap, {})
+  );
+  const [sharedRecordsMap, setSharedRecordsMap] = useState<Record<string, RecordRow[]>>(() =>
+    loadLocalJson<Record<string, RecordRow[]>>(STORAGE_KEYS.sharedRecordsMap, {})
+  );
+  const [sharedCommentsByLibrary, setSharedCommentsByLibrary] = useState<
+    Record<string, LibraryComment[]>
+  >(() => loadLocalJson<Record<string, LibraryComment[]>>(STORAGE_KEYS.sharedCommentsMap, {}));
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [commentsModalOpen, setCommentsModalOpen] = useState(false);
   const [activeLibraryCommentCount, setActiveLibraryCommentCount] = useState(0);
@@ -585,16 +599,23 @@ export default function App() {
   // Firebase Auth readiness listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
+      const wasSignedIn = Boolean(fbUserRef.current);
       setFbUser(user);
       setFbAuthReady(true);
       if (user) {
         void syncUserProfile(user).catch(() => {});
-      } else {
+      } else if (wasSignedIn || (typeof navigator !== 'undefined' && navigator.onLine !== false)) {
         setSharedIndexEntries([]);
         setOwnedSharedIds(new Set());
         setActiveSharedEntry(null);
-        setSharedLibMeta(null);
-        setSharedLibRecords([]);
+        setSharedMetaMap({});
+        setSharedRecordsMap({});
+        setSharedCommentsByLibrary({});
+        saveLocalJson(STORAGE_KEYS.sharedIndex, []);
+        saveLocalJson(STORAGE_KEYS.ownedSharedIds, []);
+        saveLocalJson(STORAGE_KEYS.sharedMetaMap, {});
+        saveLocalJson(STORAGE_KEYS.sharedRecordsMap, {});
+        saveLocalJson(STORAGE_KEYS.sharedCommentsMap, {});
       }
     });
     return () => unsub();
@@ -607,9 +628,11 @@ export default function App() {
     if (!fbAuthReady || !fbUser || !fbUid || !fbEmail) return;
     const unsubShared = subscribeMySharedLibraries(fbUser, (entries) => {
       setSharedIndexEntries(entries);
+      saveLocalJson(STORAGE_KEYS.sharedIndex, entries);
     });
     const unsubOwned = subscribeMyOwnedSharedLibraryIds(fbUser, (ids) => {
       setOwnedSharedIds(ids);
+      saveLocalJson(STORAGE_KEYS.ownedSharedIds, Array.from(ids));
     });
     return () => {
       unsubShared();
@@ -620,11 +643,7 @@ export default function App() {
   // Keep activeSharedEntry permissions in sync or close if revoked
   const activeSharedId = activeSharedEntry?.libraryId || null;
   useEffect(() => {
-    if (!activeSharedId) {
-      setSharedLibMeta(null);
-      setSharedLibRecords([]);
-      return;
-    }
+    if (!activeSharedId) return;
     const stillPresent = sharedIndexEntries.find((e) => e.libraryId === activeSharedId);
     if (sharedIndexEntries.length > 0 && !stillPresent) {
       setActiveSharedEntry(null);
@@ -638,20 +657,35 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sharedIndexEntries, activeSharedId]);
 
-  // Live subscribe to active shared library schema & records
+  // Live subscribe to active shared library schema & records + persist offline cache
   useEffect(() => {
     if (!fbAuthReady || !fbUser || !activeSharedId) return;
     const unsubMeta = subscribeSharedLibraryMeta(activeSharedId, (meta) => {
-      setSharedLibMeta(meta);
+      if (!meta) return;
+      setSharedMetaMap((prev) => {
+        const next = { ...prev, [activeSharedId]: meta };
+        saveLocalJson(STORAGE_KEYS.sharedMetaMap, next);
+        return next;
+      });
     });
     const unsubRecords = subscribeSharedLibraryRecords(activeSharedId, (rows) => {
-      setSharedLibRecords(rows);
+      setSharedRecordsMap((prev) => {
+        const next = { ...prev, [activeSharedId]: rows };
+        saveLocalJson(STORAGE_KEYS.sharedRecordsMap, next);
+        return next;
+      });
     });
     return () => {
       unsubMeta();
       unsubRecords();
     };
   }, [fbAuthReady, fbUser, activeSharedId]);
+
+  const sharedLibMeta = activeSharedId ? sharedMetaMap[activeSharedId] || null : null;
+  const sharedLibRecords = useMemo(
+    () => (activeSharedId ? sharedRecordsMap[activeSharedId] || [] : []),
+    [activeSharedId, sharedRecordsMap]
+  );
 
   const activeSharedLibraryDef = useMemo<LibraryDef | null>(() => {
     if (!activeSharedEntry) return null;
@@ -686,18 +720,99 @@ export default function App() {
     return ownedSharedIds.has(safeId) ? safeId : undefined;
   }, [activeLibrary, isViewingShared, activeSharedEntry, ownedSharedIds]);
 
+  const sanitizeCommentsForCache = useCallback((list: LibraryComment[]): LibraryComment[] => {
+    return list.slice(-60).map((c) => {
+      const createdDate = commentTimestampToDate(c.createdAt);
+      const editedDate = commentTimestampToDate(c.editedAt);
+      return {
+        commentId: c.commentId,
+        libraryId: c.libraryId,
+        authorUid: c.authorUid,
+        authorEmail: c.authorEmail,
+        authorName: c.authorName,
+        text: c.text,
+        attachmentKind: c.attachmentKind,
+        chunkCount: c.chunkCount,
+        ...(c.attachmentName ? { attachmentName: c.attachmentName } : {}),
+        ...(c.attachmentMime ? { attachmentMime: c.attachmentMime } : {}),
+        ...(typeof c.attachmentSize === 'number' ? { attachmentSize: c.attachmentSize } : {}),
+        ...(createdDate ? { createdAt: createdDate.toISOString() } : {}),
+        ...(editedDate ? { editedAt: editedDate.toISOString() } : {}),
+      };
+    });
+  }, []);
+
   useEffect(() => {
     if (!fbAuthReady || !fbUser || !activeSharedLibraryFirestoreId) {
-      setActiveLibraryCommentCount(0);
+      setActiveLibraryCommentCount(
+        activeSharedLibraryFirestoreId
+          ? (sharedCommentsByLibrary[activeSharedLibraryFirestoreId]?.length ?? 0)
+          : 0
+      );
       return;
     }
     const unsub = subscribeLibraryComments(
       activeSharedLibraryFirestoreId,
-      (list) => setActiveLibraryCommentCount(list.length),
-      () => setActiveLibraryCommentCount(0)
+      (list) => {
+        setActiveLibraryCommentCount(list.length);
+        setSharedCommentsByLibrary((prev) => {
+          const next = {
+            ...prev,
+            [activeSharedLibraryFirestoreId]: sanitizeCommentsForCache(list),
+          };
+          saveLocalJson(STORAGE_KEYS.sharedCommentsMap, next);
+          return next;
+        });
+      },
+      () => {
+        setActiveLibraryCommentCount(
+          sharedCommentsByLibrary[activeSharedLibraryFirestoreId]?.length ?? 0
+        );
+      }
     );
     return () => unsub();
-  }, [fbAuthReady, fbUser, activeSharedLibraryFirestoreId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fbAuthReady, fbUser, activeSharedLibraryFirestoreId, sanitizeCommentsForCache]);
+
+  const refreshAllSharedChats = useCallback(async () => {
+    if (!fbUser || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const ids = new Set<string>();
+    for (const lib of librariesRef.current) {
+      const safeId = toSafeFirestoreId(lib.id);
+      if (ownedSharedIdsRef.current.has(safeId)) ids.add(safeId);
+    }
+    for (const entry of sharedIndexEntries) {
+      ids.add(entry.libraryId);
+    }
+    const targetIds = Array.from(ids).slice(0, 15);
+    if (targetIds.length === 0) return;
+
+    const updates: Record<string, LibraryComment[]> = {};
+    await Promise.all(
+      targetIds.map(async (libId) => {
+        try {
+          const rows = await fetchLibraryCommentsOnce(libId, 35);
+          updates[libId] = sanitizeCommentsForCache(rows);
+        } catch {
+          // Skip libraries whose rules/connectivity fail temporarily
+        }
+      })
+    );
+
+    if (Object.keys(updates).length > 0) {
+      setSharedCommentsByLibrary((prev) => {
+        const next = { ...prev, ...updates };
+        saveLocalJson(STORAGE_KEYS.sharedCommentsMap, next);
+        return next;
+      });
+    }
+  }, [fbUser, sharedIndexEntries, sanitizeCommentsForCache]);
+
+  useEffect(() => {
+    if (activePage === 'assistant' && fbAuthReady && fbUser && isOnline) {
+      void refreshAllSharedChats();
+    }
+  }, [activePage, fbAuthReady, fbUser, isOnline, refreshAllSharedChats]);
 
   const effectiveRecordsByLibrary = useMemo(() => {
     if (!activeSharedEntry) return recordsByLibrary;
@@ -708,6 +823,64 @@ export default function App() {
     if (!activeSharedLibraryDef) return libraries;
     return [...libraries.filter((l) => l.id !== activeSharedLibraryDef.id), activeSharedLibraryDef];
   }, [activeSharedLibraryDef, libraries]);
+
+  const assistantLibraries = useMemo(() => {
+    const existingIds = new Set(libraries.map((l) => l.id));
+    const extras: LibraryDef[] = [];
+    for (const entry of sharedIndexEntries) {
+      if (existingIds.has(entry.libraryId)) continue;
+      const cachedMeta = sharedMetaMap[entry.libraryId];
+      if (cachedMeta) {
+        extras.push(sharedLibraryMetaToLibraryDef(cachedMeta));
+      } else {
+        extras.push({
+          id: entry.libraryId,
+          name: entry.libraryName,
+          singularName: entry.libraryName,
+          description: `Shared by ${entry.ownerEmail}`,
+          icon: (entry.libraryIcon || 'database') as LibraryDef['icon'],
+          color: entry.libraryColor || '#1d5ce0',
+          group: 'Shared',
+          defaultView: 'table',
+          fields: [],
+          isStarter: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+    return [...libraries, ...extras];
+  }, [libraries, sharedIndexEntries, sharedMetaMap]);
+
+  const assistantRecordsByLibrary = useMemo(() => {
+    return { ...sharedRecordsMap, ...recordsByLibrary };
+  }, [sharedRecordsMap, recordsByLibrary]);
+
+  const assistantSharedLibsMeta = useMemo(() => {
+    const map = new Map<
+      string,
+      { libraryId: string; name: string; isOwner: boolean; ownerEmail?: string }
+    >();
+    for (const lib of libraries) {
+      const safeId = toSafeFirestoreId(lib.id);
+      if (ownedSharedIds.has(safeId)) {
+        map.set(safeId, {
+          libraryId: safeId,
+          name: lib.name,
+          isOwner: true,
+        });
+      }
+    }
+    for (const entry of sharedIndexEntries) {
+      map.set(entry.libraryId, {
+        libraryId: entry.libraryId,
+        name: entry.libraryName,
+        isOwner: false,
+        ownerEmail: entry.ownerEmail,
+      });
+    }
+    return Array.from(map.values());
+  }, [libraries, ownedSharedIds, sharedIndexEntries]);
 
   const drawerLibrary = useMemo(() => {
     if (!drawerState) return null;
@@ -1526,16 +1699,20 @@ export default function App() {
     isNew: boolean,
     existingId?: string
   ): Promise<{ ok: boolean; error?: string; recordId?: string }> => {
-    // Route directly to Firestore when editing an invited shared library
-    if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+    // Route directly to Firestore when saving to an invited shared library
+    const invitedEntry =
+      activeSharedEntry && libraryId === activeSharedEntry.libraryId
+        ? activeSharedEntry
+        : sharedIndexEntries.find((e) => e.libraryId === libraryId) || null;
+    if (invitedEntry) {
       if (!fbUser) {
         return { ok: false, error: 'Please sign in with Google to save changes.' };
       }
-      if (isNew && !activeSharedEntry.canAdd) {
+      if (isNew && !invitedEntry.canAdd) {
         showToast('You do not have permission to add records.');
         return { ok: false, error: 'Missing Add permission.' };
       }
-      if (!isNew && !activeSharedEntry.canEdit) {
+      if (!isNew && !invitedEntry.canEdit) {
         showToast('You do not have permission to edit records.');
         return { ok: false, error: 'Missing Edit permission.' };
       }
@@ -1553,8 +1730,9 @@ export default function App() {
         }
       }
       const now = new Date().toISOString();
+      const targetRows = sharedRecordsMap[libraryId] || [];
       const existingSharedRow = existingId
-        ? sharedLibRecords.find((r) => r.__id === existingId)
+        ? targetRows.find((r) => r.__id === existingId)
         : undefined;
       const row: RecordRow =
         isNew || !existingId
@@ -1569,12 +1747,39 @@ export default function App() {
               ...cleanDraft,
               __updatedAt: now,
             };
+
+      const updateLocalSharedCache = () => {
+        setSharedRecordsMap((prev) => {
+          const cur = prev[libraryId] || [];
+          const nextRows =
+            isNew || !existingId
+              ? [row, ...cur]
+              : cur.map((r) => (r.__id === row.__id ? row : r));
+          const next = { ...prev, [libraryId]: nextRows };
+          saveLocalJson(STORAGE_KEYS.sharedRecordsMap, next);
+          return next;
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        updateLocalSharedCache();
+        if (isNew || !existingId) {
+          void createSharedRecord(fbUser, libraryId, invitedEntry.ownerUid, row).catch(() => {});
+        } else {
+          void updateSharedRecord(fbUser, libraryId, row).catch(() => {});
+        }
+        setDrawerState(null);
+        showToast(isNew ? 'Queued offline — will sync when online' : 'Update queued offline');
+        return { ok: true, recordId: row.__id };
+      }
+
       try {
         if (isNew || !existingId) {
-          await createSharedRecord(fbUser, libraryId, activeSharedEntry.ownerUid, row);
+          await createSharedRecord(fbUser, libraryId, invitedEntry.ownerUid, row);
         } else {
           await updateSharedRecord(fbUser, libraryId, row);
         }
+        updateLocalSharedCache();
         setDrawerState(null);
         showToast(isNew ? 'Shared record added' : 'Shared record updated');
         return { ok: true, recordId: row.__id };
@@ -3423,11 +3628,14 @@ export default function App() {
         {/* AI ASSISTANT */}
         {activePage === 'assistant' && (
           <AIAssistantView
-            libraries={effectiveLibraries}
-            recordsByLibrary={effectiveRecordsByLibrary}
+            libraries={assistantLibraries}
+            recordsByLibrary={assistantRecordsByLibrary}
             customGroupNames={customGroupNames}
             savedCharts={savedCharts}
             unlockedLibraryIds={unlockedLibraryIds}
+            sharedCommentsByLibrary={sharedCommentsByLibrary}
+            sharedLibrariesMeta={assistantSharedLibsMeta}
+            onRefreshSharedChats={fbUser && isOnline ? refreshAllSharedChats : undefined}
             onSaveRecord={handleSaveRecord}
             onJumpToRecord={handleJumpToRecord}
             onSaveChart={handleSaveOrUpdateChart}

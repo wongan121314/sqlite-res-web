@@ -41,6 +41,11 @@ export const STORAGE_KEYS = {
   drivePendingSync: 'fb_v2_drive_pending_sync',
   dashboardSummaries: 'fb_v2_dashboard_summaries',
   customGroups: 'fb_v2_custom_groups',
+  sharedIndex: 'fb_v2_shared_index',
+  ownedSharedIds: 'fb_v2_owned_shared_ids',
+  sharedMetaMap: 'fb_v2_shared_meta_map',
+  sharedRecordsMap: 'fb_v2_shared_records_map',
+  sharedCommentsMap: 'fb_v2_shared_comments_map',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';

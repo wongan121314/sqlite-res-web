@@ -1170,7 +1170,26 @@ export interface LibraryComment {
   attachmentSize?: number;
   chunkCount: number;
   inlineData?: string;
-  createdAt?: Timestamp;
+  createdAt?: Timestamp | { seconds: number; nanoseconds?: number } | string;
+  editedAt?: Timestamp | { seconds: number; nanoseconds?: number } | string;
+}
+
+export function commentTimestampToDate(val: unknown): Date | null {
+  if (!val) return null;
+  try {
+    if (typeof val === 'object' && val !== null) {
+      const obj = val as { toDate?: () => Date; seconds?: number };
+      if (typeof obj.toDate === 'function') return obj.toDate();
+      if (typeof obj.seconds === 'number') return new Date(obj.seconds * 1000);
+    }
+    if (typeof val === 'string') {
+      const d = new Date(val);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export function subscribeLibraryComments(
@@ -1198,6 +1217,26 @@ export function subscribeLibraryComments(
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+}
+
+export async function fetchLibraryCommentsOnce(
+  libraryIdRaw: string,
+  maxLimit = 40
+): Promise<LibraryComment[]> {
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const path = `sharedLibraries/${libraryId}/comments`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'sharedLibraries', libraryId, 'comments'),
+        orderBy('createdAt', 'desc'),
+        limit(Math.max(1, Math.min(200, maxLimit)))
+      )
+    );
+    return snap.docs.map((d) => d.data() as LibraryComment).reverse();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
 export async function postLibraryComment(
@@ -1365,6 +1404,28 @@ export async function downloadLibraryCommentAttachment(
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function updateLibraryCommentText(
+  libraryIdRaw: string,
+  comment: LibraryComment,
+  nextText: string
+): Promise<void> {
+  const cleanText = nextText.trim().slice(0, 4000);
+  if (comment.attachmentKind === 'none' && !cleanText) {
+    throw new Error('Message text cannot be empty.');
+  }
+  const libraryId = toSafeFirestoreId(libraryIdRaw);
+  const commentId = toSafeFirestoreId(comment.commentId);
+  const path = `sharedLibraries/${libraryId}/comments/${commentId}`;
+  try {
+    await updateDoc(doc(db, 'sharedLibraries', libraryId, 'comments', commentId), {
+      text: cleanText,
+      editedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

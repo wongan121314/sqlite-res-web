@@ -6,6 +6,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  Check,
   Cloud,
   Download,
   FileText,
@@ -13,6 +14,7 @@ import {
   MessageSquare,
   Mic,
   Paperclip,
+  Pencil,
   Send,
   Square,
   Trash2,
@@ -25,11 +27,13 @@ import {
   LibraryComment,
   MAX_COMMENT_FILE_BYTES,
   MAX_COMMENT_VOICE_BYTES,
+  commentTimestampToDate,
   deleteLibraryComment,
   downloadLibraryCommentAttachment,
   postLibraryComment,
   signInWithGoogle,
   subscribeLibraryComments,
+  updateLibraryCommentText,
 } from '../services/firestoreSharing';
 
 interface LibraryCommentsModalProps {
@@ -45,9 +49,9 @@ interface LibraryCommentsModalProps {
 const SAFE_VOICE_AUTO_STOP_BYTES = MAX_COMMENT_VOICE_BYTES - 48 * 1024; // ~1.95 MB, guaranteed < 2 MB
 
 function formatCommentTime(comment: LibraryComment): string {
-  if (!comment.createdAt) return 'Sending…';
+  const d = commentTimestampToDate(comment.createdAt);
+  if (!d) return 'Sending…';
   try {
-    const d = comment.createdAt.toDate();
     const now = new Date();
     const sameDay =
       d.getFullYear() === now.getFullYear() &&
@@ -87,6 +91,10 @@ export function LibraryCommentsModal({
   } | null>(null);
   const [sending, setSending] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [savingEditId, setSavingEditId] = useState<string | null>(null);
 
   // Voice recording state
   const [recording, setRecording] = useState(false);
@@ -372,10 +380,38 @@ export function LibraryCommentsModal({
     setDeletingId(comment.commentId);
     try {
       await deleteLibraryComment(sharedLibraryId, comment);
+      setConfirmDeleteId(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete message.');
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleStartEdit = (comment: LibraryComment) => {
+    setError(null);
+    setConfirmDeleteId(null);
+    setEditingId(comment.commentId);
+    setEditingText(comment.text || '');
+  };
+
+  const handleCancelEdit = () => {
+    setEditingId(null);
+    setEditingText('');
+  };
+
+  const handleSaveEdit = async (comment: LibraryComment) => {
+    if (!sharedLibraryId || savingEditId) return;
+    setError(null);
+    setSavingEditId(comment.commentId);
+    try {
+      await updateLibraryCommentText(sharedLibraryId, comment, editingText);
+      setEditingId(null);
+      setEditingText('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update message.');
+    } finally {
+      setSavingEditId(null);
     }
   };
 
@@ -516,6 +552,7 @@ export function LibraryCommentsModal({
                         <span className="opacity-70 hidden sm:inline">({c.authorEmail})</span>
                         <span>·</span>
                         <span>{formatCommentTime(c)}</span>
+                        {c.editedAt && <span className="italic opacity-75">(edited)</span>}
                       </div>
 
                       <div
@@ -525,8 +562,60 @@ export function LibraryCommentsModal({
                             : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-primary)] rounded-tl-sm'
                         }`}
                       >
-                        {c.text && (
-                          <p className="whitespace-pre-wrap break-words leading-relaxed">{c.text}</p>
+                        {editingId === c.commentId ? (
+                          <div className="space-y-2 min-w-[210px] sm:min-w-[260px]">
+                            <textarea
+                              rows={2}
+                              autoFocus
+                              value={editingText}
+                              onChange={(e) => setEditingText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey) {
+                                  e.preventDefault();
+                                  void handleSaveEdit(c);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  handleCancelEdit();
+                                }
+                              }}
+                              placeholder={
+                                c.attachmentKind === 'none'
+                                  ? 'Message text…'
+                                  : 'Optional caption…'
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--accent)] bg-[var(--bg-surface)] text-[13px] text-[var(--text-primary)] outline-none resize-y"
+                            />
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={savingEditId === c.commentId}
+                                onClick={handleCancelEdit}
+                                className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  savingEditId === c.commentId ||
+                                  (c.attachmentKind === 'none' && !editingText.trim())
+                                }
+                                onClick={() => void handleSaveEdit(c)}
+                                className="h-7 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {savingEditId === c.commentId ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Check className="w-3 h-3" />
+                                )}
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          c.text && (
+                            <p className="whitespace-pre-wrap break-words leading-relaxed">{c.text}</p>
+                          )
                         )}
 
                         {c.attachmentKind !== 'none' && (
@@ -605,22 +694,56 @@ export function LibraryCommentsModal({
                           </div>
                         )}
 
-                        {canDelete && (
-                          <div className="flex justify-end pt-0.5">
-                            <button
-                              type="button"
-                              disabled={deletingId === c.commentId}
-                              onClick={() => void handleDelete(c)}
-                              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                              title="Delete message"
-                            >
-                              {deletingId === c.commentId ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
+                        {(isMine || canDelete) && editingId !== c.commentId && (
+                          <div className="flex items-center justify-end gap-2.5 pt-0.5">
+                            {isMine && (
+                              <button
+                                type="button"
+                                disabled={deletingId === c.commentId || savingEditId === c.commentId}
+                                onClick={() => handleStartEdit(c)}
+                                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title="Edit message"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Edit
+                              </button>
+                            )}
+                            {canDelete && (
+                              confirmDeleteId === c.commentId ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === c.commentId}
+                                    onClick={() => void handleDelete(c)}
+                                    className="text-[11px] font-semibold text-[var(--danger)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {deletingId === c.commentId && (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    )}
+                                    Confirm delete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === c.commentId}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
                               ) : (
-                                <Trash2 className="w-3 h-3" />
-                              )}
-                              Delete
-                            </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === c.commentId}
+                                  onClick={() => setConfirmDeleteId(c.commentId)}
+                                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  title="Delete message"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Delete
+                                </button>
+                              )
+                            )}
                           </div>
                         )}
                       </div>

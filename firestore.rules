@@ -292,7 +292,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'commentId', 'libraryId', 'authorUid', 'authorEmail', 'authorName',
           'text', 'attachmentKind', 'attachmentName', 'attachmentMime',
-          'attachmentSize', 'chunkCount', 'inlineData', 'createdAt'
+          'attachmentSize', 'chunkCount', 'inlineData', 'createdAt', 'editedAt'
         ])
         && isValidId(data.commentId) && data.commentId == commentId
         && isValidId(data.libraryId) && data.libraryId == libraryId
@@ -320,7 +320,8 @@ service cloud.firestore {
             && data.attachmentMime is string && data.attachmentMime.size() >= 1 && data.attachmentMime.size() <= 120
             && data.attachmentSize is int && data.attachmentSize > 0 && data.attachmentSize < 5242880)
         )
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('editedAt' in data) || data.editedAt is timestamp);
     }
 
     function isValidLibraryCommentChunk(data, libraryId, commentId) {
@@ -631,9 +632,25 @@ service cloud.firestore {
           && canViewLibrary(libraryId)
           && incoming().authorUid == request.auth.uid
           && incoming().authorEmail.lower() == request.auth.token.email.lower()
+          && !('editedAt' in incoming())
           && incoming().createdAt == request.time;
 
-        allow update: if false;
+        allow update: if isVerifiedUser()
+          && isValidId(libraryId)
+          && isValidId(commentId)
+          && isValidLibraryComment(incoming(), libraryId, commentId)
+          && canViewLibrary(libraryId)
+          && existing().authorUid == request.auth.uid
+          && incoming().commentId == existing().commentId
+          && incoming().libraryId == existing().libraryId
+          && incoming().authorUid == existing().authorUid
+          && incoming().authorEmail == existing().authorEmail
+          && incoming().authorName == existing().authorName
+          && incoming().attachmentKind == existing().attachmentKind
+          && incoming().chunkCount == existing().chunkCount
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt'])
+          && incoming().editedAt == request.time;
 
         allow delete: if isVerifiedUser()
           && isValidId(libraryId)

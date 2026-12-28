@@ -4,8 +4,22 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Defer service worker registration until after initial paint so cold-starts on
-// low-RAM / Android Go installed PWAs never stall or crash during launch.
+declare global {
+  interface Window {
+    __fbSwStatus?: 'checking' | 'ready' | 'installing' | 'unsupported' | 'unavailable';
+    __fbSwUpdate?: (reloadPage?: boolean) => Promise<void>;
+  }
+}
+
+function broadcastSwStatus(
+  status: 'checking' | 'ready' | 'installing' | 'unsupported' | 'unavailable'
+) {
+  window.__fbSwStatus = status;
+  window.dispatchEvent(new CustomEvent('fb-sw-status', { detail: { status } }));
+}
+
+// Register the PWA service worker immediately after mount so mobile browsers
+// finish precaching the app shell even during short visits before offline restarts.
 if (typeof window !== 'undefined') {
   window.addEventListener('unhandledrejection', (event) => {
     const reason = String(event?.reason?.message || event?.reason || '');
@@ -14,25 +28,65 @@ if (typeof window !== 'undefined') {
     }
   });
 
-  const scheduleSW = () => {
-    window.setTimeout(() => {
-      try {
-        registerSW({
-          immediate: false,
-          onRegisterError() {
-            // Non-fatal: app continues working normally from localStorage/IndexedDB.
-          },
-        });
-      } catch {
-        // Ignore SW registration errors on restricted WebViews.
-      }
-    }, 1200);
-  };
-
-  if (document.readyState === 'complete') {
-    scheduleSW();
+  if (!('serviceWorker' in navigator)) {
+    broadcastSwStatus('unsupported');
   } else {
-    window.addEventListener('load', scheduleSW, { once: true });
+    broadcastSwStatus('checking');
+
+    navigator.serviceWorker
+      .getRegistration()
+      .then((existingReg) => {
+        if (existingReg?.active) {
+          broadcastSwStatus('ready');
+        } else if (existingReg?.installing || existingReg?.waiting) {
+          broadcastSwStatus('installing');
+        }
+      })
+      .catch(() => {
+        // ignore pre-check errors
+      });
+
+    try {
+      const updateSW = registerSW({
+        immediate: true,
+        onOfflineReady() {
+          broadcastSwStatus('ready');
+          try {
+            void navigator.storage?.persist?.();
+          } catch {
+            // ignore
+          }
+        },
+        onNeedRefresh() {
+          broadcastSwStatus('ready');
+        },
+        onRegisteredSW(_swUrl, registration) {
+          if (registration?.active) {
+            broadcastSwStatus('ready');
+          } else if (registration?.installing || registration?.waiting) {
+            broadcastSwStatus('installing');
+            const worker = registration.installing || registration.waiting;
+            worker?.addEventListener('statechange', () => {
+              if (worker.state === 'activated' || worker.state === 'installed') {
+                broadcastSwStatus('ready');
+              }
+            });
+          }
+          try {
+            void navigator.storage?.persist?.();
+          } catch {
+            // ignore
+          }
+        },
+        onRegisterError() {
+          // Non-fatal: app continues working normally from localStorage/IndexedDB.
+          broadcastSwStatus('unavailable');
+        },
+      });
+      window.__fbSwUpdate = updateSW;
+    } catch {
+      broadcastSwStatus('unavailable');
+    }
   }
 }
 
