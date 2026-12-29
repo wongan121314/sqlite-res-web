@@ -108,6 +108,7 @@ export interface SharedViewProps {
   onJumpToRecord?: (libraryId: string, recordId: string) => void;
   onBulkDelete?: (recordIds: string[]) => void;
   onBulkDuplicate?: (recordIds: string[]) => void;
+  onBulkUpdateField?: (recordIds: string[], fieldKey: string, value: CellValue) => void;
   onPrintRecords?: (rows: RecordRow[], includeAttachments: boolean) => void;
   onOpenReport?: (rows: RecordRow[]) => void;
   onNotify?: (message: string) => void;
@@ -1867,6 +1868,7 @@ function SelectionActionBar({
   onOpenSingle,
   onDuplicate,
   onDelete,
+  onBulkUpdateField,
   onPrint,
   onOpenReport,
   onNotify,
@@ -1880,16 +1882,80 @@ function SelectionActionBar({
   onOpenSingle?: (row: RecordRow) => void;
   onDuplicate?: (ids: string[]) => void;
   onDelete?: (ids: string[]) => void;
+  onBulkUpdateField?: (ids: string[], fieldKey: string, value: CellValue) => void;
   onPrint?: (rows: RecordRow[], includeAttachments: boolean) => void;
   onOpenReport?: (rows: RecordRow[]) => void;
   onNotify?: (msg: string) => void;
 }) {
   const [includeAttachments, setIncludeAttachments] = useState(true);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkFieldKey, setBulkFieldKey] = useState('');
+  const [bulkValue, setBulkValue] = useState('');
+
+  const editableFields = useMemo(() => {
+    const skip = new Set([
+      'formula',
+      'lookup',
+      'rollup',
+      'file',
+      'camera',
+      'audio',
+      'video',
+      'signature',
+      'draw',
+      'subform',
+      'relation',
+    ]);
+    return library.fields.filter((f) => !isLayoutFieldType(f.type) && !skip.has(f.type));
+  }, [library.fields]);
+
+  const activeBulkField = useMemo(
+    () => editableFields.find((f) => f.key === bulkFieldKey) || editableFields[0] || null,
+    [editableFields, bulkFieldKey]
+  );
 
   if (selectedRows.length === 0) return null;
   const isSingle = selectedRows.length === 1;
   const ids = selectedRows.map((r) => r.__id);
+
+  const handleApplyBulkEdit = () => {
+    if (!onBulkUpdateField || !activeBulkField) return;
+    let parsed: CellValue = bulkValue;
+    if (activeBulkField.type === 'checkbox') {
+      parsed = bulkValue === 'true' ? 1 : 0;
+    } else if (
+      activeBulkField.type === 'integer' ||
+      activeBulkField.type === 'rating' ||
+      activeBulkField.type === 'duration'
+    ) {
+      if (bulkValue.trim() === '') parsed = null;
+      else {
+        const n = parseInt(bulkValue, 10);
+        parsed = Number.isNaN(n) ? null : n;
+      }
+    } else if (activeBulkField.type === 'real' || activeBulkField.type === 'range') {
+      if (bulkValue.trim() === '') parsed = null;
+      else {
+        const n = parseFloat(bulkValue);
+        parsed = Number.isNaN(n) ? null : n;
+      }
+    } else if (
+      activeBulkField.type === 'multiselect' ||
+      activeBulkField.type === 'checkbox_group' ||
+      activeBulkField.type === 'list'
+    ) {
+      const arr = bulkValue
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      parsed = JSON.stringify(arr);
+    }
+    onBulkUpdateField(ids, activeBulkField.key, parsed);
+    onNotify?.(`Updated "${activeBulkField.label}" on ${ids.length} record${ids.length === 1 ? '' : 's'}.`);
+    setBulkOpen(false);
+    setBulkValue('');
+  };
 
   const handleShare = async () => {
     const text = buildRecordsTextExport(library, selectedRows, allLibraries, allRecords, includeAttachments, fileManifest);
@@ -2006,6 +2072,32 @@ function SelectionActionBar({
         </button>
       )}
 
+      {onBulkUpdateField && editableFields.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            if (!bulkOpen) {
+              const first = activeBulkField;
+              if (first) {
+                setBulkFieldKey(first.key);
+                if (first.type === 'checkbox') setBulkValue('true');
+                else if (first.type === 'color') setBulkValue('#1d5ce0');
+                else setBulkValue('');
+              }
+            }
+            setBulkOpen((o) => !o);
+          }}
+          className={`h-7 px-2.5 rounded-md border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+            bulkOpen
+              ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+              : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+          }`}
+          title="Update one field across all selected records"
+        >
+          <PenLine className="w-3.5 h-3.5" /> Bulk Edit
+        </button>
+      )}
+
       {onDelete && (
         confirmDel ? (
           <div className="inline-flex items-center gap-1">
@@ -2043,12 +2135,133 @@ function SelectionActionBar({
         type="button"
         onClick={() => {
           setConfirmDel(false);
+          setBulkOpen(false);
           onClear();
         }}
         className="ml-auto h-7 px-2 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
       >
         <X className="w-3.5 h-3.5" /> Done
       </button>
+
+      {bulkOpen && onBulkUpdateField && activeBulkField && (
+        <div className="w-full pt-2 mt-1 border-t border-[var(--accent)]/20 flex flex-wrap items-center gap-2">
+          <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+            Set field:
+          </span>
+          <select
+            value={activeBulkField.key}
+            onChange={(e) => {
+              const nextKey = e.target.value;
+              setBulkFieldKey(nextKey);
+              const nextF = editableFields.find((f) => f.key === nextKey);
+              if (nextF?.type === 'checkbox') setBulkValue('true');
+              else if (nextF?.type === 'color') setBulkValue('#1d5ce0');
+              else setBulkValue('');
+            }}
+            className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]"
+          >
+            {editableFields.map((f) => (
+              <option key={f.key} value={f.key}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+
+          <span className="text-[11.5px] text-[var(--text-muted)]">to</span>
+
+          {activeBulkField.type === 'select' ||
+          activeBulkField.type === 'radio' ||
+          activeBulkField.type === 'status' ? (
+            <select
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] min-w-[140px]"
+            >
+              <option value="">(Clear value)</option>
+              {(activeBulkField.type === 'status'
+                ? getStatusStages(activeBulkField).map((st) => st.label)
+                : getChoicesForField(activeBulkField)
+              ).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          ) : activeBulkField.type === 'checkbox' ? (
+            <select
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]"
+            >
+              <option value="true">{getBooleanLabels(activeBulkField).on}</option>
+              <option value="false">{getBooleanLabels(activeBulkField).off}</option>
+            </select>
+          ) : activeBulkField.type === 'date' ? (
+            <input
+              type="date"
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]"
+            />
+          ) : activeBulkField.type === 'datetime' ? (
+            <input
+              type="datetime-local"
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]"
+            />
+          ) : activeBulkField.type === 'color' ? (
+            <input
+              type="color"
+              value={/^#[0-9a-f]{6}$/i.test(bulkValue) ? bulkValue : '#1d5ce0'}
+              onChange={(e) => setBulkValue(e.target.value)}
+              className="h-7 w-12 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] p-0.5 cursor-pointer"
+            />
+          ) : activeBulkField.type === 'integer' ||
+            activeBulkField.type === 'real' ||
+            activeBulkField.type === 'range' ||
+            activeBulkField.type === 'rating' ||
+            activeBulkField.type === 'duration' ? (
+            <input
+              type="number"
+              step={activeBulkField.type === 'real' ? 'any' : '1'}
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              placeholder="Enter number (blank clears)"
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] w-44"
+            />
+          ) : (
+            <input
+              type="text"
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              placeholder={
+                activeBulkField.type === 'multiselect' ||
+                activeBulkField.type === 'checkbox_group' ||
+                activeBulkField.type === 'list'
+                  ? 'Comma-separated values'
+                  : 'New value (blank clears)'
+              }
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] min-w-[180px]"
+            />
+          )}
+
+          <button
+            type="button"
+            onClick={handleApplyBulkEdit}
+            className="h-7 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold cursor-pointer"
+          >
+            Apply to {ids.length}
+          </button>
+          <button
+            type="button"
+            onClick={() => setBulkOpen(false)}
+            className="h-7 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-secondary)] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -2583,6 +2796,7 @@ export function LibraryTableView({
   onJumpToRecord,
   onBulkDelete,
   onBulkDuplicate,
+  onBulkUpdateField,
   onPrintRecords,
   onOpenReport,
   onNotify,
@@ -2808,6 +3022,7 @@ export function LibraryTableView({
           onOpenSingle={(row) => onSelectRecord(row)}
           onDuplicate={onBulkDuplicate}
           onDelete={onBulkDelete}
+          onBulkUpdateField={onBulkUpdateField}
           onPrint={onPrintRecords}
           onOpenReport={onOpenReport}
           onNotify={onNotify}
@@ -3322,6 +3537,7 @@ export function LibraryGalleryView({
   onJumpToRecord,
   onBulkDelete,
   onBulkDuplicate,
+  onBulkUpdateField,
   onPrintRecords,
   onOpenReport,
   onNotify,
@@ -3410,6 +3626,7 @@ export function LibraryGalleryView({
           onOpenSingle={(row) => onSelectRecord(row)}
           onDuplicate={onBulkDuplicate}
           onDelete={onBulkDelete}
+          onBulkUpdateField={onBulkUpdateField}
           onPrint={onPrintRecords}
           onOpenReport={onOpenReport}
           onNotify={onNotify}

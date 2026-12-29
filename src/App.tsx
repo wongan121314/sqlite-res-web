@@ -51,8 +51,10 @@ import {
   CellValue,
   DashboardSummaryDef,
   DashboardSummaryRefresh,
+  DashboardSummaryStylePreset,
   FavoriteEntryRef,
   FieldDef,
+  FieldOptions,
   LIBRARY_COLORS,
   LibraryDef,
   LibraryIconName,
@@ -92,8 +94,14 @@ import {
   computeChecksum,
 } from './components/WorkspaceSettings';
 import { AboutPage } from './components/AboutPage';
-import { AIAssistantView, ProposedLibraryFieldInput } from './components/AIAssistantView';
+import {
+  AIAssistantView,
+  ProposedLibraryFieldEdit,
+  ProposedLibraryFieldInput,
+} from './components/AIAssistantView';
 import { SidebarResizeWrapper } from './components/SidebarResizeWrapper';
+import { QuickJumpModal } from './components/QuickJumpModal';
+import { RemindersModal, computeWorkspaceReminders } from './components/RemindersModal';
 import { requestAssistant } from './services/aiClient';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
@@ -199,12 +207,14 @@ export default function App() {
   // Navigation & UI state
   const [activePage, setActivePage] = useState<WorkspacePage>(getInitialPageFromUrl);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'recycle_bin' | 'appearance'
+    'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance'
   >('libraries');
   const [settingsKey, setSettingsKey] = useState(0);
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ViewMode>('table');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
 
   // Session-only unlocked password-protected library IDs
   const [unlockedLibraryIds, setUnlockedLibraryIds] = useState<Set<string>>(() => new Set());
@@ -2051,6 +2061,70 @@ export default function App() {
     applyUpdate(value);
   };
 
+  const handleBulkUpdateField = useCallback(
+    (libraryId: string, recordIds: string[], fieldKey: string, value: CellValue) => {
+      if (recordIds.length === 0) return;
+      const idSet = new Set(recordIds);
+      const now = new Date().toISOString();
+
+      if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
+        if (!fbUser || !activeSharedEntry.canEdit) {
+          showToast('You do not have permission to edit records in this shared library.');
+          return;
+        }
+        const rows = sharedLibRecords.filter((r) => idSet.has(r.__id));
+        rows.forEach((row) => {
+          void updateSharedRecord(fbUser, libraryId, {
+            ...row,
+            [fieldKey]: value,
+            __updatedAt: now,
+          }).catch(() => {});
+        });
+        return;
+      }
+
+      const existingRows = (recordsByLibraryRef.current[libraryId] || []).filter((r) =>
+        idSet.has(r.__id)
+      );
+      setRecordsByLibrary((prev) => ({
+        ...prev,
+        [libraryId]: (prev[libraryId] || []).map((r) =>
+          idSet.has(r.__id) ? { ...r, [fieldKey]: value, __updatedAt: now } : r
+        ),
+      }));
+      if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+        existingRows.forEach((row) => {
+          void updateSharedRecord(fbUser, libraryId, {
+            ...row,
+            [fieldKey]: value,
+            __updatedAt: now,
+          }).catch(() => {});
+        });
+      }
+    },
+    [activeSharedEntry, fbUser, sharedLibRecords, ownedSharedIds, showToast]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickJumpOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const workspaceReminders = useMemo(
+    () => computeWorkspaceReminders(libraries, recordsByLibrary),
+    [libraries, recordsByLibrary]
+  );
+  const overdueReminderCount = useMemo(
+    () => workspaceReminders.filter((r) => r.bucket === 'overdue').length,
+    [workspaceReminders]
+  );
+
   const handleDeleteRecord = (libraryId: string, recordId: string) => {
     if (activeSharedEntry && libraryId === activeSharedEntry.libraryId) {
       if (!fbUser || !activeSharedEntry.canDelete) {
@@ -2721,6 +2795,9 @@ export default function App() {
       libraryId: string;
       prompt: string;
       refreshSchedule: DashboardSummaryRefresh;
+      width?: 'half' | 'full';
+      stylePreset?: DashboardSummaryStylePreset;
+      accentColor?: string;
     }) => {
       const id = uid('sum');
       const now = new Date().toISOString();
@@ -2730,6 +2807,9 @@ export default function App() {
         libraryId: input.libraryId,
         prompt: input.prompt,
         refreshSchedule: input.refreshSchedule,
+        width: input.width,
+        stylePreset: input.stylePreset,
+        accentColor: input.accentColor,
         summaryText: isOnline ? 'Generating summary…' : 'Queued — will generate when online.',
         createdAt: now,
       };
@@ -2750,6 +2830,9 @@ export default function App() {
         libraryId: string;
         prompt: string;
         refreshSchedule: DashboardSummaryRefresh;
+        width?: 'half' | 'full';
+        stylePreset?: DashboardSummaryStylePreset;
+        accentColor?: string;
       },
       refreshNow?: boolean
     ) => {
@@ -2763,6 +2846,23 @@ export default function App() {
     },
     [isOnline, handleRefreshSummary]
   );
+
+  const handleReorderSummaries = useCallback((orderedIds: string[]) => {
+    setDashboardSummaries((prev) => {
+      const byId = new Map(prev.map((s) => [s.id, s]));
+      const reordered: DashboardSummaryDef[] = [];
+      orderedIds.forEach((id) => {
+        const item = byId.get(id);
+        if (item) {
+          reordered.push(item);
+          byId.delete(id);
+        }
+      });
+      byId.forEach((item) => reordered.push(item));
+      dashboardSummariesRef.current = reordered;
+      return reordered;
+    });
+  }, []);
 
   const handleDeleteSummary = useCallback(
     (id: string) => {
@@ -2842,18 +2942,27 @@ export default function App() {
             ];
       const builtFields: FieldDef[] = rawFields.map((rf, idx) => {
         const cleanLabel = (rf.label || `Field ${idx + 1}`).trim();
+        const mergedOptions: FieldOptions | undefined =
+          rf.options || (rf.choices && rf.choices.length > 0)
+            ? {
+                ...(rf.options ? (rf.options as FieldOptions) : {}),
+                ...(rf.choices && rf.choices.length > 0 ? { choices: rf.choices } : {}),
+              }
+            : undefined;
         return {
           id: uid('fld'),
-          key: toUniqueFieldKey(cleanLabel, usedKeys),
+          key: toUniqueFieldKey(rf.key || cleanLabel, usedKeys),
           label: cleanLabel,
           type: rf.type || 'text',
-          section: 'Details',
-          width: rf.type === 'textarea' ? 'full' : 'half',
+          section: rf.section || 'Details',
+          width: rf.width || (rf.type === 'textarea' || rf.type.startsWith('layout_') ? 'full' : 'half'),
           required: Boolean(rf.required),
-          isTitle: idx === 0,
-          showInTable: true,
+          readonly: rf.readonly,
+          isTitle: rf.isTitle !== undefined ? rf.isTitle : idx === 0,
+          showInTable: rf.showInTable !== undefined ? rf.showInTable : true,
           showInCard: true,
-          options: rf.choices && rf.choices.length > 0 ? { choices: rf.choices } : undefined,
+          helpText: rf.helpText,
+          options: mergedOptions,
         };
       });
       const allowedIcons = new Set<LibraryIconName>([
@@ -2913,27 +3022,73 @@ export default function App() {
         group?: string;
         description?: string;
         addFields?: ProposedLibraryFieldInput[];
+        editFields?: ProposedLibraryFieldEdit[];
       }
     ): { ok: boolean; error?: string } => {
       const existing = librariesRef.current.find((l) => l.id === libraryId);
       if (!existing) return { ok: false, error: 'Library not found.' };
       if (existing.locked) return { ok: false, error: 'Library is locked.' };
-      const usedKeys = new Set(existing.fields.map((f) => f.key));
+
+      const nextFields = existing.fields.map((f) => ({ ...f }));
+      if (patch.editFields && patch.editFields.length > 0) {
+        for (const ef of patch.editFields) {
+          const needle = ef.keyOrLabel.trim().toLowerCase();
+          if (!needle) continue;
+          const idx = nextFields.findIndex(
+            (f) => f.key.toLowerCase() === needle || f.label.toLowerCase() === needle
+          );
+          if (idx < 0) continue;
+          const cur = nextFields[idx];
+          const mergedOptions: FieldOptions | undefined =
+            cur.options || ef.options || (ef.choices && ef.choices.length > 0)
+              ? {
+                  ...(cur.options || {}),
+                  ...(ef.options ? (ef.options as FieldOptions) : {}),
+                  ...(ef.choices && ef.choices.length > 0 ? { choices: ef.choices } : {}),
+                }
+              : undefined;
+          nextFields[idx] = {
+            ...cur,
+            label: ef.label !== undefined ? ef.label.trim() || cur.label : cur.label,
+            type: ef.type || cur.type,
+            required: ef.required !== undefined ? ef.required : cur.required,
+            readonly: ef.readonly !== undefined ? ef.readonly : cur.readonly,
+            width: ef.width || cur.width,
+            section: ef.section !== undefined ? ef.section.trim() || cur.section : cur.section,
+            isTitle: ef.isTitle !== undefined ? ef.isTitle : cur.isTitle,
+            showInTable: ef.showInTable !== undefined ? ef.showInTable : cur.showInTable,
+            helpText: ef.helpText !== undefined ? ef.helpText : cur.helpText,
+            options: mergedOptions,
+          };
+        }
+      }
+
+      const usedKeys = new Set(nextFields.map((f) => f.key));
       const appendedFields: FieldDef[] = (patch.addFields || [])
         .filter((af) => af.label && af.label.trim())
         .map((af) => {
           const label = af.label.trim();
+          const mergedOptions: FieldOptions | undefined =
+            af.options || (af.choices && af.choices.length > 0)
+              ? {
+                  ...(af.options ? (af.options as FieldOptions) : {}),
+                  ...(af.choices && af.choices.length > 0 ? { choices: af.choices } : {}),
+                }
+              : undefined;
           return {
             id: uid('fld'),
-            key: toUniqueFieldKey(label, usedKeys),
+            key: toUniqueFieldKey(af.key || label, usedKeys),
             label,
             type: af.type || 'text',
-            section: 'Details',
-            width: af.type === 'textarea' ? 'full' : 'half',
+            section: af.section || 'Details',
+            width: af.width || (af.type === 'textarea' || af.type.startsWith('layout_') ? 'full' : 'half'),
             required: Boolean(af.required),
-            showInTable: true,
+            readonly: af.readonly,
+            isTitle: af.isTitle,
+            showInTable: af.showInTable !== undefined ? af.showInTable : true,
             showInCard: true,
-            options: af.choices && af.choices.length > 0 ? { choices: af.choices } : undefined,
+            helpText: af.helpText,
+            options: mergedOptions,
           };
         });
       const nextGroup = patch.group !== undefined ? patch.group.trim() || existing.group : existing.group;
@@ -2950,7 +3105,7 @@ export default function App() {
         group: nextGroup,
         description:
           patch.description !== undefined ? patch.description.trim() : existing.description,
-        fields: appendedFields.length > 0 ? [...existing.fields, ...appendedFields] : existing.fields,
+        fields: appendedFields.length > 0 ? [...nextFields, ...appendedFields] : nextFields,
       };
       handleSaveLibraryDesign(updated);
       showToast(`Updated library "${updated.name}"`);
@@ -3170,6 +3325,10 @@ export default function App() {
             handleJumpToRecord(libId, recId);
           }}
           onToggleFavorite={handleToggleFavorite}
+          reminderCount={workspaceReminders.length}
+          overdueCount={overdueReminderCount}
+          onOpenReminders={() => setRemindersOpen(true)}
+          onOpenQuickJump={() => setQuickJumpOpen(true)}
         />
       </SidebarResizeWrapper>
 
@@ -3204,6 +3363,7 @@ export default function App() {
             onUpdateSummary={handleUpdateSummary}
             onDeleteSummary={handleDeleteSummary}
             onRefreshSummary={handleRefreshSummary}
+            onReorderSummaries={handleReorderSummaries}
             onToggleDashboard={(id) =>
               setSavedCharts((prev) =>
                 prev.map((x) =>
@@ -3496,6 +3656,11 @@ export default function App() {
                         ? (ids) => handleBulkDuplicate(activeLibrary.id, ids)
                         : undefined
                     }
+                    onBulkUpdateField={
+                      !isViewingShared || activeSharedEntry?.canEdit
+                        ? (ids, fieldKey, value) => handleBulkUpdateField(activeLibrary.id, ids, fieldKey, value)
+                        : undefined
+                    }
                     onPrintRecords={(rows, includeAttachments) =>
                       handlePrintRecords(activeLibrary, rows, includeAttachments)
                     }
@@ -3583,6 +3748,11 @@ export default function App() {
                     onBulkDuplicate={
                       !isViewingShared || activeSharedEntry?.canAdd
                         ? (ids) => handleBulkDuplicate(activeLibrary.id, ids)
+                        : undefined
+                    }
+                    onBulkUpdateField={
+                      !isViewingShared || activeSharedEntry?.canEdit
+                        ? (ids, fieldKey, value) => handleBulkUpdateField(activeLibrary.id, ids, fieldKey, value)
                         : undefined
                     }
                     onPrintRecords={(rows, includeAttachments) =>
@@ -3982,6 +4152,49 @@ export default function App() {
           ))}
         </div>
       )}
+
+      <QuickJumpModal
+        open={quickJumpOpen}
+        onClose={() => setQuickJumpOpen(false)}
+        libraries={libraries}
+        recordsByLibrary={recordsByLibrary}
+        savedCharts={savedCharts}
+        summaries={dashboardSummaries}
+        reminderCount={workspaceReminders.length}
+        onNavigate={(page) => {
+          if (page === 'settings') {
+            setSettingsInitialTab('libraries');
+            setSettingsKey((k) => k + 1);
+          }
+          setActiveSharedEntry(null);
+          handleNavigate(page);
+        }}
+        onOpenSettingsTab={(tab) => {
+          setSettingsInitialTab(tab);
+          setSettingsKey((k) => k + 1);
+          setActiveSharedEntry(null);
+          handleNavigate('settings');
+        }}
+        onSelectLibrary={(id) => {
+          setActiveSharedEntry(null);
+          handleSelectLibrary(id);
+        }}
+        onJumpToRecord={(libId, recId) => {
+          setActiveSharedEntry(null);
+          handleJumpToRecord(libId, recId);
+        }}
+        onOpenReminders={() => setRemindersOpen(true)}
+      />
+
+      <RemindersModal
+        open={remindersOpen}
+        onClose={() => setRemindersOpen(false)}
+        reminders={workspaceReminders}
+        onJumpToRecord={(libId, recId) => {
+          setActiveSharedEntry(null);
+          handleJumpToRecord(libId, recId);
+        }}
+      />
     </div>
   );
 }

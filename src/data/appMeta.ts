@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.18';
+export const APP_VERSION = '3.19';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,29 +15,29 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
-    title: 'Upgraded SQL Console & Resizable Output',
+    title: 'Global Quick-Jump (Ctrl+K) & Due-Date Reminders',
     description:
-      'Fixed column projection (SELECT title, date), added line numbers, multi-query execution, @show tables / @table. column suggestions, editable report titles, share/export options, resizable columns, and query history.',
+      'Press Ctrl+K / Cmd+K to jump straight to any library, record, chart, AI summary, or Settings tab, and monitor overdue or upcoming dates in the sidebar Reminders bell.',
   },
   {
-    title: 'Favorite Entries & Toggleable Sidebar',
+    title: 'Bulk Edit in Table & Gallery Views',
     description:
-      'Star entries in tables or the record drawer to pin them under Favorites alongside Starter Libraries, and toggle the desktop sidebar cleanly on large screens.',
+      'Select multiple rows and update any editable field (Status, Priority, Date, Boolean, Number, Text, and more) in one click.',
   },
   {
-    title: 'Recycle Bin & Group Dropdown',
+    title: 'Schema Map in Settings',
     description:
-      'Deleted libraries and records now move to a Recycle Bin in Settings for recovery or permanent removal, and Library Settings includes a dropdown of existing groups.',
+      'Inspect an interactive visual map of how your libraries connect via Relation, Lookup, Rollup, and Subform fields.',
   },
   {
-    title: 'Persistent AI Assistant History & Multiline Input',
+    title: 'Shareable, Stylable & Reorderable AI Summary Cards',
     description:
-      'Conversations auto-save and reopen automatically, past chats can be resumed or deleted individually, and the composer expands up to 4 lines.',
+      'Drag or nudge AI summary cards to reorder them, switch between Half/Full width, apply style presets and accent colors, and copy or export styled HTML reports.',
   },
   {
-    title: 'Shared Library Timestamp Crash Fix',
+    title: 'Full Field & Property Knowledge in AI Assistant',
     description:
-      'Safely normalizes cached Firestore timestamps so opening shared libraries or deleting libraries no longer triggers createdAt.toDate errors.',
+      'The AI Assistant now understands every Fieldbase field type and configuration option and can both add and edit existing fields with properties.',
   },
 ];
 

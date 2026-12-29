@@ -55,25 +55,59 @@ import { STORAGE_KEYS } from '../utils/persistence';
 const MAX_ATTACHMENT_BYTES = 1024 * 1024; // 1 MB
 
 const ALLOWED_FIELD_TYPES = new Set<FieldType>([
+  // Basic
   'text',
   'textarea',
   'integer',
   'real',
+  'checkbox',
+  'password',
+  // Choice & Scale
+  'select',
+  'radio',
+  'checkbox_group',
+  'multiselect',
+  'list',
+  'range',
+  'rating',
+  'status',
+  'color',
+  // Date & Time
   'date',
   'time',
   'datetime',
-  'checkbox',
-  'select',
-  'multiselect',
-  'radio',
-  'checkbox_group',
-  'list',
+  'duration',
+  'month',
+  'week',
+  // Contact & Location
   'email',
   'tel',
   'url',
-  'rating',
-  'range',
-  'color',
+  'address',
+  'location',
+  'contact',
+  'barcode',
+  // Media & Files
+  'file',
+  'camera',
+  'audio',
+  'video',
+  'signature',
+  'draw',
+  // Links & Logic
+  'relation',
+  'lookup',
+  'rollup',
+  'formula',
+  'json',
+  'subform',
+  // Layout & UI
+  'layout_row',
+  'layout_column',
+  'layout_page',
+  'layout_collapse',
+  'layout_spacer',
+  'layout_text',
 ]);
 
 const VALID_CHART_TYPES = new Set<ChartType>([
@@ -93,10 +127,33 @@ const VALID_CHART_TYPES = new Set<ChartType>([
 const VALID_CHART_AGGS = new Set<ChartAgg>(['count', 'sum', 'avg', 'min', 'max']);
 
 export interface ProposedLibraryFieldInput {
+  key?: string;
   label: string;
   type: FieldType;
   required?: boolean;
+  readonly?: boolean;
+  width?: 'half' | 'full';
+  section?: string;
+  isTitle?: boolean;
+  showInTable?: boolean;
+  helpText?: string;
   choices?: string[];
+  options?: Record<string, unknown>;
+}
+
+export interface ProposedLibraryFieldEdit {
+  keyOrLabel: string;
+  label?: string;
+  type?: FieldType;
+  required?: boolean;
+  readonly?: boolean;
+  width?: 'half' | 'full';
+  section?: string;
+  isTitle?: boolean;
+  showInTable?: boolean;
+  helpText?: string;
+  choices?: string[];
+  options?: Record<string, unknown>;
 }
 
 export type AssistantActionStatus = 'pending' | 'saving' | 'saved' | 'dismissed' | 'error';
@@ -160,6 +217,7 @@ export type ProposedAssistantAction =
       group?: string;
       description?: string;
       addFields: ProposedLibraryFieldInput[];
+      editFields?: ProposedLibraryFieldEdit[];
       summary?: string;
       status: AssistantActionStatus;
       error?: string;
@@ -343,6 +401,7 @@ export interface AIAssistantViewProps {
       group?: string;
       description?: string;
       addFields?: ProposedLibraryFieldInput[];
+      editFields?: ProposedLibraryFieldEdit[];
     }
   ) => { ok: boolean; error?: string };
   onDeleteLibrary?: (libraryId: string) => { ok: boolean; error?: string };
@@ -462,12 +521,28 @@ function buildWorkspaceSnapshot(
     libBlock.push(
       `Fields: ${dataFields
         .map((f) => {
-          const choices =
-            f.options?.choices && f.options.choices.length > 0
-              ? ` | choices=${f.options.choices.slice(0, 12).join(', ')}`
-              : '';
-          const ro = READONLY_OR_BINARY_TYPES.has(f.type) ? ' | read-only' : '';
-          return `${f.label} [${f.key}: ${f.type}${choices}${ro}]`;
+          const extras: string[] = [];
+          if (f.required) extras.push('required');
+          if (f.readonly) extras.push('readonly');
+          if (f.isTitle) extras.push('title');
+          if (f.section && f.section !== 'Details') extras.push(`section=${f.section}`);
+          if (f.width) extras.push(`width=${f.width}`);
+          if (f.options?.choices && f.options.choices.length > 0) {
+            extras.push(`choices=${f.options.choices.slice(0, 12).join('|')}`);
+          }
+          if (f.options?.statusStages && f.options.statusStages.length > 0) {
+            extras.push(`stages=${f.options.statusStages.map((s) => s.label).join('|')}`);
+          }
+          if (f.options?.expression) extras.push(`formula="${f.options.expression}"`);
+          if (f.options?.targetLibraryId) extras.push(`target=${f.options.targetLibraryId}`);
+          if (f.options?.displayFormat && f.options.displayFormat !== 'plain') extras.push(`format=${f.options.displayFormat}`);
+          if (f.options?.currencySymbol) extras.push(`currency=${f.options.currencySymbol}`);
+          if (f.options?.unit) extras.push(`unit=${f.options.unit}`);
+          if (f.options?.min !== undefined || f.options?.max !== undefined) {
+            extras.push(`range=${f.options.min ?? ''}..${f.options.max ?? ''}`);
+          }
+          if (READONLY_OR_BINARY_TYPES.has(f.type)) extras.push('read-only');
+          return `${f.label} [${f.key}: ${f.type}${extras.length > 0 ? ` | ${extras.join(', ')}` : ''}]`;
         })
         .join(', ')}`
     );
@@ -597,11 +672,64 @@ function sanitizeFieldInputs(raw: unknown): ProposedLibraryFieldInput[] {
     const choices = Array.isArray(obj.choices)
       ? obj.choices.map((c) => String(c).trim()).filter(Boolean)
       : undefined;
+    const options =
+      obj.options && typeof obj.options === 'object' && !Array.isArray(obj.options)
+        ? (obj.options as Record<string, unknown>)
+        : undefined;
+    const width = obj.width === 'half' || obj.width === 'full' ? obj.width : undefined;
     out.push({
+      key: typeof obj.key === 'string' && obj.key.trim() ? obj.key.trim() : undefined,
       label,
       type,
-      required: Boolean(obj.required),
+      required: typeof obj.required === 'boolean' ? obj.required : Boolean(obj.required),
+      readonly: typeof obj.readonly === 'boolean' ? obj.readonly : undefined,
+      width,
+      section: typeof obj.section === 'string' && obj.section.trim() ? obj.section.trim() : undefined,
+      isTitle: typeof obj.isTitle === 'boolean' ? obj.isTitle : undefined,
+      showInTable: typeof obj.showInTable === 'boolean' ? obj.showInTable : undefined,
+      helpText: typeof obj.helpText === 'string' ? obj.helpText : undefined,
       choices: choices && choices.length > 0 ? choices : undefined,
+      options,
+    });
+  }
+  return out;
+}
+
+function sanitizeEditFieldInputs(raw: unknown): ProposedLibraryFieldEdit[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProposedLibraryFieldEdit[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const keyOrLabel =
+      (typeof obj.keyOrLabel === 'string' && obj.keyOrLabel.trim()) ||
+      (typeof obj.key === 'string' && obj.key.trim()) ||
+      (typeof obj.label === 'string' && obj.label.trim()) ||
+      '';
+    if (!keyOrLabel) continue;
+    const rawType = typeof obj.type === 'string' ? (obj.type.trim().toLowerCase() as FieldType) : undefined;
+    const type: FieldType | undefined = rawType && ALLOWED_FIELD_TYPES.has(rawType) ? rawType : undefined;
+    const choices = Array.isArray(obj.choices)
+      ? obj.choices.map((c) => String(c).trim()).filter(Boolean)
+      : undefined;
+    const options =
+      obj.options && typeof obj.options === 'object' && !Array.isArray(obj.options)
+        ? (obj.options as Record<string, unknown>)
+        : undefined;
+    const width = obj.width === 'half' || obj.width === 'full' ? obj.width : undefined;
+    out.push({
+      keyOrLabel,
+      label: typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined,
+      type,
+      required: typeof obj.required === 'boolean' ? obj.required : undefined,
+      readonly: typeof obj.readonly === 'boolean' ? obj.readonly : undefined,
+      width,
+      section: typeof obj.section === 'string' && obj.section.trim() ? obj.section.trim() : undefined,
+      isTitle: typeof obj.isTitle === 'boolean' ? obj.isTitle : undefined,
+      showInTable: typeof obj.showInTable === 'boolean' ? obj.showInTable : undefined,
+      helpText: typeof obj.helpText === 'string' ? obj.helpText : undefined,
+      choices: choices && choices.length > 0 ? choices : undefined,
+      options,
     });
   }
   return out;
@@ -693,6 +821,7 @@ function parseAssistantResponse(
               group: typeof obj.group === 'string' ? obj.group.trim() : undefined,
               description: typeof obj.description === 'string' ? obj.description.trim() : undefined,
               addFields: sanitizeFieldInputs(obj.addFields),
+              editFields: sanitizeEditFieldInputs(obj.editFields),
               summary,
               status: 'pending',
             });
@@ -1415,6 +1544,7 @@ export function AIAssistantView({
         group: action.group,
         description: action.description,
         addFields: action.addFields,
+        editFields: action.editFields,
       });
       if (!res.ok) {
         updateActionState(messageId, action.id, (a) => ({
@@ -2528,6 +2658,20 @@ function ActionConfirmationCard({
                   className="px-2 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[11px]"
                 >
                   {f.label} ({f.type})
+                </span>
+              ))}
+            </div>
+          )}
+          {action.editFields && action.editFields.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              <span className="text-[var(--text-muted)]">Edit fields:</span>
+              {action.editFields.map((f, i) => (
+                <span
+                  key={`${f.keyOrLabel}_${i}`}
+                  className="px-2 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent)]/25 text-[11px]"
+                >
+                  {f.label || f.keyOrLabel}
+                  {f.type ? ` (${f.type})` : ''}
                 </span>
               ))}
             </div>

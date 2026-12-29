@@ -448,6 +448,8 @@ export interface SortRule {
 
 export type DashboardSummaryRefresh = 'manual' | 'on_online' | 'daily_online';
 
+export type DashboardSummaryStylePreset = 'clean' | 'tinted' | 'accent_border' | 'dark' | 'compact';
+
 export interface DashboardSummaryDef {
   id: string;
   title: string;
@@ -455,6 +457,9 @@ export interface DashboardSummaryDef {
   prompt: string;
   summaryText: string;
   refreshSchedule: DashboardSummaryRefresh;
+  width?: 'half' | 'full';
+  stylePreset?: DashboardSummaryStylePreset;
+  accentColor?: string;
   lastRefreshedAt?: string;
   createdAt: string;
 }

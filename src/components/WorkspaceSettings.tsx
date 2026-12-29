@@ -14,6 +14,7 @@ import {
   KeyRound,
   Lock,
   Moon,
+  Network,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -36,6 +37,7 @@ import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import { InfoTooltip } from './InfoTooltip';
 import { SqlConsolePanel } from './SqlConsolePanel';
+import { SchemaMapPanel } from './SchemaMapPanel';
 import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface WorkspaceBackup {
@@ -95,7 +97,7 @@ interface WorkspaceSettingsProps {
   onEmptyRecycleBin?: () => void;
 }
 
-type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'recycle_bin' | 'appearance';
+type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
 
 export function computeChecksum(text: string): string {
   let h = 2166136261;
@@ -391,6 +393,7 @@ export function WorkspaceSettings({
     { id: 'backup', label: 'Backup & Restore', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'transfer', label: 'Import & Export', icon: <Download className="w-4 h-4" /> },
     { id: 'sql', label: 'SQL Console', icon: <Terminal className="w-4 h-4" /> },
+    { id: 'schema_map', label: 'Schema Map', icon: <Network className="w-4 h-4" /> },
     {
       id: 'recycle_bin',
       label: recycleBin.length > 0 ? `Recycle Bin (${recycleBin.length})` : 'Recycle Bin',
@@ -1030,6 +1033,11 @@ export function WorkspaceSettings({
             activity={activity}
             onLogActivity={onLogActivity}
           />
+        )}
+
+        {/* SCHEMA MAP TAB */}
+        {tab === 'schema_map' && (
+          <SchemaMapPanel libraries={libraries} records={records} />
         )}
 
         {/* RECYCLE BIN TAB */}

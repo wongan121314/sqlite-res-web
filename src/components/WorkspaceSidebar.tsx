@@ -28,6 +28,7 @@ import {
   LogIn,
   Bot,
   Star,
+  Bell,
 } from 'lucide-react';
 import { FavoriteEntryRef, LibraryDef, PendingSyncState, RecordRow, summarizeRecordTitle } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
@@ -65,6 +66,10 @@ interface WorkspaceSidebarProps {
   favorites?: FavoriteEntryRef[];
   onSelectFavorite?: (libraryId: string, recordId: string) => void;
   onToggleFavorite?: (libraryId: string, recordId: string) => void;
+  reminderCount?: number;
+  overdueCount?: number;
+  onOpenReminders?: () => void;
+  onOpenQuickJump?: () => void;
 }
 
 export function WorkspaceSidebar({
@@ -96,6 +101,10 @@ export function WorkspaceSidebar({
   favorites = [],
   onSelectFavorite,
   onToggleFavorite,
+  reminderCount = 0,
+  overdueCount = 0,
+  onOpenReminders,
+  onOpenQuickJump,
 }: WorkspaceSidebarProps) {
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -347,6 +356,24 @@ export function WorkspaceSidebar({
             className="w-full pl-8 pr-3 py-1.5 text-[12.5px] rounded-lg bg-[#f7f8fa] dark:bg-[#0b0f17] border border-[#e4e7ec] dark:border-[#232c3f] text-[#101828] dark:text-[#f1f5f9] placeholder:text-[#667085] focus:outline-none focus:border-[#1d5ce0] dark:focus:border-[#4f8bff]"
           />
         </div>
+        {onOpenQuickJump && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenQuickJump();
+              onCloseMobile();
+            }}
+            className="mt-1.5 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#f7f8fa] dark:bg-[#0b0f17] border border-[#e4e7ec] dark:border-[#232c3f] text-[12px] text-[#667085] dark:text-[#94a3b8] hover:border-[#1d5ce0] dark:hover:border-[#4f8bff] hover:text-[#101828] dark:hover:text-[#f1f5f9] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <Search className="w-3 h-3 shrink-0" />
+              <span>Quick jump…</span>
+            </span>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#e4e7ec]/70 dark:bg-[#1e293b] text-[10px] font-mono text-[#475467] dark:text-[#94a3b8] shrink-0">
+              Ctrl K
+            </kbd>
+          </button>
+        )}
       </div>
 
       {/* Scrollable navigation */}
@@ -429,6 +456,30 @@ export function WorkspaceSidebar({
             <Bot className="w-4 h-4 shrink-0" />
             <span>AI Assistant</span>
           </button>
+          {onOpenReminders && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenReminders();
+                onCloseMobile();
+              }}
+              className={navItemClass(false)}
+            >
+              <Bell className="w-4 h-4 shrink-0" />
+              <span className="flex-1 text-left">Reminders</span>
+              {reminderCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums shrink-0 ${
+                    overdueCount > 0
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-[#1d5ce0]/15 text-[#1d5ce0] dark:bg-[#4f8bff]/20 dark:text-[#699cff]'
+                  }`}
+                >
+                  {reminderCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Shared Section (below All Libraries, Calendar, Charts, Settings, About) */}

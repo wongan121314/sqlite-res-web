@@ -5,12 +5,16 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Bot,
   CheckSquare,
   Clock,
+  Copy,
   Download,
   FileJson,
   FileSpreadsheet,
+  GripVertical,
   Image as ImageIcon,
   LayoutDashboard,
   Loader2,
@@ -20,6 +24,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Share2,
   Sparkles,
   Square,
   Trash2,
@@ -28,6 +33,7 @@ import {
 import {
   DashboardSummaryDef,
   DashboardSummaryRefresh,
+  DashboardSummaryStylePreset,
   LibraryDef,
   RecordRow,
 } from '../types/database';
@@ -47,6 +53,9 @@ interface DashboardViewProps {
     libraryId: string;
     prompt: string;
     refreshSchedule: DashboardSummaryRefresh;
+    width?: 'half' | 'full';
+    stylePreset?: DashboardSummaryStylePreset;
+    accentColor?: string;
   }) => Promise<void> | void;
   onUpdateSummary?: (
     id: string,
@@ -55,11 +64,15 @@ interface DashboardViewProps {
       libraryId: string;
       prompt: string;
       refreshSchedule: DashboardSummaryRefresh;
+      width?: 'half' | 'full';
+      stylePreset?: DashboardSummaryStylePreset;
+      accentColor?: string;
     },
     refreshNow?: boolean
   ) => Promise<void> | void;
   onDeleteSummary?: (id: string) => void;
   onRefreshSummary?: (id: string) => Promise<void> | void;
+  onReorderSummaries?: (orderedIds: string[]) => void;
   onToggleDashboard: (chartId: string) => void;
   onRemoveManyFromDashboard: (chartIds: string[]) => void;
   onDeleteChart: (chartId: string) => void;
@@ -169,6 +182,81 @@ const SUMMARY_PROMPT_EXAMPLES = [
   'Compare counts and averages across statuses and dates.',
 ];
 
+const SUMMARY_STYLE_PRESETS: Array<{ id: DashboardSummaryStylePreset; label: string }> = [
+  { id: 'clean', label: 'Clean' },
+  { id: 'tinted', label: 'Tinted' },
+  { id: 'accent_border', label: 'Accent Border' },
+  { id: 'dark', label: 'Dark Slate' },
+  { id: 'compact', label: 'Compact' },
+];
+
+const SUMMARY_ACCENT_SWATCHES = [
+  '#1d5ce0',
+  '#0f766e',
+  '#7c3aed',
+  '#b45309',
+  '#be123c',
+  '#15803d',
+  '#334155',
+];
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildSummaryHtmlReport(s: DashboardSummaryDef, libraryName: string): string {
+  const accent = s.accentColor || '#1d5ce0';
+  const preset = s.stylePreset || 'clean';
+  const isDark = preset === 'dark';
+  const bg = isDark ? '#0f172a' : preset === 'tinted' ? `${accent}12` : '#ffffff';
+  const fg = isDark ? '#f1f5f9' : '#0f172a';
+  const muted = isDark ? '#94a3b8' : '#64748b';
+  const border = preset === 'accent_border' ? `4px solid ${accent}` : `1px solid ${isDark ? '#1e293b' : '#e2e8f0'}`;
+  const updated = s.lastRefreshedAt ? new Date(s.lastRefreshedAt).toLocaleString() : 'Not yet refreshed';
+  const bodyLines = (s.summaryText || 'No summary generated yet.')
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return '<div style="height:8px"></div>';
+      if (trimmed.startsWith('### ')) return `<h3 style="margin:14px 0 6px;font-size:15px;">${escapeHtml(trimmed.slice(4))}</h3>`;
+      if (trimmed.startsWith('## ')) return `<h2 style="margin:16px 0 6px;font-size:17px;">${escapeHtml(trimmed.slice(3))}</h2>`;
+      if (trimmed.startsWith('# ')) return `<h1 style="margin:16px 0 8px;font-size:20px;">${escapeHtml(trimmed.slice(2))}</h1>`;
+      if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+        return `<li style="margin:4px 0;">${escapeHtml(trimmed.slice(2)).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</li>`;
+      }
+      return `<p style="margin:6px 0;line-height:1.55;">${escapeHtml(trimmed).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</p>`;
+    })
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(s.title)} — Fieldbase AI Summary</title>
+</head>
+<body style="margin:0;padding:32px 16px;background:${isDark ? '#020617' : '#f1f5f9'};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:${fg};">
+  <article style="max-width:760px;margin:0 auto;background:${bg};border:1px solid ${isDark ? '#1e293b' : '#e2e8f0'};border-left:${border};border-radius:16px;overflow:hidden;box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+    <header style="padding:20px 24px;border-bottom:1px solid ${isDark ? '#1e293b' : '#e2e8f0'};">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:${accent};font-weight:700;">Fieldbase AI Summary</div>
+      <h1 style="margin:6px 0 4px;font-size:22px;line-height:1.25;">${escapeHtml(s.title)}</h1>
+      <div style="font-size:12.5px;color:${muted};">Library: ${escapeHtml(libraryName)} · Updated: ${escapeHtml(updated)}</div>
+    </header>
+    <main style="padding:20px 24px;font-size:14px;">
+      ${bodyLines}
+    </main>
+    <footer style="padding:12px 24px;border-top:1px solid ${isDark ? '#1e293b' : '#e2e8f0'};font-size:11.5px;color:${muted};">
+      Prompt: ${escapeHtml(s.prompt)}
+    </footer>
+  </article>
+</body>
+</html>`;
+}
+
 export function DashboardView({
   allLibraries,
   allRecords,
@@ -180,6 +268,7 @@ export function DashboardView({
   onUpdateSummary,
   onDeleteSummary,
   onRefreshSummary,
+  onReorderSummaries,
   onToggleDashboard,
   onRemoveManyFromDashboard,
   onDeleteChart,
@@ -200,7 +289,12 @@ export function DashboardView({
   const [sumTitle, setSumTitle] = useState('');
   const [sumPrompt, setSumPrompt] = useState('');
   const [sumSchedule, setSumSchedule] = useState<DashboardSummaryRefresh>('on_online');
+  const [sumWidth, setSumWidth] = useState<'half' | 'full'>('half');
+  const [sumStylePreset, setSumStylePreset] = useState<DashboardSummaryStylePreset>('clean');
+  const [sumAccentColor, setSumAccentColor] = useState('#1d5ce0');
   const [sumSubmitting, setSumSubmitting] = useState(false);
+  const [draggingSumId, setDraggingSumId] = useState<string | null>(null);
+  const [dragOverSumId, setDragOverSumId] = useState<string | null>(null);
 
   const openNewSummaryModal = () => {
     setEditingSummaryId(null);
@@ -208,6 +302,9 @@ export function DashboardView({
     setSumTitle('');
     setSumPrompt('');
     setSumSchedule('on_online');
+    setSumWidth('half');
+    setSumStylePreset('clean');
+    setSumAccentColor('#1d5ce0');
     setSummaryModalOpen(true);
   };
 
@@ -217,7 +314,70 @@ export function DashboardView({
     setSumTitle(s.title);
     setSumPrompt(s.prompt);
     setSumSchedule(s.refreshSchedule);
+    setSumWidth(s.width || 'half');
+    setSumStylePreset(s.stylePreset || 'clean');
+    setSumAccentColor(s.accentColor || '#1d5ce0');
     setSummaryModalOpen(true);
+  };
+
+  const moveSummaryByOffset = (id: string, delta: -1 | 1) => {
+    if (!onReorderSummaries) return;
+    const ids = summaries.map((x) => x.id);
+    const idx = ids.indexOf(id);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ids.length) return;
+    const next = [...ids];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    onReorderSummaries(next);
+  };
+
+  const dropSummaryOnto = (sourceId: string, targetId: string) => {
+    if (!onReorderSummaries || sourceId === targetId) return;
+    const ids = summaries.map((x) => x.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onReorderSummaries(next);
+  };
+
+  const handleCopySummaryMd = async (s: DashboardSummaryDef, libName: string) => {
+    const md = `# ${s.title}\n\n_Library: ${libName}_\n\n${s.summaryText || 'No summary generated yet.'}\n\n---\nPrompt: ${s.prompt}`;
+    try {
+      await navigator.clipboard.writeText(md);
+      onNotify?.(`Copied "${s.title}" as Markdown.`);
+    } catch {
+      triggerDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${safeFileName(s.title)}.md`);
+      onNotify?.('Downloaded summary as Markdown.');
+    }
+  };
+
+  const handleDownloadSummaryHtml = (s: DashboardSummaryDef, libName: string) => {
+    const html = buildSummaryHtmlReport(s, libName);
+    triggerDownload(new Blob([html], { type: 'text/html;charset=utf-8' }), `${safeFileName(s.title)}_summary.html`);
+    onNotify?.(`Downloaded styled HTML report for "${s.title}".`);
+  };
+
+  const handleShareSummary = async (s: DashboardSummaryDef, libName: string) => {
+    const text = `${s.title} (${libName})\n\n${s.summaryText || 'No summary generated yet.'}\n\nPrompt: ${s.prompt}`;
+    const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
+    if (typeof nav.share === 'function') {
+      try {
+        await nav.share({ title: s.title, text });
+        return;
+      } catch {
+        // user cancelled or fallback
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify?.(`Copied "${s.title}" to clipboard for sharing.`);
+    } catch {
+      handleDownloadSummaryHtml(s, libName);
+    }
   };
 
   const handleSaveSummaryForm = async (e: React.FormEvent) => {
@@ -227,6 +387,11 @@ export function DashboardView({
     const cleanPrompt = sumPrompt.trim();
     if (!targetLibId || !cleanPrompt || sumSubmitting) return;
     const cleanTitle = sumTitle.trim() || `${targetLib?.name || 'Library'} Summary`;
+    const stylePatch = {
+      width: sumWidth,
+      stylePreset: sumStylePreset,
+      accentColor: sumAccentColor,
+    };
     setSumSubmitting(true);
     try {
       if (editingSummaryId && onUpdateSummary) {
@@ -237,6 +402,7 @@ export function DashboardView({
             libraryId: targetLibId,
             prompt: cleanPrompt,
             refreshSchedule: sumSchedule,
+            ...stylePatch,
           },
           true
         );
@@ -246,6 +412,7 @@ export function DashboardView({
           libraryId: targetLibId,
           prompt: cleanPrompt,
           refreshSchedule: sumSchedule,
+          ...stylePatch,
         });
       }
       setSummaryModalOpen(false);
@@ -541,49 +708,156 @@ export function DashboardView({
               </div>
             ) : (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                {summaries.map((s) => {
+                {summaries.map((s, idx) => {
                   const lib = allLibraries.find((l) => l.id === s.libraryId);
+                  const libName = lib?.name || 'Unknown library';
                   const isRefreshing = refreshingSummaryIds.includes(s.id);
+                  const preset = s.stylePreset || 'clean';
+                  const accent = s.accentColor || '#1d5ce0';
+                  const isDarkCard = preset === 'dark';
+                  const isCompact = preset === 'compact';
+                  const isDragOver = dragOverSumId === s.id && draggingSumId !== s.id;
+                  const cardSurfaceClass = isDarkCard
+                    ? 'bg-[#0f172a] border-[#1e293b] text-[#f1f5f9]'
+                    : preset === 'tinted'
+                      ? 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-primary)]'
+                      : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-primary)]';
+                  const cardStyle: React.CSSProperties | undefined = isDarkCard
+                    ? ({
+                        ['--text-primary' as string]: '#f1f5f9',
+                        ['--text-secondary' as string]: '#cbd5e1',
+                        ['--text-muted' as string]: '#94a3b8',
+                        ['--border-subtle' as string]: '#1e293b',
+                        ['--border-default' as string]: '#334155',
+                        ['--bg-subtle' as string]: '#1e293b',
+                        ['--bg-canvas' as string]: '#020617',
+                      } as React.CSSProperties)
+                    : preset === 'accent_border'
+                      ? { borderLeftWidth: 4, borderLeftColor: accent }
+                      : preset === 'tinted'
+                        ? { backgroundColor: `${accent}10`, borderColor: `${accent}35` }
+                        : undefined;
                   return (
                     <article
                       key={s.id}
-                      className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] overflow-hidden flex flex-col"
+                      draggable={Boolean(onReorderSummaries) && summaries.length > 1}
+                      onDragStart={() => setDraggingSumId(s.id)}
+                      onDragOver={(e) => {
+                        if (!onReorderSummaries || !draggingSumId || draggingSumId === s.id) return;
+                        e.preventDefault();
+                        setDragOverSumId(s.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverSumId === s.id) setDragOverSumId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (draggingSumId) dropSummaryOnto(draggingSumId, s.id);
+                        setDraggingSumId(null);
+                        setDragOverSumId(null);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingSumId(null);
+                        setDragOverSumId(null);
+                      }}
+                      style={cardStyle}
+                      className={`rounded-2xl border overflow-hidden flex flex-col transition-all ${cardSurfaceClass} ${
+                        s.width === 'full' ? 'xl:col-span-2' : ''
+                      } ${isDragOver ? 'ring-2 ring-[var(--accent)] ring-offset-1' : ''} ${
+                        draggingSumId === s.id ? 'opacity-60' : ''
+                      }`}
                     >
-                      <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                            <h3 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
-                              {s.title}
-                            </h3>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)] mt-0.5">
-                            <span>{lib?.name || 'Unknown library'}</span>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" />
-                              {REFRESH_LABELS[s.refreshSchedule] || 'Manual only'}
+                      <div
+                        className={`${isCompact ? 'px-3 py-2' : 'px-4 py-3'} border-b flex items-start justify-between gap-2 ${
+                          isDarkCard ? 'border-[#1e293b]' : 'border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-start gap-1.5">
+                          {onReorderSummaries && summaries.length > 1 && (
+                            <span
+                              className={`mt-0.5 cursor-grab active:cursor-grabbing shrink-0 ${
+                                isDarkCard ? 'text-[#64748b]' : 'text-[var(--text-faint)]'
+                              }`}
+                              title="Drag to reorder summary card"
+                            >
+                              <GripVertical className="w-3.5 h-3.5" />
                             </span>
-                            {s.lastRefreshedAt && (
-                              <>
-                                <span>·</span>
-                                <span>Updated {new Date(s.lastRefreshedAt).toLocaleString()}</span>
-                              </>
-                            )}
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: accent }} />
+                              <h3 className={`${isCompact ? 'text-[13px]' : 'text-[14px]'} font-semibold truncate`}>
+                                {s.title}
+                              </h3>
+                            </div>
+                            <div
+                              className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] mt-0.5 ${
+                                isDarkCard ? 'text-[#94a3b8]' : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              <span>{libName}</span>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {REFRESH_LABELS[s.refreshSchedule] || 'Manual only'}
+                              </span>
+                              {s.lastRefreshedAt && (
+                                <>
+                                  <span>·</span>
+                                  <span>Updated {new Date(s.lastRefreshedAt).toLocaleString()}</span>
+                                </>
+                              )}
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {onReorderSummaries && summaries.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveSummaryByOffset(s.id, -1)}
+                                className={`p-1 rounded-md disabled:opacity-30 cursor-pointer ${
+                                  isDarkCard
+                                    ? 'text-[#94a3b8] hover:bg-[#1e293b]'
+                                    : 'text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                                }`}
+                                title="Move earlier"
+                                aria-label="Move summary card earlier"
+                              >
+                                <ArrowLeft className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === summaries.length - 1}
+                                onClick={() => moveSummaryByOffset(s.id, 1)}
+                                className={`p-1 rounded-md disabled:opacity-30 cursor-pointer ${
+                                  isDarkCard
+                                    ? 'text-[#94a3b8] hover:bg-[#1e293b]'
+                                    : 'text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                                }`}
+                                title="Move later"
+                                aria-label="Move summary card later"
+                              >
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                           {onRefreshSummary && (
                             <button
                               type="button"
                               disabled={isRefreshing || !isOnline}
                               onClick={() => void onRefreshSummary(s.id)}
-                              className="h-7 px-2 rounded-md border border-[var(--border-default)] text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 inline-flex items-center gap-1 cursor-pointer"
+                              className={`h-7 px-2 rounded-md border text-[11.5px] font-medium disabled:opacity-45 inline-flex items-center gap-1 cursor-pointer ${
+                                isDarkCard
+                                  ? 'border-[#334155] text-[#e2e8f0] hover:bg-[#1e293b]'
+                                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                              }`}
                               title={!isOnline ? 'Offline — connect to refresh summary' : 'Refresh AI summary'}
                             >
                               {isRefreshing ? (
-                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                                <Loader2 className="w-3 h-3 animate-spin" style={{ color: accent }} />
                               ) : (
                                 <RefreshCw className="w-3 h-3" />
                               )}
@@ -594,8 +868,12 @@ export function DashboardView({
                             <button
                               type="button"
                               onClick={() => openEditSummaryModal(s)}
-                              className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                              title="Edit summary card"
+                              className={`p-1.5 rounded-md cursor-pointer ${
+                                isDarkCard
+                                  ? 'text-[#94a3b8] hover:text-white hover:bg-[#1e293b]'
+                                  : 'text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                              }`}
+                              title="Edit & style summary card"
                               aria-label="Edit summary card"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -605,7 +883,11 @@ export function DashboardView({
                             <button
                               type="button"
                               onClick={() => onDeleteSummary(s.id)}
-                              className="p-1.5 rounded-md text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                              className={`p-1.5 rounded-md cursor-pointer ${
+                                isDarkCard
+                                  ? 'text-[#94a3b8] hover:text-rose-400 hover:bg-rose-500/15'
+                                  : 'text-[var(--text-faint)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]'
+                              }`}
                               title="Delete summary card"
                               aria-label="Delete summary card"
                             >
@@ -615,23 +897,61 @@ export function DashboardView({
                         </div>
                       </div>
 
-                      <div className="px-4 py-3.5 text-[13px] text-[var(--text-primary)] flex-1">
+                      <div className={`${isCompact ? 'px-3 py-2 text-[12px]' : 'px-4 py-3.5 text-[13px]'} flex-1`}>
                         {isRefreshing && !s.summaryText ? (
-                          <div className="flex items-center gap-2 text-[var(--text-muted)] py-3">
-                            <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                          <div className={`flex items-center gap-2 py-3 ${isDarkCard ? 'text-[#94a3b8]' : 'text-[var(--text-muted)]'}`}>
+                            <Loader2 className="w-4 h-4 animate-spin" style={{ color: accent }} />
                             Generating AI summary...
                           </div>
                         ) : s.summaryText ? (
                           <MarkdownRenderer content={s.summaryText} />
                         ) : (
-                          <p className="text-[12.5px] text-[var(--text-muted)] italic">
+                          <p className={`text-[12.5px] italic ${isDarkCard ? 'text-[#94a3b8]' : 'text-[var(--text-muted)]'}`}>
                             No summary generated yet. {isOnline ? 'Click Refresh to generate.' : 'Connect to the internet and click Refresh.'}
                           </p>
                         )}
                       </div>
 
-                      <div className="px-4 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[11px] text-[var(--text-muted)] truncate">
-                        Prompt: {s.prompt}
+                      <div
+                        className={`${isCompact ? 'px-3 py-1.5' : 'px-4 py-2'} border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                          isDarkCard
+                            ? 'border-[#1e293b] bg-[#020617]/50 text-[#94a3b8]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <span className="truncate max-w-[60%]">Prompt: {s.prompt}</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopySummaryMd(s, libName)}
+                            className={`px-2 py-0.5 rounded inline-flex items-center gap-1 font-medium cursor-pointer ${
+                              isDarkCard ? 'hover:bg-[#1e293b] text-[#cbd5e1]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                            }`}
+                            title="Copy summary as Markdown"
+                          >
+                            <Copy className="w-3 h-3" /> MD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadSummaryHtml(s, libName)}
+                            className={`px-2 py-0.5 rounded inline-flex items-center gap-1 font-medium cursor-pointer ${
+                              isDarkCard ? 'hover:bg-[#1e293b] text-[#cbd5e1]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                            }`}
+                            title="Download styled HTML report"
+                          >
+                            <Download className="w-3 h-3" /> HTML
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleShareSummary(s, libName)}
+                            className={`px-2 py-0.5 rounded inline-flex items-center gap-1 font-medium cursor-pointer ${
+                              isDarkCard ? 'hover:bg-[#1e293b] text-[#cbd5e1]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                            }`}
+                            title="Share summary"
+                          >
+                            <Share2 className="w-3 h-3" /> Share
+                          </button>
+                        </div>
                       </div>
                     </article>
                   );
@@ -1093,6 +1413,74 @@ export function DashboardView({
                 <p className="mt-1 text-[11px] text-[var(--text-muted)]">
                   Summaries always stay cached for offline viewing and refresh automatically based on your choice.
                 </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                    Card width
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['half', 'full'] as const).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => setSumWidth(w)}
+                        className={`h-8 rounded-lg border text-[12px] font-medium cursor-pointer ${
+                          sumWidth === w
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                            : 'bg-[var(--bg-canvas)] border-[var(--border-default)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {w === 'half' ? 'Half Width' : 'Full Width'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                    Style preset
+                  </label>
+                  <select
+                    value={sumStylePreset}
+                    onChange={(e) => setSumStylePreset(e.target.value as DashboardSummaryStylePreset)}
+                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  >
+                    {SUMMARY_STYLE_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
+                  Accent color
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {SUMMARY_ACCENT_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setSumAccentColor(hex)}
+                      style={{ backgroundColor: hex }}
+                      aria-label={`Set accent color ${hex}`}
+                      className={`w-6 h-6 rounded-full cursor-pointer transition-transform ${
+                        sumAccentColor === hex ? 'ring-2 ring-offset-2 ring-[var(--accent)] scale-110' : 'opacity-85 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={sumAccentColor}
+                    onChange={(e) => setSumAccentColor(e.target.value)}
+                    aria-label="Custom accent color"
+                    className="w-7 h-6 rounded border border-[var(--border-default)] bg-transparent cursor-pointer p-0"
+                  />
+                </div>
               </div>
             </div>
 
