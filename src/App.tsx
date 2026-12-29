@@ -70,7 +70,7 @@ import {
 } from './types/database';
 import { INITIAL_LIBRARIES, INITIAL_RECORDS } from './data/initialWorkspace';
 import { LibraryTemplate } from './data/libraryTemplates';
-import { LibraryIcon } from './components/LibraryIcon';
+import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './components/LibraryIcon';
 import { WorkspacePage, WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { LibrariesHome } from './components/LibrariesHome';
 import {
@@ -2510,6 +2510,10 @@ export default function App() {
       recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: [] };
       setLibraries((prev) => [...prev, stamped]);
       setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: [] }));
+      const g = (stamped.group || '').trim();
+      if (g && g !== 'My Libraries') {
+        setCustomGroupNames((prev) => (prev.includes(g) ? prev : [...prev, g]));
+      }
       if (shouldNavigate) {
         setNewLibOpen(false);
         setNewLibTemplateId(null);
@@ -2965,20 +2969,9 @@ export default function App() {
           options: mergedOptions,
         };
       });
-      const allowedIcons = new Set<LibraryIconName>([
-        'building',
-        'users',
-        'checkSquare',
-        'clipboard',
-        'package',
-        'wallet',
-        'fileText',
-        'layers',
-        'calendar',
-        'briefcase',
-        'compass',
-        'bookmark',
-      ]);
+      const allowedIcons = new Set<LibraryIconName>(
+        LIBRARY_ICON_OPTIONS.map((opt) => opt.name)
+      );
       const icon: LibraryIconName = allowedIcons.has(input.icon as LibraryIconName)
         ? (input.icon as LibraryIconName)
         : 'layers';

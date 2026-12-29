@@ -3941,23 +3941,53 @@ export function FieldDesignerModal({
                 </div>
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1.5">
-                  Accent color
-                </label>
-                <div className="flex flex-wrap gap-2 items-center h-8">
-                  {LIBRARY_COLORS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => setDraftLib({ ...draftLib, color: hex })}
-                      className={`w-6 h-6 rounded-full ${
-                        draftLib.color === hex ? 'ring-2 ring-offset-2 ring-[var(--accent)]' : ''
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    >
-                      {draftLib.color === hex && <Check className="w-3.5 h-3.5 text-white mx-auto" />}
-                    </button>
-                  ))}
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+                    Accent color
+                  </label>
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase">
+                    {draftLib.color}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2 items-center">
+                  {LIBRARY_COLORS.map((hex) => {
+                    const active = draftLib.color.toLowerCase() === hex.toLowerCase();
+                    return (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setDraftLib({ ...draftLib, color: hex })}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer ${
+                          active ? 'ring-2 ring-offset-2 ring-[var(--accent)]' : 'hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                        title={hex}
+                      >
+                        {active && <Check className="w-3.5 h-3.5 text-white mx-auto" />}
+                      </button>
+                    );
+                  })}
+                  <label
+                    title="Pick any custom accent color"
+                    className={`relative h-6 px-2 rounded-full border flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+                      !LIBRARY_COLORS.some((h) => h.toLowerCase() === draftLib.color.toLowerCase())
+                        ? 'border-[var(--accent)] ring-2 ring-offset-1 ring-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
+                      style={{ backgroundColor: draftLib.color }}
+                    />
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      value={/^#[0-9a-f]{6}$/i.test(draftLib.color) ? draftLib.color : '#1d5ce0'}
+                      onChange={(e) => setDraftLib({ ...draftLib, color: e.target.value })}
+                      aria-label="Custom accent color picker"
+                      className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                    />
+                  </label>
                 </div>
               </div>
             </div>

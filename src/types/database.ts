@@ -97,7 +97,31 @@ export type LibraryIconName =
   | 'calendar'
   | 'briefcase'
   | 'compass'
-  | 'bookmark';
+  | 'bookmark'
+  | 'home'
+  | 'heart'
+  | 'star'
+  | 'shoppingCart'
+  | 'truck'
+  | 'wrench'
+  | 'cpu'
+  | 'globe'
+  | 'mapPin'
+  | 'camera'
+  | 'music'
+  | 'bookOpen'
+  | 'graduationCap'
+  | 'stethoscope'
+  | 'utensils'
+  | 'car'
+  | 'plane'
+  | 'shield'
+  | 'key'
+  | 'tag'
+  | 'clock'
+  | 'flame'
+  | 'leaf'
+  | 'database';
 
 export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'reports' | 'charts';
 
@@ -610,13 +634,21 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
 
 export const LIBRARY_COLORS = [
   '#1d5ce0', // Cobalt
-  '#0f766e', // Teal
   '#2563eb', // Royal
-  '#b45309', // Amber
-  '#be123c', // Rose
-  '#4f46e5', // Indigo
+  '#0284c7', // Sky
+  '#0f766e', // Teal
+  '#059669', // Emerald
   '#15803d', // Forest
+  '#65a30d', // Lime
+  '#b45309', // Amber
+  '#ea580c', // Orange
+  '#dc2626', // Crimson
+  '#be123c', // Rose
+  '#db2777', // Pink
+  '#9333ea', // Purple
+  '#4f46e5', // Indigo
   '#475467', // Slate
+  '#1f2937', // Charcoal
 ];
 
 export const CHOICE_DOT_COLORS: Record<string, string> = {
