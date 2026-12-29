@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.20';
+export const APP_VERSION = '3.21';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,6 +15,16 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
+    title: 'Advanced Automation Control Flow, REST APIs & Expressions',
+    description:
+      'Supercharge macros with If/Else branching, Loop/Iteration, Arithmetic operators, String/Number/Date methods, Custom Wait delays, Inputs/Outputs, Automated Email & SMS alerts, and REST API Webhooks.',
+  },
+  {
+    title: 'Universal "Not Contain" Filter & List Item Direction',
+    description:
+      'Filter tables and boards with new "Does not contain" criteria and configure list, single, or multi-select fields to display items from Start to End or Top to Bottom.',
+  },
+  {
     title: 'Workflow Automations & Macros',
     description:
       'Build Global, Library, or Field-level automations in Settings with a responsive step-by-step editor, conditions, chained actions, starter presets, execution logs, and full AI Assistant CRUD support.',
@@ -22,22 +32,12 @@ export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
     title: 'Universal Validation & Date/Time Min/Max',
     description:
-      'Add validation rules across all editable fields (equals, between, contains, regex, length, list matching, custom messages) plus min/max constraints for date, time, datetime, month, and week fields.',
+      'Add validation rules across all editable fields plus min/max constraints for date, time, datetime, month, and week fields.',
   },
   {
     title: 'Choice Defaults, Option Icons, Layouts & Hidden Form Fields',
     description:
       'Set optional default choices, pick icons next to list/status options, switch between Horizontal or Vertical option layouts, and hide internal fields from the entry form.',
-  },
-  {
-    title: 'Upgraded Schema Map & Expanded Templates',
-    description:
-      'Explore Orbit, Grid, and Grouped schema layouts with zoom, search, edge filters, SVG/JSON export, and jump-to-library, plus new library templates with optional sample records.',
-  },
-  {
-    title: 'AI Assistant Icon Picker & Automation Control',
-    description:
-      'Insert icons directly inside the AI Assistant prompt box and ask the assistant to create, edit, toggle, run, or delete your workflow automations and macros.',
   },
 ];
 
