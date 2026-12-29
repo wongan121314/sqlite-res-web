@@ -23,8 +23,11 @@ import { InfoTooltip } from './InfoTooltip';
 import {
   ChoiceDisplayAs,
   FIELD_PALETTE,
+  FIELD_VALIDATION_OP_OPTIONS,
   FieldDef,
   FieldPaletteItem,
+  FieldValidationOp,
+  FieldValidationRule,
   FieldValueRule,
   LIBRARY_COLORS,
   LayoutContainerStyle,
@@ -46,6 +49,7 @@ import { hashLibraryPassword } from '../utils/security';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
 import { VisualStyleEditor } from './VisualStyleEditor';
 import { FORMULA_FUNCTION_GROUPS } from '../utils/safeFormula';
+import { IconTilePicker } from './IconTilePicker';
 
 interface FieldDesignerModalProps {
   library: LibraryDef;
@@ -740,6 +744,18 @@ export function FieldDesignerModal({
                             <span>Show in Card</span>
                             <InfoTooltip text="Displays this field inside Card/Gallery and Kanban cards." />
                           </label>
+                          <label className="flex items-center gap-2 cursor-pointer col-span-2">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.hiddenInForm)}
+                              onChange={(e) =>
+                                updateField(selectedField.id, { hiddenInForm: e.target.checked })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Hide in Entry Form</span>
+                            <InfoTooltip text="Hides this field when creating or editing records in the form drawer (values remain visible in Table/Card/SQL/Automations)." />
+                          </label>
                           <label className="flex items-center gap-2 cursor-pointer col-span-2 pt-1 border-t border-[var(--border-subtle)]">
                             <input
                               type="checkbox"
@@ -1152,36 +1168,57 @@ export function FieldDesignerModal({
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                         {selectedField.type === 'list' ? 'List Items & Display' : 'Choices & Display'}
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                          Show as
-                        </label>
-                        <select
-                          value={selectedField.options?.choiceDisplayAs || 'default'}
-                          onChange={(e) => {
-                            const val = e.target.value as ChoiceDisplayAs;
-                            updateFieldOptions(selectedField.id, {
-                              choiceDisplayAs: val,
-                              ...(selectedField.type === 'select'
-                                ? { displayMode: val === 'radio' ? 'radio' : 'dropdown' }
-                                : {}),
-                            });
-                          }}
-                          className={INPUT_SM}
-                        >
-                          <option value="default">Default</option>
-                          {selectedField.type === 'select' && (
-                            <>
-                              <option value="select">Dropdown selector</option>
-                              <option value="combobox">Combobox (searchable / custom)</option>
-                            </>
-                          )}
-                          <option value="radio">Radio buttons</option>
-                          <option value="checkbox">Checkboxes</option>
-                          <option value="switch">Switches / toggles</option>
-                          <option value="pills">Styled pills / chips</option>
-                          <option value="list">List items</option>
-                        </select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Show as
+                          </label>
+                          <select
+                            value={selectedField.options?.choiceDisplayAs || 'default'}
+                            onChange={(e) => {
+                              const val = e.target.value as ChoiceDisplayAs;
+                              updateFieldOptions(selectedField.id, {
+                                choiceDisplayAs: val,
+                                ...(selectedField.type === 'select'
+                                  ? { displayMode: val === 'radio' ? 'radio' : 'dropdown' }
+                                  : {}),
+                              });
+                            }}
+                            className={INPUT_SM}
+                          >
+                            <option value="default">Default</option>
+                            {selectedField.type === 'select' && (
+                              <>
+                                <option value="select">Dropdown selector</option>
+                                <option value="combobox">Combobox (searchable / custom)</option>
+                              </>
+                            )}
+                            <option value="radio">Radio buttons</option>
+                            <option value="checkbox">Checkboxes</option>
+                            <option value="switch">Switches / toggles</option>
+                            <option value="pills">Styled pills / chips</option>
+                            <option value="list">List items</option>
+                          </select>
+                        </div>
+                        {selectedField.type !== 'list' && (
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Options layout
+                            </label>
+                            <select
+                              value={selectedField.options?.choiceLayout || 'vertical'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  choiceLayout: e.target.value as 'vertical' | 'horizontal',
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="vertical">Vertical stack</option>
+                              <option value="horizontal">Horizontal wrap</option>
+                            </select>
+                          </div>
+                        )}
                       </div>
                       <div>
                         <label className="block text-[11px] text-[var(--text-muted)] mb-1">
@@ -1206,6 +1243,63 @@ export function FieldDesignerModal({
                         />
                       </div>
 
+                      {/* Optional Default Choice(s) */}
+                      {(selectedField.options?.choices || []).length > 0 && (
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] text-[var(--text-muted)]">
+                            {['multiselect', 'checkbox_group', 'list'].includes(selectedField.type)
+                              ? 'Optional default option(s) for new records'
+                              : 'Optional default option for new records'}
+                          </label>
+                          {['multiselect', 'checkbox_group', 'list'].includes(selectedField.type) ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {(selectedField.options?.choices || []).map((opt) => {
+                                const current = selectedField.options?.defaultChoices || [];
+                                const active = current.includes(opt);
+                                return (
+                                  <button
+                                    key={`def-${opt}`}
+                                    type="button"
+                                    onClick={() => {
+                                      const next = active
+                                        ? current.filter((x) => x !== opt)
+                                        : [...current, opt];
+                                      updateFieldOptions(selectedField.id, { defaultChoices: next });
+                                    }}
+                                    className={`px-2 py-1 rounded-md border text-[11.5px] font-medium cursor-pointer transition-colors ${
+                                      active
+                                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                                    }`}
+                                  >
+                                    {selectedField.options?.choiceIcons?.[opt] ? `${selectedField.options.choiceIcons[opt]} ` : ''}
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <select
+                              value={selectedField.options?.defaultChoice || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  defaultChoice: e.target.value || undefined,
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="">No default (empty)</option>
+                              {(selectedField.options?.choices || []).map((opt) => (
+                                <option key={`def-${opt}`} value={opt}>
+                                  {selectedField.options?.choiceIcons?.[opt] ? `${selectedField.options.choiceIcons[opt]} ` : ''}
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      )}
+
                       <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
                         <input
                           type="checkbox"
@@ -1225,15 +1319,16 @@ export function FieldDesignerModal({
                         <InfoTooltip text="When enabled, users can type and add new options right inside the record form; newly created options are saved to this field for reuse." />
                       </label>
 
-                      {/* Per-option styling */}
+                      {/* Per-option icon & styling */}
                       {(selectedField.options?.choices || []).length > 0 && (
                         <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
                           <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                            Per-Item Styling
+                            Per-Item Icon &amp; Styling
                           </div>
-                          <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
+                          <div className="space-y-2 max-h-[290px] overflow-y-auto pr-0.5">
                             {(selectedField.options?.choices || []).map((opt) => {
                               const itemStyle = selectedField.options?.choiceItemStyles?.[opt] || {};
+                              const itemIcon = selectedField.options?.choiceIcons?.[opt] || '';
                               return (
                                 <details
                                   key={opt}
@@ -1241,20 +1336,54 @@ export function FieldDesignerModal({
                                 >
                                   <summary className="cursor-pointer text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-between gap-2">
                                     <span className="inline-flex items-center gap-2 truncate">
-                                      <span
-                                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/10"
-                                        style={{
-                                          backgroundColor:
-                                            itemStyle.bgColor ||
-                                            selectedField.options?.choiceColors?.[opt] ||
-                                            '#94a3b8',
-                                        }}
-                                      />
+                                      {itemIcon ? (
+                                        <span className="text-[14px] leading-none shrink-0">{itemIcon}</span>
+                                      ) : (
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/10"
+                                          style={{
+                                            backgroundColor:
+                                              itemStyle.bgColor ||
+                                              selectedField.options?.choiceColors?.[opt] ||
+                                              '#94a3b8',
+                                          }}
+                                        />
+                                      )}
                                       <span className="truncate">{opt}</span>
                                     </span>
-                                    <span className="text-[10.5px] text-[var(--text-muted)]">Style</span>
+                                    <span className="text-[10.5px] text-[var(--text-muted)]">Icon &amp; Style</span>
                                   </summary>
-                                  <div className="pt-2.5">
+                                  <div className="pt-2.5 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[11px] text-[var(--text-muted)]">Option icon</span>
+                                      <div className="flex items-center gap-1.5">
+                                        {itemIcon && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const next = { ...(selectedField.options?.choiceIcons || {}) };
+                                              delete next[opt];
+                                              updateFieldOptions(selectedField.id, { choiceIcons: next });
+                                            }}
+                                            className="h-7 px-2 rounded-md border border-[var(--border-default)] text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                          >
+                                            Clear ({itemIcon})
+                                          </button>
+                                        )}
+                                        <IconTilePicker
+                                          size="sm"
+                                          title={`Pick icon for "${opt}"`}
+                                          onPick={(glyph) =>
+                                            updateFieldOptions(selectedField.id, {
+                                              choiceIcons: {
+                                                ...(selectedField.options?.choiceIcons || {}),
+                                                [opt]: glyph,
+                                              },
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    </div>
                                     <VisualStyleEditor
                                       title=""
                                       compact
@@ -1756,6 +1885,48 @@ export function FieldDesignerModal({
                           </button>
                         </div>
 
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Default stage
+                            </label>
+                            <select
+                              value={selectedField.options?.defaultChoice || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  defaultChoice: e.target.value || undefined,
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="">No default</option>
+                              {stages.map((st) => (
+                                <option key={st.label} value={st.label}>
+                                  {selectedField.options?.choiceIcons?.[st.label] ? `${selectedField.options.choiceIcons[st.label]} ` : ''}
+                                  {st.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Layout
+                            </label>
+                            <select
+                              value={selectedField.options?.choiceLayout || 'horizontal'}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  choiceLayout: e.target.value as 'horizontal' | 'vertical',
+                                })
+                              }
+                              className={INPUT_SM}
+                            >
+                              <option value="horizontal">Horizontal wrap</option>
+                              <option value="vertical">Vertical stack</option>
+                            </select>
+                          </div>
+                        </div>
+
                         <div className="space-y-1.5">
                           {stages.map((st, idx) => (
                             <div key={`stage-${idx}`} className="flex items-center gap-1.5">
@@ -1769,6 +1940,18 @@ export function FieldDesignerModal({
                                 }
                                 className="w-7 h-7 rounded border border-[var(--border-default)] bg-transparent cursor-pointer shrink-0"
                                 title="Stage color"
+                              />
+                              <IconTilePicker
+                                size="sm"
+                                title={`Pick icon for "${st.label}"`}
+                                onPick={(glyph) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    choiceIcons: {
+                                      ...(selectedField.options?.choiceIcons || {}),
+                                      [st.label]: glyph,
+                                    },
+                                  })
+                                }
                               />
                               <input
                                 type="text"
@@ -2260,6 +2443,62 @@ export function FieldDesignerModal({
                             )}
                           </>
                         )}
+                      </div>
+
+                      {/* Min / Max constraints for Date & Time fields */}
+                      <div className="pt-2 border-t border-[var(--border-subtle)] grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            {selectedField.type === 'time' ? 'Earliest time (Min)' : 'Minimum date'}
+                          </label>
+                          <input
+                            type={
+                              selectedField.type === 'datetime'
+                                ? 'datetime-local'
+                                : selectedField.type
+                            }
+                            value={
+                              selectedField.type === 'time'
+                                ? selectedField.options?.minTime || ''
+                                : selectedField.options?.minDate || ''
+                            }
+                            onChange={(e) =>
+                              updateFieldOptions(
+                                selectedField.id,
+                                selectedField.type === 'time'
+                                  ? { minTime: e.target.value || undefined }
+                                  : { minDate: e.target.value || undefined }
+                              )
+                            }
+                            className={`${INPUT_SM} font-mono text-[11.5px]`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            {selectedField.type === 'time' ? 'Latest time (Max)' : 'Maximum date'}
+                          </label>
+                          <input
+                            type={
+                              selectedField.type === 'datetime'
+                                ? 'datetime-local'
+                                : selectedField.type
+                            }
+                            value={
+                              selectedField.type === 'time'
+                                ? selectedField.options?.maxTime || ''
+                                : selectedField.options?.maxDate || ''
+                            }
+                            onChange={(e) =>
+                              updateFieldOptions(
+                                selectedField.id,
+                                selectedField.type === 'time'
+                                  ? { maxTime: e.target.value || undefined }
+                                  : { maxDate: e.target.value || undefined }
+                              )
+                            }
+                            className={`${INPUT_SM} font-mono text-[11.5px]`}
+                          />
+                        </div>
                       </div>
                     </div>
                   )}
@@ -3370,6 +3609,151 @@ export function FieldDesignerModal({
                           )}
                         </div>
                       )}
+
+                      {/* Universal Validity / Validation Rules (ALL editable field types) */}
+                      {!['formula', 'lookup', 'rollup'].includes(selectedField.type) && (() => {
+                        const rules: FieldValidationRule[] = selectedField.options?.validationRules || [];
+                        const setRules = (next: FieldValidationRule[]) =>
+                          updateFieldOptions(selectedField.id, { validationRules: next });
+                        return (
+                          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                                Validity / Validation Rules
+                                <InfoTooltip text="Add one or more validation rules (between, min/max, contains, regex pattern, length, allowed list, and more). Checked live in forms and on save." />
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRules([
+                                    ...rules,
+                                    { id: uid('val'), op: 'contains', value: '', message: '' },
+                                  ])
+                                }
+                                className="h-6 px-2 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" /> Add rule
+                              </button>
+                            </div>
+                            {rules.length === 0 ? (
+                              <p className="text-[11.5px] text-[var(--text-faint)]">
+                                No custom validity rules yet. Add rules for ranges, comparisons, text checks, or regex patterns.
+                              </p>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {rules.map((rule, rIdx) => {
+                                  const meta =
+                                    FIELD_VALIDATION_OP_OPTIONS.find((o) => o.op === rule.op) ||
+                                    FIELD_VALIDATION_OP_OPTIONS[0];
+                                  return (
+                                    <div
+                                      key={rule.id || rIdx}
+                                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2"
+                                    >
+                                      <div className="flex items-center gap-1.5">
+                                        <select
+                                          value={rule.op}
+                                          onChange={(e) => {
+                                            const op = e.target.value as FieldValidationOp;
+                                            setRules(
+                                              rules.map((r, i) => (i === rIdx ? { ...r, op } : r))
+                                            );
+                                          }}
+                                          className={`${INPUT_SM} flex-1 min-w-0`}
+                                        >
+                                          {FIELD_VALIDATION_OP_OPTIONS.map((opt) => (
+                                            <option key={opt.op} value={opt.op}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <button
+                                          type="button"
+                                          onClick={() => setRules(rules.filter((_, i) => i !== rIdx))}
+                                          className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+                                          aria-label="Remove rule"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                      {meta.needsValue && (
+                                        <div className={meta.needsValue2 ? 'grid grid-cols-2 gap-1.5' : ''}>
+                                          <input
+                                            type="text"
+                                            value={rule.value || ''}
+                                            onChange={(e) =>
+                                              setRules(
+                                                rules.map((r, i) =>
+                                                  i === rIdx ? { ...r, value: e.target.value } : r
+                                                )
+                                              )
+                                            }
+                                            placeholder={
+                                              meta.needsValue2
+                                                ? 'Min / From'
+                                                : meta.hint || 'Value'
+                                            }
+                                            className={`${INPUT_SM} font-mono text-[11.5px]`}
+                                          />
+                                          {meta.needsValue2 && (
+                                            <input
+                                              type="text"
+                                              value={rule.value2 || ''}
+                                              onChange={(e) =>
+                                                setRules(
+                                                  rules.map((r, i) =>
+                                                    i === rIdx ? { ...r, value2: e.target.value } : r
+                                                  )
+                                                )
+                                              }
+                                              placeholder="Max / To"
+                                              className={`${INPUT_SM} font-mono text-[11.5px]`}
+                                            />
+                                          )}
+                                        </div>
+                                      )}
+                                      <div className="flex items-center gap-2">
+                                        <input
+                                          type="text"
+                                          value={rule.message || ''}
+                                          onChange={(e) =>
+                                            setRules(
+                                              rules.map((r, i) =>
+                                                i === rIdx ? { ...r, message: e.target.value } : r
+                                              )
+                                            )
+                                          }
+                                          placeholder="Optional custom error message..."
+                                          className={`${INPUT_SM} flex-1 min-w-0`}
+                                        />
+                                        {['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with', 'regex', 'in_list', 'not_in_list'].includes(rule.op) && (
+                                          <label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] shrink-0 cursor-pointer" title="Case-sensitive">
+                                            <input
+                                              type="checkbox"
+                                              checked={Boolean(rule.caseSensitive)}
+                                              onChange={(e) =>
+                                                setRules(
+                                                  rules.map((r, i) =>
+                                                    i === rIdx
+                                                      ? { ...r, caseSensitive: e.target.checked }
+                                                      : r
+                                                  )
+                                                )
+                                              }
+                                              className="accent-[var(--accent)]"
+                                            />
+                                            Aa
+                                          </label>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {['text', 'email', 'tel', 'url'].includes(selectedField.type) && (
                         <div className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3">

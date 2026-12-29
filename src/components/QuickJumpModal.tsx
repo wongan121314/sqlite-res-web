@@ -20,6 +20,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   DashboardSummaryDef,
@@ -31,7 +32,7 @@ import type { SavedChartDef } from './LibraryChartsPanel';
 import type { WorkspacePage } from './WorkspaceSidebar';
 import { LibraryIcon } from './LibraryIcon';
 
-type QuickJumpSettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
+type QuickJumpSettingsTab = 'libraries' | 'automations' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
 
 interface QuickJumpItem {
   id: string;
@@ -138,6 +139,14 @@ export function QuickJumpModal({
         subtitle: 'Ask questions or create libraries & entries',
         icon: <Bot className="w-4 h-4 text-[var(--accent)]" />,
         onSelect: () => onNavigate('assistant'),
+      },
+      {
+        id: 'set:automations',
+        category: 'Settings',
+        title: 'Workflow Automations & Macros',
+        subtitle: 'Create, run, and manage automated workflows',
+        icon: <Zap className="w-4 h-4 text-amber-500" />,
+        onSelect: () => onOpenSettingsTab('automations'),
       },
       {
         id: 'set:schema_map',

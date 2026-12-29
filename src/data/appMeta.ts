@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.19';
+export const APP_VERSION = '3.20';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,29 +15,29 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
-    title: 'Global Quick-Jump (Ctrl+K) & Due-Date Reminders',
+    title: 'Workflow Automations & Macros',
     description:
-      'Press Ctrl+K / Cmd+K to jump straight to any library, record, chart, AI summary, or Settings tab, and monitor overdue or upcoming dates in the sidebar Reminders bell.',
+      'Build Global, Library, or Field-level automations in Settings with a responsive step-by-step editor, conditions, chained actions, starter presets, execution logs, and full AI Assistant CRUD support.',
   },
   {
-    title: 'Bulk Edit in Table & Gallery Views',
+    title: 'Universal Validation & Date/Time Min/Max',
     description:
-      'Select multiple rows and update any editable field (Status, Priority, Date, Boolean, Number, Text, and more) in one click.',
+      'Add validation rules across all editable fields (equals, between, contains, regex, length, list matching, custom messages) plus min/max constraints for date, time, datetime, month, and week fields.',
   },
   {
-    title: 'Schema Map in Settings',
+    title: 'Choice Defaults, Option Icons, Layouts & Hidden Form Fields',
     description:
-      'Inspect an interactive visual map of how your libraries connect via Relation, Lookup, Rollup, and Subform fields.',
+      'Set optional default choices, pick icons next to list/status options, switch between Horizontal or Vertical option layouts, and hide internal fields from the entry form.',
   },
   {
-    title: 'Shareable, Stylable & Reorderable AI Summary Cards',
+    title: 'Upgraded Schema Map & Expanded Templates',
     description:
-      'Drag or nudge AI summary cards to reorder them, switch between Half/Full width, apply style presets and accent colors, and copy or export styled HTML reports.',
+      'Explore Orbit, Grid, and Grouped schema layouts with zoom, search, edge filters, SVG/JSON export, and jump-to-library, plus new library templates with optional sample records.',
   },
   {
-    title: 'Full Field & Property Knowledge in AI Assistant',
+    title: 'AI Assistant Icon Picker & Automation Control',
     description:
-      'The AI Assistant now understands every Fieldbase field type and configuration option and can both add and edit existing fields with properties.',
+      'Insert icons directly inside the AI Assistant prompt box and ask the assistant to create, edit, toggle, run, or delete your workflow automations and macros.',
   },
 ];
 

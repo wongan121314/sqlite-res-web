@@ -50,6 +50,8 @@ import {
 import { ShareLibraryModal } from './components/ShareLibraryModal';
 import { LibraryCommentsModal } from './components/LibraryCommentsModal';
 import {
+  AutomationDef,
+  AutomationLogEntry,
   CellValue,
   DashboardSummaryDef,
   DashboardSummaryRefresh,
@@ -105,6 +107,12 @@ import { SidebarResizeWrapper } from './components/SidebarResizeWrapper';
 import { QuickJumpModal } from './components/QuickJumpModal';
 import { RemindersModal, computeWorkspaceReminders } from './components/RemindersModal';
 import { requestAssistant } from './services/aiClient';
+import {
+  AutomationCallbacks,
+  AutomationEvent,
+  executeAutomation,
+  runMatchingAutomations,
+} from './services/automationEngine';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -209,7 +217,7 @@ export default function App() {
   // Navigation & UI state
   const [activePage, setActivePage] = useState<WorkspacePage>(getInitialPageFromUrl);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance'
+    'libraries' | 'automations' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance'
   >('libraries');
   const [settingsKey, setSettingsKey] = useState(0);
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
@@ -247,6 +255,12 @@ export default function App() {
   );
   const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() =>
     loadLocalJson<RecycleBinItem[]>(STORAGE_KEYS.recycleBin, [])
+  );
+  const [automations, setAutomations] = useState<AutomationDef[]>(() =>
+    loadLocalJson<AutomationDef[]>(STORAGE_KEYS.automations, [])
+  );
+  const [automationLogs, setAutomationLogs] = useState<AutomationLogEntry[]>(() =>
+    loadLocalJson<AutomationLogEntry[]>(STORAGE_KEYS.automationLogs, [])
   );
   const [refreshingSummaryIds, setRefreshingSummaryIds] = useState<string[]>([]);
 
@@ -358,6 +372,8 @@ export default function App() {
   const dashboardSummariesRef = useRef(dashboardSummaries);
   const fbUserRef = useRef(fbUser);
   const ownedSharedIdsRef = useRef(ownedSharedIds);
+  const automationsRef = useRef(automations);
+  const sessionAutomationsFiredRef = useRef(false);
 
   librariesRef.current = libraries;
   recordsByLibraryRef.current = recordsByLibrary;
@@ -372,6 +388,7 @@ export default function App() {
   dashboardSummariesRef.current = dashboardSummaries;
   fbUserRef.current = fbUser;
   ownedSharedIdsRef.current = ownedSharedIds;
+  automationsRef.current = automations;
 
   const persistPendingSync = useCallback((next: PendingSyncState | null) => {
     pendingSyncRef.current = next;
@@ -570,6 +587,12 @@ export default function App() {
   useEffect(() => {
     saveLocalJson(STORAGE_KEYS.recycleBin, recycleBin.slice(0, 100));
   }, [recycleBin]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.automations, automations);
+  }, [automations]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.automationLogs, automationLogs.slice(0, 120));
+  }, [automationLogs]);
 
   // Persist full snapshot to IndexedDB on any non-record state change (libraries, charts, backups, inline edits)
   useEffect(() => {
@@ -1838,6 +1861,7 @@ export default function App() {
     const now = new Date().toISOString();
     const prevRecords = recordsByLibraryRef.current;
     const current = prevRecords[libraryId] || [];
+    const prevRow = !isNew && existingId ? current.find((r) => r.__id === existingId) || null : null;
     const savedRow: RecordRow =
       isNew || !existingId
         ? ({
@@ -1847,7 +1871,7 @@ export default function App() {
             ...cleanDraft,
           } as RecordRow)
         : ({
-            ...(current.find((r) => r.__id === existingId) || { __id: existingId, __createdAt: now }),
+            ...(prevRow || { __id: existingId, __createdAt: now }),
             ...cleanDraft,
             __updatedAt: now,
           } as RecordRow);
@@ -2003,6 +2027,20 @@ export default function App() {
       }
     }
 
+    const changedKeys =
+      isNew || !existingId
+        ? Object.keys(cleanDraft)
+        : Object.keys(cleanDraft).filter(
+            (k) => JSON.stringify(prevRow?.[k]) !== JSON.stringify(savedRow[k])
+          );
+    fireAutomationEvent({
+      trigger: isNew || !existingId ? 'record_created' : 'record_updated',
+      libraryId,
+      record: savedRow,
+      prevRecord: prevRow,
+      changedKeys,
+    });
+
     return { ok: true, recordId: savedRow.__id };
   };
 
@@ -2047,14 +2085,26 @@ export default function App() {
     const now = new Date().toISOString();
     const applyUpdate = (val: CellValue) => {
       const existingRow = (recordsByLibraryRef.current[libraryId] || []).find((r) => r.__id === rowId);
+      const nextRow: RecordRow | null = existingRow
+        ? { ...existingRow, [fieldKey]: val, __updatedAt: now }
+        : null;
       setRecordsByLibrary((prev) => ({
         ...prev,
         [libraryId]: (prev[libraryId] || []).map((r) =>
           r.__id === rowId ? { ...r, [fieldKey]: val, __updatedAt: now } : r
         ),
       }));
-      if (existingRow && fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
-        void updateSharedRecord(fbUser, libraryId, { ...existingRow, [fieldKey]: val, __updatedAt: now }).catch(() => {});
+      if (nextRow && fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
+        void updateSharedRecord(fbUser, libraryId, nextRow).catch(() => {});
+      }
+      if (nextRow) {
+        fireAutomationEvent({
+          trigger: 'record_updated',
+          libraryId,
+          record: nextRow,
+          prevRecord: existingRow || null,
+          changedKeys: [fieldKey],
+        });
       }
     };
     if (isMediaAsset(value)) {
@@ -2237,6 +2287,14 @@ export default function App() {
       setRecycleBin((prev) => [binEntry, ...prev].slice(0, 100));
     }
     setFavorites((prev) => prev.filter((f) => !(f.libraryId === libraryId && f.recordId === recordId)));
+    if (prevParentRow) {
+      fireAutomationEvent({
+        trigger: 'record_deleted',
+        libraryId,
+        record: prevParentRow,
+        prevRecord: prevParentRow,
+      });
+    }
     setDrawerState(null);
     showToast('Moved record to Recycle Bin');
   };
@@ -2500,10 +2558,246 @@ export default function App() {
     logActivity('import', `Imported ${built.length} records into ${libName}`);
   };
 
+  /* ---- Workflow Automations / Macros Engine & CRUD ---- */
+
+  const buildAutomationCallbacks = useCallback((): AutomationCallbacks => {
+    return {
+      getLibraries: () => librariesRef.current,
+      getAutomations: () => automationsRef.current,
+      getRecord: (libId, recId) =>
+        (recordsByLibraryRef.current[libId] || []).find((r) => r.__id === recId),
+      updateRecordField: (libId, recId, fieldKey, value) => {
+        const now = new Date().toISOString();
+        const prevRows = recordsByLibraryRef.current[libId] || [];
+        const updatedRows = prevRows.map((r) =>
+          r.__id === recId ? { ...r, [fieldKey]: value, __updatedAt: now } : r
+        );
+        recordsByLibraryRef.current = {
+          ...recordsByLibraryRef.current,
+          [libId]: updatedRows,
+        };
+        setRecordsByLibrary((prev) => ({
+          ...prev,
+          [libId]: (prev[libId] || []).map((r) =>
+            r.__id === recId ? { ...r, [fieldKey]: value, __updatedAt: now } : r
+          ),
+        }));
+      },
+      createRecord: (libId, values) => {
+        const now = new Date().toISOString();
+        const newRow: RecordRow = {
+          __id: uid('rec'),
+          __createdAt: now,
+          __updatedAt: now,
+          ...values,
+        };
+        const prevRows = recordsByLibraryRef.current[libId] || [];
+        recordsByLibraryRef.current = {
+          ...recordsByLibraryRef.current,
+          [libId]: [newRow, ...prevRows],
+        };
+        setRecordsByLibrary((prev) => ({
+          ...prev,
+          [libId]: [newRow, ...(prev[libId] || [])],
+        }));
+        return newRow;
+      },
+      deleteRecord: (libId, recId) => {
+        const prevRows = recordsByLibraryRef.current[libId] || [];
+        const target = prevRows.find((r) => r.__id === recId);
+        const lib = librariesRef.current.find((l) => l.id === libId);
+        recordsByLibraryRef.current = {
+          ...recordsByLibraryRef.current,
+          [libId]: prevRows.filter((r) => r.__id !== recId),
+        };
+        setRecordsByLibrary((prev) => ({
+          ...prev,
+          [libId]: (prev[libId] || []).filter((r) => r.__id !== recId),
+        }));
+        setFavorites((prev) => prev.filter((f) => !(f.libraryId === libId && f.recordId === recId)));
+        if (lib && target) {
+          const binEntry: RecycleBinItem = {
+            id: uid('bin'),
+            kind: 'record',
+            deletedAt: new Date().toISOString(),
+            libraryId: libId,
+            libraryName: lib.name,
+            title: summarizeRecordTitle(lib, target),
+            record: target,
+          };
+          setRecycleBin((prev) => [binEntry, ...prev].slice(0, 100));
+        }
+      },
+      setFavorite: (libId, recId, fav) => {
+        setFavorites((prev) => {
+          const exists = prev.some((f) => f.libraryId === libId && f.recordId === recId);
+          if (fav && !exists) {
+            return [{ libraryId: libId, recordId: recId, addedAt: new Date().toISOString() }, ...prev];
+          }
+          if (!fav && exists) {
+            return prev.filter((f) => !(f.libraryId === libId && f.recordId === recId));
+          }
+          return prev;
+        });
+      },
+      notify: (msg) => showToast(msg),
+      recordRun: (autoId, log) => {
+        setAutomationLogs((prev) => [log, ...prev].slice(0, 120));
+        setAutomations((prev) =>
+          prev.map((a) =>
+            a.id === autoId
+              ? {
+                  ...a,
+                  lastRunAt: log.at,
+                  runCount: (a.runCount || 0) + 1,
+                }
+              : a
+          )
+        );
+      },
+    };
+  }, [showToast]);
+
+  const fireAutomationEvent = useCallback(
+    (event: AutomationEvent) => {
+      try {
+        runMatchingAutomations(event, buildAutomationCallbacks());
+      } catch {
+        // never crash primary UI flows from user automations
+      }
+    },
+    [buildAutomationCallbacks]
+  );
+
+  // Fire global app_opened and once-per-day scheduled_daily automations after hydration
+  useEffect(() => {
+    if (!isIdbHydrated || sessionAutomationsFiredRef.current) return;
+    sessionAutomationsFiredRef.current = true;
+    const timer = window.setTimeout(() => {
+      fireAutomationEvent({ trigger: 'app_opened' });
+      try {
+        const today = new Date().toISOString().slice(0, 10);
+        const nowHm = new Date().toTimeString().slice(0, 5);
+        const dailyKey = 'fb_v2_daily_auto_runs';
+        const ranMap = loadLocalJson<Record<string, string>>(dailyKey, {});
+        const cbs = buildAutomationCallbacks();
+        let changed = false;
+        automationsRef.current.forEach((a) => {
+          if (!a.enabled || a.trigger !== 'scheduled_daily') return;
+          if (ranMap[a.id] === today) return;
+          if (a.dailyTime && nowHm < a.dailyTime) return;
+          executeAutomation(
+            a,
+            { trigger: 'scheduled_daily', libraryId: a.libraryId || undefined },
+            cbs
+          );
+          ranMap[a.id] = today;
+          changed = true;
+        });
+        if (changed) saveLocalJson(dailyKey, ranMap);
+      } catch {
+        // ignore daily schedule errors
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [isIdbHydrated, fireAutomationEvent, buildAutomationCallbacks]);
+
+  const handleCreateAutomation = useCallback(
+    (auto: AutomationDef): { ok: boolean; error?: string } => {
+      const cleanName = (auto.name || '').trim();
+      if (!cleanName) return { ok: false, error: 'Automation name is required.' };
+      const now = new Date().toISOString();
+      const stamped: AutomationDef = {
+        ...auto,
+        id: auto.id || uid('auto'),
+        name: cleanName,
+        createdAt: auto.createdAt || now,
+        updatedAt: now,
+        runCount: auto.runCount || 0,
+      };
+      automationsRef.current = [stamped, ...automationsRef.current];
+      setAutomations((prev) => [stamped, ...prev]);
+      showToast(`Created automation "${stamped.name}"`);
+      return { ok: true };
+    },
+    [showToast]
+  );
+
+  const handleUpdateAutomation = useCallback(
+    (auto: AutomationDef): { ok: boolean; error?: string } => {
+      const exists = automationsRef.current.some((a) => a.id === auto.id);
+      if (!exists) return { ok: false, error: 'Automation not found.' };
+      const stamped: AutomationDef = { ...auto, updatedAt: new Date().toISOString() };
+      automationsRef.current = automationsRef.current.map((a) =>
+        a.id === stamped.id ? stamped : a
+      );
+      setAutomations((prev) => prev.map((a) => (a.id === stamped.id ? stamped : a)));
+      showToast(`Updated automation "${stamped.name}"`);
+      return { ok: true };
+    },
+    [showToast]
+  );
+
+  const handleDeleteAutomation = useCallback(
+    (id: string): { ok: boolean; error?: string } => {
+      const target = automationsRef.current.find((a) => a.id === id);
+      if (!target) return { ok: false, error: 'Automation not found.' };
+      automationsRef.current = automationsRef.current.filter((a) => a.id !== id);
+      setAutomations((prev) => prev.filter((a) => a.id !== id));
+      showToast(`Deleted automation "${target.name}"`);
+      return { ok: true };
+    },
+    [showToast]
+  );
+
+  const handleToggleAutomation = useCallback(
+    (id: string, enabled?: boolean): { ok: boolean; error?: string } => {
+      const target = automationsRef.current.find((a) => a.id === id);
+      if (!target) return { ok: false, error: 'Automation not found.' };
+      const nextEnabled = typeof enabled === 'boolean' ? enabled : !target.enabled;
+      const stamped: AutomationDef = {
+        ...target,
+        enabled: nextEnabled,
+        updatedAt: new Date().toISOString(),
+      };
+      automationsRef.current = automationsRef.current.map((a) => (a.id === id ? stamped : a));
+      setAutomations((prev) => prev.map((a) => (a.id === id ? stamped : a)));
+      showToast(`${nextEnabled ? 'Enabled' : 'Paused'} "${target.name}"`);
+      return { ok: true };
+    },
+    [showToast]
+  );
+
+  const handleRunAutomationNow = useCallback(
+    (id: string): { ok: boolean; error?: string } => {
+      const target = automationsRef.current.find((a) => a.id === id);
+      if (!target) return { ok: false, error: 'Automation not found.' };
+      const libId = target.libraryId || undefined;
+      const sampleRec = libId ? (recordsByLibraryRef.current[libId] || [])[0] : undefined;
+      executeAutomation(
+        target,
+        { trigger: 'manual_macro', libraryId: libId, record: sampleRec },
+        buildAutomationCallbacks()
+      );
+      showToast(`Ran "${target.name}"`);
+      return { ok: true };
+    },
+    [buildAutomationCallbacks, showToast]
+  );
+
+  const handleClearAutomationLogs = useCallback(() => {
+    setAutomationLogs([]);
+    showToast('Cleared automation log');
+  }, [showToast]);
+
   /* ---- Library & Group CRUD ---- */
 
   const handleCreateLibrary = useCallback(
-    (newLib: LibraryDef, options?: { navigate?: boolean }) => {
+    (
+      newLib: LibraryDef,
+      options?: { navigate?: boolean },
+      sampleRecords?: Array<Record<string, CellValue>>
+    ) => {
       const shouldNavigate = options?.navigate !== false;
       const now = new Date().toISOString();
       const stamped: LibraryDef = {
@@ -2511,15 +2805,21 @@ export default function App() {
         createdAt: newLib.createdAt || now,
         updatedAt: now,
       };
+      const seededRows: RecordRow[] = (sampleRecords || []).map((vals) => ({
+        __id: uid('rec'),
+        __createdAt: now,
+        __updatedAt: now,
+        ...vals,
+      }));
       if (driveTombstonesRef.current.libraries[stamped.id]) {
         const nextLibTombstones = { ...driveTombstonesRef.current.libraries };
         delete nextLibTombstones[stamped.id];
         persistTombstones({ ...driveTombstonesRef.current, libraries: nextLibTombstones });
       }
       librariesRef.current = [...librariesRef.current, stamped];
-      recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: [] };
+      recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: seededRows };
       setLibraries((prev) => [...prev, stamped]);
-      setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: [] }));
+      setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: seededRows }));
       const g = (stamped.group || '').trim();
       if (g && g !== 'My Libraries') {
         setCustomGroupNames((prev) => (prev.includes(g) ? prev : [...prev, g]));
@@ -2532,7 +2832,12 @@ export default function App() {
         setActiveView(stamped.defaultView);
         setActivePage('library');
       }
-      logActivity('library', `Created library "${stamped.name}"`);
+      logActivity(
+        'library',
+        seededRows.length > 0
+          ? `Created library "${stamped.name}" with ${seededRows.length} sample records`
+          : `Created library "${stamped.name}"`
+      );
     },
     [persistTombstones, logActivity]
   );
@@ -3953,6 +4258,22 @@ export default function App() {
             onRestoreFromBin={handleRestoreFromBin}
             onDeleteFromBin={handleDeleteFromBin}
             onEmptyRecycleBin={handleEmptyRecycleBin}
+            onOpenLibrary={(libId) => {
+              const target = libraries.find((l) => l.id === libId);
+              if (target) {
+                setActiveLibraryId(libId);
+                setActiveView(target.defaultView);
+                setActivePage('library');
+              }
+            }}
+            automations={automations}
+            automationLogs={automationLogs}
+            onCreateAutomation={(a) => handleCreateAutomation(a)}
+            onUpdateAutomation={(a) => handleUpdateAutomation(a)}
+            onDeleteAutomation={(id) => handleDeleteAutomation(id)}
+            onToggleAutomation={(id) => handleToggleAutomation(id)}
+            onRunAutomationNow={(id) => handleRunAutomationNow(id)}
+            onClearAutomationLogs={handleClearAutomationLogs}
           />
         )}
 
@@ -3979,6 +4300,12 @@ export default function App() {
             onCreateGroup={handleAiCreateGroup}
             onRenameGroup={handleAiRenameGroup}
             onDeleteGroup={handleAiDeleteGroup}
+            automations={automations}
+            onCreateAutomation={handleCreateAutomation}
+            onUpdateAutomation={handleUpdateAutomation}
+            onToggleAutomation={handleToggleAutomation}
+            onRunAutomation={handleRunAutomationNow}
+            onDeleteAutomation={handleDeleteAutomation}
           />
         )}
       </div>
@@ -4095,7 +4422,7 @@ export default function App() {
             setNewLibTemplateId(null);
             setNewLibInitialGroup(undefined);
           }}
-          onCreate={(lib) => handleCreateLibrary(lib)}
+          onCreate={(lib, sampleRecords) => handleCreateLibrary(lib, undefined, sampleRecords)}
         />
       )}
       {/* Transient toast notification */}

@@ -63,7 +63,7 @@ import {
   isSafeHttpUrl,
   parseMultiValues,
   summarizeRecordTitle,
-  validateNumberField,
+  validateFieldValue,
 } from '../types/database';
 import { evaluateSafeFormula } from '../utils/safeFormula';
 import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
@@ -260,6 +260,23 @@ function buildInitialDraft(
     }
     if (isNew && f.options?.defaultToNow && ['date', 'time', 'datetime', 'month', 'week'].includes(f.type)) {
       draft[f.key] = getNowValueForFieldType(f.type);
+      return;
+    }
+    if (
+      isNew &&
+      ['select', 'radio', 'status'].includes(f.type) &&
+      f.options?.defaultChoice
+    ) {
+      draft[f.key] = f.options.defaultChoice;
+      return;
+    }
+    if (
+      isNew &&
+      ['multiselect', 'checkbox_group', 'list'].includes(f.type) &&
+      Array.isArray(f.options?.defaultChoices) &&
+      f.options.defaultChoices.length > 0
+    ) {
+      draft[f.key] = JSON.stringify(f.options.defaultChoices);
       return;
     }
     if (f.options?.defaultValue !== undefined) {
@@ -735,6 +752,7 @@ export function RecordDrawer({
 
       for (const f of library.fields) {
         if (isLayoutFieldType(f.type)) continue;
+        if (f.hiddenInForm) continue;
         if (!evaluateFieldVisibility(f, nextDraft)) continue;
         const ruleFlags = getFieldRuleFlags(f, nextDraft);
         if (['formula', 'lookup', 'rollup'].includes(f.type) || ruleFlags.isReadonly) continue;
@@ -771,12 +789,10 @@ export function RecordDrawer({
           setError(`"${f.label}" must start with http:// or https://.`);
           return;
         }
-        if ((f.type === 'integer' || f.type === 'real' || f.type === 'range') && strV !== '') {
-          const numErr = validateNumberField(f, v);
-          if (numErr) {
-            setError(numErr);
-            return;
-          }
+        const validationErr = validateFieldValue(f, v);
+        if (validationErr) {
+          setError(validationErr);
+          return;
         }
       }
 
@@ -1021,7 +1037,7 @@ export function RecordDrawer({
               groupKey: string,
               insideContainer = false
             ): React.ReactNode[] => {
-              const visible = list.filter((f) => evaluateFieldVisibility(f, draft));
+              const visible = list.filter((f) => !f.hiddenInForm && evaluateFieldVisibility(f, draft));
               const nodes: React.ReactNode[] = [];
               let pageGroup: FieldDef[] = [];
 
@@ -1382,13 +1398,9 @@ export function RecordDrawer({
                 field.options?.unique && !['formula', 'lookup', 'rollup'].includes(field.type)
                   ? findUniqueConflict(field, draft[field.key], existingRows, record?.__id)
                   : null;
-              const numValidationErr =
-                (field.type === 'integer' || field.type === 'real' || field.type === 'range') &&
-                draft[field.key] !== '' &&
-                draft[field.key] !== undefined &&
-                draft[field.key] !== null
-                  ? validateNumberField(field, draft[field.key])
-                  : null;
+              const numValidationErr = !['formula', 'lookup', 'rollup'].includes(field.type)
+                ? validateFieldValue(field, draft[field.key])
+                : null;
 
               return (
                 <div key={field.id} style={customStyle} className={`${spanCls} fb-styled-field`}>
@@ -1526,7 +1538,7 @@ export function RecordDrawer({
               );
             };
 
-            const visibleFields = topFields.filter((f) => evaluateFieldVisibility(f, draft));
+            const visibleFields = topFields.filter((f) => !f.hiddenInForm && evaluateFieldVisibility(f, draft));
             if (visibleFields.length === 0) return null;
             return (
               <section key={sectionName} className="space-y-3.5">
@@ -2618,7 +2630,7 @@ function FieldControl({
               <option value="">{field.options?.placeholder || '— Select —'}</option>
               {choices.map((opt) => (
                 <option key={opt} value={opt}>
-                  {opt}
+                  {field.options?.choiceIcons?.[opt] ? `${field.options.choiceIcons[opt]} ` : ''}{opt}
                 </option>
               ))}
               {strVal && !choices.includes(strVal) && (
@@ -2783,6 +2795,20 @@ function FieldControl({
             <input
               type={htmlType}
               step={htmlType === 'time' || htmlType === 'datetime-local' ? stepAttr : undefined}
+              min={
+                customDateMode
+                  ? undefined
+                  : field.type === 'time'
+                    ? field.options?.minTime || undefined
+                    : field.options?.minDate || undefined
+              }
+              max={
+                customDateMode
+                  ? undefined
+                  : field.type === 'time'
+                    ? field.options?.maxTime || undefined
+                    : field.options?.maxDate || undefined
+              }
               value={displayVal}
               disabled={disabled}
               placeholder={customDateMode ? (field.options?.customDateFormat || 'Custom date/time') : undefined}

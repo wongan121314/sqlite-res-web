@@ -180,6 +180,62 @@ export interface NumberValidationRule {
   message?: string;
 }
 
+export type FieldValidationOp =
+  | 'not_empty'
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'between'
+  | 'not_between'
+  | 'contains'
+  | 'not_contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'regex'
+  | 'min_length'
+  | 'max_length'
+  | 'in_list'
+  | 'not_in_list';
+
+export interface FieldValidationRule {
+  id: string;
+  op: FieldValidationOp;
+  value?: string;
+  value2?: string;
+  caseSensitive?: boolean;
+  message?: string;
+}
+
+export const FIELD_VALIDATION_OP_OPTIONS: Array<{
+  op: FieldValidationOp;
+  label: string;
+  needsValue: boolean;
+  needsValue2?: boolean;
+  hint?: string;
+}> = [
+  { op: 'not_empty', label: 'Must not be empty', needsValue: false },
+  { op: 'eq', label: 'Equal to (=)', needsValue: true },
+  { op: 'neq', label: 'Not equal to (!=)', needsValue: true },
+  { op: 'gt', label: 'Greater than (>)', needsValue: true },
+  { op: 'gte', label: 'Greater than or equal (>=)', needsValue: true },
+  { op: 'lt', label: 'Less than (<)', needsValue: true },
+  { op: 'lte', label: 'Less than or equal (<=)', needsValue: true },
+  { op: 'between', label: 'Between (inclusive)', needsValue: true, needsValue2: true },
+  { op: 'not_between', label: 'Not between', needsValue: true, needsValue2: true },
+  { op: 'contains', label: 'Contains', needsValue: true },
+  { op: 'not_contains', label: 'Does not contain', needsValue: true },
+  { op: 'starts_with', label: 'Starts with', needsValue: true },
+  { op: 'ends_with', label: 'Ends with', needsValue: true },
+  { op: 'regex', label: 'Matches pattern (regex)', needsValue: true, hint: 'e.g. ^[A-Z]{2}-\\d{4}$' },
+  { op: 'min_length', label: 'Minimum length (chars)', needsValue: true },
+  { op: 'max_length', label: 'Maximum length (chars)', needsValue: true },
+  { op: 'in_list', label: 'Is one of (comma-separated)', needsValue: true, hint: 'e.g. Red, Green, Blue' },
+  { op: 'not_in_list', label: 'Is not one of (comma-separated)', needsValue: true, hint: 'e.g. Test, Demo' },
+];
+
 export type ChoiceDisplayAs =
   | 'default'
   | 'select'
@@ -218,9 +274,13 @@ export interface FieldOptions {
   choices?: string[];
   displayMode?: 'dropdown' | 'radio';
   choiceDisplayAs?: ChoiceDisplayAs;
+  choiceLayout?: 'vertical' | 'horizontal';
   choiceColors?: Record<string, string>;
+  choiceIcons?: Record<string, string>;
   choiceStyles?: Record<string, string>; // legacy per-choice style string
   choiceItemStyles?: Record<string, FieldVisualStyle>; // structured per-choice styling
+  defaultChoice?: string; // optional default option for single-choice / select / radio / status
+  defaultChoices?: string[]; // optional default options for multiselect / checkbox_group / list
   allowCreateOption?: boolean; // allow creating new items/options directly while entering data
   directEdit?: boolean; // allow inline editing directly in table/card/list views
 
@@ -230,6 +290,7 @@ export interface FieldOptions {
   decimalPlaces?: number;
   thousandsSeparator?: boolean;
   numberValidation?: NumberValidationRule;
+  validationRules?: FieldValidationRule[];
 
   // Text validation & counters
   minLength?: number;
@@ -326,6 +387,10 @@ export interface FieldOptions {
   defaultToNow?: boolean;
   enableRepeat?: boolean;
   defaultRepeat?: 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+  minDate?: string;
+  maxDate?: string;
+  minTime?: string;
+  maxTime?: string;
 
   // Conditional field visibility / dependency
   visibilityRule?: FieldVisibilityRule;
@@ -396,6 +461,7 @@ export interface FieldDef {
   isTitle?: boolean;
   showInTable?: boolean;
   showInCard?: boolean;
+  hiddenInForm?: boolean;
   helpText?: string;
   parentId?: string;
   options?: FieldOptions;
@@ -1159,5 +1225,332 @@ export function getBooleanLabels(field: FieldDef): { on: string; off: string } {
     on: (field.options?.booleanOnLabel || 'Yes').trim() || 'Yes',
     off: (field.options?.booleanOffLabel || 'No').trim() || 'No',
   };
+}
+
+/**
+ * Extracts a comparable string (ISO date / HH:mm time / datetime) for min/max checks.
+ */
+function extractDateComparable(raw: string, fieldType: FieldType): string {
+  const s = raw.trim();
+  if (!s) return '';
+  if (s.startsWith('{') && s.includes('"__schedule__"')) {
+    try {
+      const parsed = JSON.parse(s) as { date?: string; time?: string };
+      if (fieldType === 'datetime' && parsed.date) {
+        return `${parsed.date}T${(parsed.time || '00:00').slice(0, 5)}`;
+      }
+      return parsed.date || '';
+    } catch {
+      // fall through
+    }
+  }
+  if (fieldType === 'datetime') return s.replace(' ', 'T').slice(0, 16);
+  if (fieldType === 'time') return s.slice(0, 5);
+  return s;
+}
+
+/**
+ * Universal field validator covering date/time min/max, legacy numberValidation,
+ * and universal FieldValidationRule[] across ALL field types.
+ * Returns an error message string when invalid, or null when valid.
+ */
+export function validateFieldValue(
+  field: FieldDef,
+  raw: CellValue | undefined
+): string | null {
+  const str =
+    raw === null || raw === undefined
+      ? ''
+      : typeof raw === 'object'
+        ? JSON.stringify(raw)
+        : String(raw).trim();
+  const isEmptyList =
+    ['multiselect', 'checkbox_group', 'list'].includes(field.type) &&
+    (str === '' || str === '[]');
+  const isEmpty = str === '' || isEmptyList;
+
+  // Date/Time min & max constraints
+  if (!isEmpty && ['date', 'time', 'datetime', 'month', 'week'].includes(field.type)) {
+    const cmp = extractDateComparable(str, field.type);
+    const minVal =
+      field.type === 'time' ? field.options?.minTime?.trim() : field.options?.minDate?.trim();
+    const maxVal =
+      field.type === 'time' ? field.options?.maxTime?.trim() : field.options?.maxDate?.trim();
+    if (cmp && minVal && cmp < (field.type === 'datetime' ? minVal.replace(' ', 'T').slice(0, 16) : minVal)) {
+      return `${field.label}: must be on or after ${minVal.replace('T', ' ')}.`;
+    }
+    if (cmp && maxVal && cmp > (field.type === 'datetime' ? maxVal.replace(' ', 'T').slice(0, 16) : maxVal)) {
+      return `${field.label}: must be on or before ${maxVal.replace('T', ' ')}.`;
+    }
+  }
+
+  // Legacy single numberValidation rule
+  if (!isEmpty && ['integer', 'real', 'range'].includes(field.type)) {
+    const legacyErr = validateNumberField(field, raw);
+    if (legacyErr) return legacyErr;
+  }
+
+  const rules = field.options?.validationRules;
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+
+  for (const rule of rules) {
+    if (!rule || !rule.op) continue;
+    const fallback = (msg: string) =>
+      rule.message?.trim() ? rule.message.trim() : `${field.label}: ${msg}`;
+
+    if (rule.op === 'not_empty') {
+      if (isEmpty) return fallback('must not be empty.');
+      continue;
+    }
+
+    // All other operators skip empty values (pair with Required or not_empty rule)
+    if (isEmpty) continue;
+
+    const v1Raw = (rule.value ?? '').trim();
+    const v2Raw = (rule.value2 ?? '').trim();
+    const cs = Boolean(rule.caseSensitive);
+    const sCmp = cs ? str : str.toLowerCase();
+    const v1Cmp = cs ? v1Raw : v1Raw.toLowerCase();
+
+    const numVal = Number(str);
+    const isDateLike = ['date', 'time', 'datetime', 'month', 'week'].includes(field.type);
+    const dateCmp = isDateLike ? extractDateComparable(str, field.type) : '';
+    const v1Date = isDateLike ? v1Raw.replace(' ', 'T') : '';
+    const v2Date = isDateLike ? v2Raw.replace(' ', 'T') : '';
+    const v1Num = Number(v1Raw);
+    const v2Num = Number(v2Raw);
+
+    const compareOrdered = (
+      mode: 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'not_between'
+    ): boolean | null => {
+      if (isDateLike && dateCmp && v1Date) {
+        if (mode === 'gt') return dateCmp > v1Date;
+        if (mode === 'gte') return dateCmp >= v1Date;
+        if (mode === 'lt') return dateCmp < v1Date;
+        if (mode === 'lte') return dateCmp <= v1Date;
+        if (!v2Date) return null;
+        const lo = v1Date <= v2Date ? v1Date : v2Date;
+        const hi = v1Date <= v2Date ? v2Date : v1Date;
+        return mode === 'between' ? dateCmp >= lo && dateCmp <= hi : dateCmp < lo || dateCmp > hi;
+      }
+      if (Number.isFinite(numVal) && v1Raw !== '' && Number.isFinite(v1Num)) {
+        if (mode === 'gt') return numVal > v1Num;
+        if (mode === 'gte') return numVal >= v1Num;
+        if (mode === 'lt') return numVal < v1Num;
+        if (mode === 'lte') return numVal <= v1Num;
+        if (v2Raw === '' || !Number.isFinite(v2Num)) return null;
+        const lo = Math.min(v1Num, v2Num);
+        const hi = Math.max(v1Num, v2Num);
+        return mode === 'between' ? numVal >= lo && numVal <= hi : numVal < lo || numVal > hi;
+      }
+      if (mode === 'gt' || mode === 'gte' || mode === 'lt' || mode === 'lte') {
+        if (!v1Raw) return null;
+        if (mode === 'gt') return sCmp > v1Cmp;
+        if (mode === 'gte') return sCmp >= v1Cmp;
+        if (mode === 'lt') return sCmp < v1Cmp;
+        return sCmp <= v1Cmp;
+      }
+      return null;
+    };
+
+    switch (rule.op) {
+      case 'eq':
+        if (!v1Raw) break;
+        if (Number.isFinite(numVal) && Number.isFinite(v1Num)) {
+          if (numVal !== v1Num) return fallback(`must equal ${v1Raw}.`);
+        } else if (sCmp !== v1Cmp) {
+          return fallback(`must equal "${v1Raw}".`);
+        }
+        break;
+      case 'neq':
+        if (!v1Raw) break;
+        if (Number.isFinite(numVal) && Number.isFinite(v1Num)) {
+          if (numVal === v1Num) return fallback(`must not equal ${v1Raw}.`);
+        } else if (sCmp === v1Cmp) {
+          return fallback(`must not equal "${v1Raw}".`);
+        }
+        break;
+      case 'gt': {
+        const res = compareOrdered('gt');
+        if (res === false) return fallback(`must be greater than ${v1Raw}.`);
+        break;
+      }
+      case 'gte': {
+        const res = compareOrdered('gte');
+        if (res === false) return fallback(`must be at least ${v1Raw}.`);
+        break;
+      }
+      case 'lt': {
+        const res = compareOrdered('lt');
+        if (res === false) return fallback(`must be less than ${v1Raw}.`);
+        break;
+      }
+      case 'lte': {
+        const res = compareOrdered('lte');
+        if (res === false) return fallback(`must be at most ${v1Raw}.`);
+        break;
+      }
+      case 'between': {
+        const res = compareOrdered('between');
+        if (res === false) return fallback(`must be between ${v1Raw} and ${v2Raw}.`);
+        break;
+      }
+      case 'not_between': {
+        const res = compareOrdered('not_between');
+        if (res === false) return fallback(`must not be between ${v1Raw} and ${v2Raw}.`);
+        break;
+      }
+      case 'contains':
+        if (v1Raw && !sCmp.includes(v1Cmp)) return fallback(`must contain "${v1Raw}".`);
+        break;
+      case 'not_contains':
+        if (v1Raw && sCmp.includes(v1Cmp)) return fallback(`must not contain "${v1Raw}".`);
+        break;
+      case 'starts_with':
+        if (v1Raw && !sCmp.startsWith(v1Cmp)) return fallback(`must start with "${v1Raw}".`);
+        break;
+      case 'ends_with':
+        if (v1Raw && !sCmp.endsWith(v1Cmp)) return fallback(`must end with "${v1Raw}".`);
+        break;
+      case 'regex':
+        if (!v1Raw) break;
+        try {
+          const re = new RegExp(v1Raw, cs ? '' : 'i');
+          if (!re.test(str)) return fallback(`does not match the required format.`);
+        } catch {
+          // Ignore malformed regex pattern
+        }
+        break;
+      case 'min_length': {
+        const minLen = Number(v1Raw);
+        if (v1Raw && Number.isFinite(minLen) && str.length < minLen) {
+          return fallback(`must be at least ${minLen} characters.`);
+        }
+        break;
+      }
+      case 'max_length': {
+        const maxLen = Number(v1Raw);
+        if (v1Raw && Number.isFinite(maxLen) && str.length > maxLen) {
+          return fallback(`must be at most ${maxLen} characters.`);
+        }
+        break;
+      }
+      case 'in_list': {
+        const list = v1Raw
+          .split(',')
+          .map((s) => (cs ? s.trim() : s.trim().toLowerCase()))
+          .filter(Boolean);
+        if (list.length > 0 && !list.includes(sCmp)) {
+          return fallback(`must be one of: ${v1Raw}.`);
+        }
+        break;
+      }
+      case 'not_in_list': {
+        const list = v1Raw
+          .split(',')
+          .map((s) => (cs ? s.trim() : s.trim().toLowerCase()))
+          .filter(Boolean);
+        if (list.length > 0 && list.includes(sCmp)) {
+          return fallback(`cannot be one of: ${v1Raw}.`);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Workflow Automations / Macros                                              */
+/* -------------------------------------------------------------------------- */
+
+export type AutomationScope = 'global' | 'library' | 'field';
+
+export type AutomationTriggerType =
+  | 'record_created'
+  | 'record_updated'
+  | 'record_deleted'
+  | 'field_changed'
+  | 'field_equals'
+  | 'status_reached'
+  | 'manual_macro'
+  | 'app_opened'
+  | 'scheduled_daily';
+
+export type AutomationConditionOp =
+  | 'eq'
+  | 'neq'
+  | 'contains'
+  | 'not_contains'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'is_empty'
+  | 'is_not_empty'
+  | 'is_true'
+  | 'is_false';
+
+export interface AutomationCondition {
+  id: string;
+  fieldKey: string;
+  op: AutomationConditionOp;
+  value?: string;
+}
+
+export type AutomationActionType =
+  | 'set_field_value'
+  | 'create_record'
+  | 'duplicate_record'
+  | 'delete_record'
+  | 'favorite_record'
+  | 'unfavorite_record'
+  | 'show_notification'
+  | 'copy_text'
+  | 'run_macro';
+
+export interface AutomationAction {
+  id: string;
+  type: AutomationActionType;
+  targetLibraryId?: string;
+  fieldKey?: string;
+  valueMode?: 'set' | 'append' | 'increment' | 'clear' | 'today' | 'now';
+  value?: string;
+  recordValues?: Record<string, string>;
+  message?: string;
+  macroId?: string;
+}
+
+export interface AutomationDef {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  scope: AutomationScope;
+  libraryId?: string;
+  fieldKey?: string;
+  trigger: AutomationTriggerType;
+  triggerValue?: string;
+  dailyTime?: string;
+  conditions: AutomationCondition[];
+  actions: AutomationAction[];
+  runCount: number;
+  lastRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationLogEntry {
+  id: string;
+  automationId: string;
+  automationName: string;
+  trigger: AutomationTriggerType;
+  libraryId?: string;
+  recordId?: string;
+  status: 'success' | 'skipped' | 'error';
+  summary: string;
+  at: string;
 }
 

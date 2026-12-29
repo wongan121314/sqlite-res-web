@@ -30,8 +30,14 @@ import {
   Trash2,
   User,
   X,
+  Zap,
 } from 'lucide-react';
 import {
+  AutomationAction,
+  AutomationCondition,
+  AutomationDef,
+  AutomationScope,
+  AutomationTriggerType,
   CellValue,
   FieldDef,
   FieldType,
@@ -51,6 +57,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
 import { ChartAgg, ChartType, SvgChart } from './SvgChart';
 import { STORAGE_KEYS } from '../utils/persistence';
+import { IconTilePicker } from './IconTilePicker';
 
 const MAX_ATTACHMENT_BYTES = 1024 * 1024; // 1 MB
 
@@ -256,6 +263,62 @@ export type ProposedAssistantAction =
       summary?: string;
       status: AssistantActionStatus;
       error?: string;
+    }
+  | {
+      id: string;
+      type: 'create_automation';
+      name: string;
+      description?: string;
+      enabled: boolean;
+      scope: AutomationScope;
+      libraryId?: string;
+      fieldKey?: string;
+      trigger: AutomationTriggerType;
+      triggerValue?: string;
+      dailyTime?: string;
+      conditions: AutomationCondition[];
+      actions: AutomationAction[];
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'update_automation';
+      automationId: string;
+      automationName?: string;
+      patch: Partial<AutomationDef>;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'toggle_automation';
+      automationId: string;
+      automationName?: string;
+      enabled: boolean;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'run_automation';
+      automationId: string;
+      automationName?: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'delete_automation';
+      automationId: string;
+      automationName?: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
     };
 
 interface LocalAttachment extends AssistantAttachmentPayload {
@@ -408,6 +471,12 @@ export interface AIAssistantViewProps {
   onCreateGroup?: (groupName: string) => { ok: boolean; error?: string };
   onRenameGroup?: (groupName: string, newGroupName: string) => { ok: boolean; error?: string };
   onDeleteGroup?: (groupName: string) => { ok: boolean; error?: string };
+  automations?: AutomationDef[];
+  onCreateAutomation?: (auto: AutomationDef) => { ok: boolean; error?: string };
+  onUpdateAutomation?: (auto: AutomationDef) => { ok: boolean; error?: string };
+  onToggleAutomation?: (id: string, enabled?: boolean) => { ok: boolean; error?: string };
+  onRunAutomation?: (id: string) => { ok: boolean; error?: string };
+  onDeleteAutomation?: (id: string) => { ok: boolean; error?: string };
 }
 
 const STARTER_PROMPTS = [
@@ -453,7 +522,8 @@ function buildWorkspaceSnapshot(
   savedCharts: SavedChartDef[],
   activeChart: SavedChartDef | null,
   sharedCommentsByLibrary: Record<string, LibraryComment[]> = {},
-  sharedLibrariesMeta: SharedLibraryChatMeta[] = []
+  sharedLibrariesMeta: SharedLibraryChatMeta[] = [],
+  automations: AutomationDef[] = []
 ): string {
   const scopeLibs =
     selectedLibId === '__all__'
@@ -655,6 +725,19 @@ function buildWorkspaceSnapshot(
     }
     lines.push(chatSection.join('\n'));
   }
+
+  // Automations / Macros snapshot
+  const autoSection = ['\n\n=== WORKFLOW AUTOMATIONS / MACROS ==='];
+  if (automations.length === 0) {
+    autoSection.push('(No automations or macros saved yet.)');
+  } else {
+    automations.slice(0, 50).forEach((a) => {
+      autoSection.push(
+        `- id=${a.id} | name="${a.name}" | enabled=${a.enabled} | scope=${a.scope} | libraryId=${a.libraryId || 'global'} | fieldKey=${a.fieldKey || '-'} | trigger=${a.trigger}${a.triggerValue ? `("${a.triggerValue}")` : ''} | conditions=${a.conditions.length} | actions=${a.actions.length} | ran=${a.runCount}`
+      );
+    });
+  }
+  lines.push(autoSection.join('\n'));
 
   return lines.join('\n').slice(0, 58000);
 }
@@ -866,6 +949,140 @@ function parseAssistantResponse(
               summary,
               status: 'pending',
             });
+          } else if (rawType === 'create_automation') {
+            const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+            if (!name) continue;
+            const scope: AutomationScope =
+              obj.scope === 'global' || obj.scope === 'field' ? obj.scope : 'library';
+            const trigger = (typeof obj.trigger === 'string'
+              ? obj.trigger
+              : 'record_created') as AutomationTriggerType;
+            const rawConds = Array.isArray(obj.conditions) ? obj.conditions : [];
+            const conditions: AutomationCondition[] = rawConds
+              .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+              .map((c) => ({
+                id: uid('cond'),
+                fieldKey: typeof c.fieldKey === 'string' ? c.fieldKey : '',
+                op: (typeof c.op === 'string' ? c.op : 'eq') as AutomationCondition['op'],
+                value: c.value !== undefined ? String(c.value) : '',
+              }));
+            const rawActs = Array.isArray(obj.actions) ? obj.actions : [];
+            const acts: AutomationAction[] = rawActs
+              .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+              .map((a) => ({
+                id: uid('act'),
+                type: (typeof a.type === 'string' ? a.type : 'show_notification') as AutomationAction['type'],
+                targetLibraryId: typeof a.targetLibraryId === 'string' ? a.targetLibraryId : undefined,
+                fieldKey: typeof a.fieldKey === 'string' ? a.fieldKey : undefined,
+                valueMode: typeof a.valueMode === 'string' ? (a.valueMode as AutomationAction['valueMode']) : undefined,
+                value: a.value !== undefined ? String(a.value) : undefined,
+                message: typeof a.message === 'string' ? a.message : undefined,
+                macroId: typeof a.macroId === 'string' ? a.macroId : undefined,
+              }));
+            if (acts.length === 0) {
+              acts.push({ id: uid('act'), type: 'show_notification', message: `Ran ${name}.` });
+            }
+            actions.push({
+              id,
+              type: 'create_automation',
+              name,
+              description: typeof obj.description === 'string' ? obj.description : undefined,
+              enabled: obj.enabled !== false,
+              scope,
+              libraryId: typeof obj.libraryId === 'string' ? obj.libraryId : undefined,
+              fieldKey: typeof obj.fieldKey === 'string' ? obj.fieldKey : undefined,
+              trigger,
+              triggerValue: typeof obj.triggerValue === 'string' ? obj.triggerValue : undefined,
+              dailyTime: typeof obj.dailyTime === 'string' ? obj.dailyTime : undefined,
+              conditions,
+              actions: acts,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'update_automation') {
+            const automationId = typeof obj.automationId === 'string' ? obj.automationId.trim() : '';
+            const automationName = typeof obj.automationName === 'string' ? obj.automationName.trim() : undefined;
+            if (!automationId && !automationName) continue;
+            const patch: Partial<AutomationDef> = {};
+            if (typeof obj.name === 'string') patch.name = obj.name.trim();
+            if (typeof obj.description === 'string') patch.description = obj.description;
+            if (typeof obj.enabled === 'boolean') patch.enabled = obj.enabled;
+            if (obj.scope === 'global' || obj.scope === 'library' || obj.scope === 'field') patch.scope = obj.scope;
+            if (typeof obj.libraryId === 'string') patch.libraryId = obj.libraryId;
+            if (typeof obj.fieldKey === 'string') patch.fieldKey = obj.fieldKey;
+            if (typeof obj.trigger === 'string') patch.trigger = obj.trigger as AutomationTriggerType;
+            if (typeof obj.triggerValue === 'string') patch.triggerValue = obj.triggerValue;
+            if (typeof obj.dailyTime === 'string') patch.dailyTime = obj.dailyTime;
+            if (Array.isArray(obj.conditions)) {
+              patch.conditions = obj.conditions
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .map((c) => ({
+                  id: uid('cond'),
+                  fieldKey: typeof c.fieldKey === 'string' ? c.fieldKey : '',
+                  op: (typeof c.op === 'string' ? c.op : 'eq') as AutomationCondition['op'],
+                  value: c.value !== undefined ? String(c.value) : '',
+                }));
+            }
+            if (Array.isArray(obj.actions)) {
+              patch.actions = obj.actions
+                .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+                .map((a) => ({
+                  id: uid('act'),
+                  type: (typeof a.type === 'string' ? a.type : 'show_notification') as AutomationAction['type'],
+                  targetLibraryId: typeof a.targetLibraryId === 'string' ? a.targetLibraryId : undefined,
+                  fieldKey: typeof a.fieldKey === 'string' ? a.fieldKey : undefined,
+                  valueMode: typeof a.valueMode === 'string' ? (a.valueMode as AutomationAction['valueMode']) : undefined,
+                  value: a.value !== undefined ? String(a.value) : undefined,
+                  message: typeof a.message === 'string' ? a.message : undefined,
+                  macroId: typeof a.macroId === 'string' ? a.macroId : undefined,
+                }));
+            }
+            actions.push({
+              id,
+              type: 'update_automation',
+              automationId,
+              automationName,
+              patch,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'toggle_automation') {
+            const automationId = typeof obj.automationId === 'string' ? obj.automationId.trim() : '';
+            const automationName = typeof obj.automationName === 'string' ? obj.automationName.trim() : undefined;
+            if (!automationId && !automationName) continue;
+            actions.push({
+              id,
+              type: 'toggle_automation',
+              automationId,
+              automationName,
+              enabled: Boolean(obj.enabled),
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'run_automation') {
+            const automationId = typeof obj.automationId === 'string' ? obj.automationId.trim() : '';
+            const automationName = typeof obj.automationName === 'string' ? obj.automationName.trim() : undefined;
+            if (!automationId && !automationName) continue;
+            actions.push({
+              id,
+              type: 'run_automation',
+              automationId,
+              automationName,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'delete_automation') {
+            const automationId = typeof obj.automationId === 'string' ? obj.automationId.trim() : '';
+            const automationName = typeof obj.automationName === 'string' ? obj.automationName.trim() : undefined;
+            if (!automationId && !automationName) continue;
+            actions.push({
+              id,
+              type: 'delete_automation',
+              automationId,
+              automationName,
+              summary,
+              status: 'pending',
+            });
           }
         }
       } catch {
@@ -982,6 +1199,12 @@ export function AIAssistantView({
   onCreateGroup,
   onRenameGroup,
   onDeleteGroup,
+  automations = [],
+  onCreateAutomation,
+  onUpdateAutomation,
+  onToggleAutomation,
+  onRunAutomation,
+  onDeleteAutomation,
 }: AIAssistantViewProps) {
   const [chatHistory, setChatHistory] = useState<SavedChatSession[]>(() => loadChatHistory());
   const [activeChatId, setActiveChatId] = useState<string>(() => {
@@ -1636,6 +1859,102 @@ export function AIAssistantView({
         return;
       }
       updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    const resolveAuto = (id?: string, name?: string) =>
+      automations.find((a) => a.id === id) ||
+      (name ? automations.find((a) => a.name.toLowerCase() === name.toLowerCase()) : undefined);
+
+    if (action.type === 'create_automation') {
+      if (!onCreateAutomation) return;
+      const now = new Date().toISOString();
+      const created: AutomationDef = {
+        id: uid('auto'),
+        name: action.name,
+        description: action.description,
+        enabled: action.enabled,
+        scope: action.scope,
+        libraryId: action.libraryId,
+        fieldKey: action.fieldKey,
+        trigger: action.trigger,
+        triggerValue: action.triggerValue,
+        dailyTime: action.dailyTime,
+        conditions: action.conditions,
+        actions: action.actions,
+        runCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const res = onCreateAutomation(created);
+      updateActionState(messageId, action.id, (a) =>
+        res.ok ? { ...a, status: 'saved', error: undefined } : { ...a, status: 'error', error: res.error || 'Could not create automation.' }
+      );
+      return;
+    }
+
+    if (action.type === 'update_automation') {
+      if (!onUpdateAutomation) return;
+      const target = resolveAuto(action.automationId, action.automationName);
+      if (!target) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: 'Could not find that automation.',
+        }));
+        return;
+      }
+      const res = onUpdateAutomation({
+        ...target,
+        ...action.patch,
+        id: target.id,
+        updatedAt: new Date().toISOString(),
+      });
+      updateActionState(messageId, action.id, (a) =>
+        res.ok ? { ...a, status: 'saved', error: undefined } : { ...a, status: 'error', error: res.error || 'Could not update automation.' }
+      );
+      return;
+    }
+
+    if (action.type === 'toggle_automation') {
+      if (!onToggleAutomation) return;
+      const target = resolveAuto(action.automationId, action.automationName);
+      if (!target) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Automation not found.' }));
+        return;
+      }
+      const res = onToggleAutomation(target.id, action.enabled);
+      updateActionState(messageId, action.id, (a) =>
+        res.ok ? { ...a, status: 'saved', error: undefined } : { ...a, status: 'error', error: res.error || 'Could not toggle automation.' }
+      );
+      return;
+    }
+
+    if (action.type === 'run_automation') {
+      if (!onRunAutomation) return;
+      const target = resolveAuto(action.automationId, action.automationName);
+      if (!target) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Automation not found.' }));
+        return;
+      }
+      const res = onRunAutomation(target.id);
+      updateActionState(messageId, action.id, (a) =>
+        res.ok ? { ...a, status: 'saved', error: undefined } : { ...a, status: 'error', error: res.error || 'Could not run automation.' }
+      );
+      return;
+    }
+
+    if (action.type === 'delete_automation') {
+      if (!onDeleteAutomation) return;
+      const target = resolveAuto(action.automationId, action.automationName);
+      if (!target) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Automation not found.' }));
+        return;
+      }
+      const res = onDeleteAutomation(target.id);
+      updateActionState(messageId, action.id, (a) =>
+        res.ok ? { ...a, status: 'saved', error: undefined } : { ...a, status: 'error', error: res.error || 'Could not delete automation.' }
+      );
     }
   };
 
@@ -1738,7 +2057,8 @@ export function AIAssistantView({
         savedCharts,
         activeChart,
         sharedCommentsByLibrary,
-        sharedLibrariesMeta
+        sharedLibrariesMeta,
+        automations
       );
 
       const reply = await requestAssistant({
@@ -2357,6 +2677,27 @@ export function AIAssistantView({
             >
               {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
             </button>
+            <IconTilePicker
+              disabled={loading}
+              placement="up"
+              title="Insert icon or emoji"
+              onPick={(glyph) => {
+                const el = textareaRef.current;
+                if (el && typeof el.selectionStart === 'number') {
+                  const start = el.selectionStart;
+                  const end = el.selectionEnd ?? start;
+                  const next = `${input.slice(0, start)}${glyph}${input.slice(end)}`;
+                  setInput(next);
+                  requestAnimationFrame(() => {
+                    el.focus();
+                    const pos = start + glyph.length;
+                    el.setSelectionRange(pos, pos);
+                  });
+                } else {
+                  setInput((prev) => `${prev}${glyph}`);
+                }
+              }}
+            />
 
             <textarea
               ref={textareaRef}
@@ -2448,7 +2789,10 @@ function ActionConfirmationCard({
   onDismiss: () => void;
   onJumpToRecord?: (libraryId: string, recordId: string) => void;
 }) {
-  const isDestructive = action.type === 'delete_library' || action.type === 'delete_group';
+  const isDestructive =
+    action.type === 'delete_library' ||
+    action.type === 'delete_group' ||
+    action.type === 'delete_automation';
   const editable = action.status === 'pending' || action.status === 'error';
 
   const getBadge = () => {
@@ -2473,6 +2817,16 @@ function ActionConfirmationCard({
         return { label: 'Rename Group', icon: <FolderPlus className="w-3 h-3" />, tone: 'amber' };
       case 'delete_group':
         return { label: 'Delete Group', icon: <Trash2 className="w-3 h-3" />, tone: 'danger' };
+      case 'create_automation':
+        return { label: 'New Automation', icon: <Zap className="w-3 h-3" />, tone: 'accent' };
+      case 'update_automation':
+        return { label: 'Edit Automation', icon: <Zap className="w-3 h-3" />, tone: 'amber' };
+      case 'toggle_automation':
+        return { label: action.enabled ? 'Enable Macro' : 'Disable Macro', icon: <Zap className="w-3 h-3" />, tone: 'amber' };
+      case 'run_automation':
+        return { label: 'Run Macro', icon: <Play className="w-3 h-3" />, tone: 'accent' };
+      case 'delete_automation':
+        return { label: 'Delete Macro', icon: <Trash2 className="w-3 h-3" />, tone: 'danger' };
     }
   };
 
@@ -2486,7 +2840,11 @@ function ActionConfirmationCard({
 
   const targetLib =
     'libraryId' in action
-      ? resolveLibraryByIdOrName(action.libraryId, action.libraryName, libraries)
+      ? resolveLibraryByIdOrName(
+          action.libraryId,
+          'libraryName' in action ? action.libraryName : undefined,
+          libraries
+        )
       : null;
 
   const chartPreview = useMemo(() => {
@@ -2524,6 +2882,13 @@ function ActionConfirmationCard({
       case 'create_group':
       case 'delete_group':
         return action.groupName;
+      case 'create_automation':
+        return action.name;
+      case 'update_automation':
+      case 'toggle_automation':
+      case 'run_automation':
+      case 'delete_automation':
+        return action.automationName || action.automationId || 'Automation';
     }
   })();
 
@@ -2688,6 +3053,25 @@ function ActionConfirmationCard({
       {action.type === 'delete_group' && (
         <p className="text-[11.5px] text-[var(--danger)]">
           Libraries currently in “{action.groupName}” will be moved back to “My Libraries”.
+        </p>
+      )}
+
+      {action.type === 'create_automation' && (
+        <div className="text-[11.5px] text-[var(--text-secondary)] space-y-0.5">
+          <div>
+            <strong>Scope:</strong> {action.scope} · <strong>Trigger:</strong> {action.trigger}
+            {action.triggerValue ? ` ("${action.triggerValue}")` : ''}
+          </div>
+          <div>
+            <strong>Conditions:</strong> {action.conditions.length} · <strong>Actions:</strong>{' '}
+            {action.actions.map((a) => a.type).join(' → ')}
+          </div>
+        </div>
+      )}
+
+      {action.type === 'delete_automation' && (
+        <p className="text-[11.5px] text-[var(--danger)]">
+          Permanently removes this workflow automation / macro from Workspace Settings.
         </p>
       )}
 

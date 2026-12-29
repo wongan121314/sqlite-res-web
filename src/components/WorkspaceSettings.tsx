@@ -25,8 +25,11 @@ import {
   Upload,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import {
+  AutomationDef,
+  AutomationLogEntry,
   CellValue,
   LibraryDef,
   PendingSyncState,
@@ -38,6 +41,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { InfoTooltip } from './InfoTooltip';
 import { SqlConsolePanel } from './SqlConsolePanel';
 import { SchemaMapPanel } from './SchemaMapPanel';
+import { AutomationsPanel } from './AutomationsPanel';
 import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface WorkspaceBackup {
@@ -95,9 +99,18 @@ interface WorkspaceSettingsProps {
   onRestoreFromBin?: (itemId: string) => void;
   onDeleteFromBin?: (itemId: string) => void;
   onEmptyRecycleBin?: () => void;
+  onOpenLibrary?: (libraryId: string) => void;
+  automations?: AutomationDef[];
+  automationLogs?: AutomationLogEntry[];
+  onCreateAutomation?: (auto: AutomationDef) => void;
+  onUpdateAutomation?: (auto: AutomationDef) => void;
+  onDeleteAutomation?: (id: string) => void;
+  onToggleAutomation?: (id: string) => void;
+  onRunAutomationNow?: (id: string) => void;
+  onClearAutomationLogs?: () => void;
 }
 
-type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
+export type SettingsTab = 'libraries' | 'automations' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
 
 export function computeChecksum(text: string): string {
   let h = 2166136261;
@@ -231,6 +244,15 @@ export function WorkspaceSettings({
   onRestoreFromBin,
   onDeleteFromBin,
   onEmptyRecycleBin,
+  onOpenLibrary,
+  automations = [],
+  automationLogs = [],
+  onCreateAutomation,
+  onUpdateAutomation,
+  onDeleteAutomation,
+  onToggleAutomation,
+  onRunAutomationNow,
+  onClearAutomationLogs,
 }: WorkspaceSettingsProps) {
   const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
@@ -389,6 +411,11 @@ export function WorkspaceSettings({
 
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'libraries', label: 'Libraries', icon: <Database className="w-4 h-4" /> },
+    {
+      id: 'automations',
+      label: automations.length > 0 ? `Automations (${automations.length})` : 'Automations',
+      icon: <Zap className="w-4 h-4" />,
+    },
     { id: 'sync', label: 'Device Sync', icon: <Cloud className="w-4 h-4" /> },
     { id: 'backup', label: 'Backup & Restore', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'transfer', label: 'Import & Export', icon: <Download className="w-4 h-4" /> },
@@ -1035,9 +1062,28 @@ export function WorkspaceSettings({
           />
         )}
 
+        {/* AUTOMATIONS & MACROS TAB */}
+        {tab === 'automations' && (
+          <AutomationsPanel
+            automations={automations}
+            logs={automationLogs}
+            libraries={libraries}
+            onCreateAutomation={(a) => onCreateAutomation?.(a)}
+            onUpdateAutomation={(a) => onUpdateAutomation?.(a)}
+            onDeleteAutomation={(id) => onDeleteAutomation?.(id)}
+            onToggleAutomation={(id) => onToggleAutomation?.(id)}
+            onRunAutomationNow={(id) => onRunAutomationNow?.(id)}
+            onClearLogs={() => onClearAutomationLogs?.()}
+          />
+        )}
+
         {/* SCHEMA MAP TAB */}
         {tab === 'schema_map' && (
-          <SchemaMapPanel libraries={libraries} records={records} />
+          <SchemaMapPanel
+            libraries={libraries}
+            records={records}
+            onOpenLibrary={onOpenLibrary}
+          />
         )}
 
         {/* RECYCLE BIN TAB */}

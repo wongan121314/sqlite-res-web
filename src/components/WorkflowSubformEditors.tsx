@@ -45,13 +45,16 @@ export function StatusWorkflowField({
     return Math.abs(idx - currentIdx) === 1;
   };
 
+  const isVertical = field.options?.choiceLayout === 'vertical';
+
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className={isVertical ? 'flex flex-col items-stretch gap-1.5' : 'flex flex-wrap items-center gap-1.5'}>
         {stages.map((stage, idx) => {
           const active = value === stage.label;
           const allowed = isAllowed(stage, idx);
           const color = stage.color || '#64748b';
+          const stageIcon = field.options?.choiceIcons?.[stage.label];
           return (
             <button
               key={`${stage.label}-${idx}`}
@@ -87,7 +90,9 @@ export function StatusWorkflowField({
                 active ? 'shadow-xs' : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              {active ? (
+              {stageIcon ? (
+                <span className="text-[13.5px] leading-none shrink-0">{stageIcon}</span>
+              ) : active ? (
                 <Check className="w-3.5 h-3.5 shrink-0" />
               ) : (
                 <span

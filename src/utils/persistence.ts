@@ -50,6 +50,8 @@ export const STORAGE_KEYS = {
   recycleBin: 'fb_v2_recycle_bin',
   aiChatHistory: 'fb_v2_ai_chat_history',
   aiActiveChatId: 'fb_v2_ai_active_chat_id',
+  automations: 'fb_v2_automations',
+  automationLogs: 'fb_v2_automation_logs',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';

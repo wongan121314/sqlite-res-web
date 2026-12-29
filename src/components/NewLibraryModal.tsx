@@ -12,6 +12,7 @@ import {
   TemplateCategory,
 } from '../data/libraryTemplates';
 import {
+  CellValue,
   LIBRARY_COLORS,
   LibraryDef,
   LibraryIconName,
@@ -26,7 +27,7 @@ interface NewLibraryModalProps {
   initialGroup?: string;
   existingGroups: string[];
   onClose: () => void;
-  onCreate: (lib: LibraryDef) => void;
+  onCreate: (lib: LibraryDef, sampleRecords?: Array<Record<string, CellValue>>) => void;
 }
 
 export function NewLibraryModal({
@@ -54,6 +55,7 @@ export function NewLibraryModal({
   const [description, setDescription] = useState(initialTemplate.description);
   const [icon, setIcon] = useState<LibraryIconName>(initialTemplate.icon);
   const [color, setColor] = useState(initialTemplate.color);
+  const [includeExamples, setIncludeExamples] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -144,7 +146,12 @@ export function NewLibraryModal({
       createdAt: now,
       updatedAt: now,
     };
-    onCreate(newLib);
+    onCreate(
+      newLib,
+      includeExamples && tpl.sampleRecords && tpl.sampleRecords.length > 0
+        ? tpl.sampleRecords
+        : undefined
+    );
   };
 
   const isCustomColor = !LIBRARY_COLORS.some(
@@ -485,6 +492,25 @@ export function NewLibraryModal({
               </div>
             </div>
           </div>
+
+          {(() => {
+            const activeTpl = LIBRARY_TEMPLATES.find((t) => t.id === templateId);
+            const exampleCount = activeTpl?.sampleRecords?.length || 0;
+            if (exampleCount === 0) return null;
+            return (
+              <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeExamples}
+                  onChange={(e) => setIncludeExamples(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>
+                  Include <strong>{exampleCount}</strong> sample example {exampleCount === 1 ? 'record' : 'records'} to explore right away
+                </span>
+              </label>
+            );
+          })()}
 
           <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">
             <button

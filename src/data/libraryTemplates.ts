@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { FieldDef, LibraryIconName, ViewMode, uid } from '../types/database';
+import { CellValue, FieldDef, LibraryIconName, ViewMode, uid } from '../types/database';
 
 export type TemplateCategory = 'All' | 'Work' | 'Field' | 'Finance' | 'Personal';
 
@@ -20,6 +20,7 @@ export interface LibraryTemplate {
   kanbanFieldKey?: string;
   calendarFieldKey?: string;
   buildFields: () => FieldDef[];
+  sampleRecords?: Array<Record<string, CellValue>>;
 }
 
 export const TEMPLATE_CATEGORIES: TemplateCategory[] = [
@@ -67,6 +68,10 @@ export const LIBRARY_TEMPLATES: LibraryTemplate[] = [
       { id: uid('f'), key: 'tags', label: 'Tags', type: 'multiselect', section: 'Overview', width: 'full', showInTable: true, showInCard: true, options: { choices: ['Urgent', 'Field', 'Design', 'Ops', 'Review'] } },
       { id: uid('f'), key: 'notes', label: 'Details', type: 'textarea', section: 'Notes', width: 'full', showInTable: false, showInCard: true },
     ],
+    sampleRecords: [
+      { title: 'Prepare quarterly project roadmap', status: 'In Progress', priority: 'High', progress: 65, due_date: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10), tags: JSON.stringify(['Ops', 'Review']), notes: 'Align milestones across teams before Friday sync.' },
+      { title: 'Audit supplier invoice attachments', status: 'Open', priority: 'Medium', progress: 15, due_date: new Date(Date.now() + 86400000 * 7).toISOString().slice(0, 10), tags: JSON.stringify(['Review']), notes: 'Verify PDF receipts match Q4 ledger entries.' },
+    ],
   },
   {
     id: 'crm',
@@ -87,6 +92,10 @@ export const LIBRARY_TEMPLATES: LibraryTemplate[] = [
       { id: uid('f'), key: 'phone', label: 'Phone', type: 'tel', section: 'Contact', width: 'half', showInTable: true, showInCard: true },
       { id: uid('f'), key: 'website', label: 'Website', type: 'url', section: 'Contact', width: 'full', showInTable: false, showInCard: false },
       { id: uid('f'), key: 'notes', label: 'Notes', type: 'textarea', section: 'Notes', width: 'full', showInTable: false, showInCard: true },
+    ],
+    sampleRecords: [
+      { full_name: 'Amara Phiri', company: 'Sunbelt Solar', stage: 'Active', rating: 5, email: 'amara@sunbeltsolar.example', phone: '+265 999 010 220', notes: 'Key regional distributor — quarterly check-ins.' },
+      { full_name: 'David Mensah', company: 'Harbor Logistics', stage: 'Lead', rating: 4, email: 'david@harborlog.example', phone: '+233 55 410 8821', notes: 'Requested custom fleet inspection demo.' },
     ],
   },
   {
@@ -400,6 +409,146 @@ export const LIBRARY_TEMPLATES: LibraryTemplate[] = [
       { id: uid('f'), key: 'energy', label: 'Energy Level', type: 'rating', section: 'Today', width: 'half', showInTable: true, showInCard: true, options: { min: 1, max: 5 } },
       { id: uid('f'), key: 'habits', label: 'Habits Done', type: 'checkbox_group', section: 'Habits', width: 'full', showInTable: true, showInCard: true, options: { choices: ['Exercise', 'Read 20m', 'Hydrate', 'Meditate', 'Deep Work'] } },
       { id: uid('f'), key: 'journal', label: 'Reflection', type: 'textarea', section: 'Notes', width: 'full', showInTable: false, showInCard: true },
+    ],
+    sampleRecords: [
+      { headline: 'Finished field report early', entry_date: new Date().toISOString().slice(0, 10), mood: 'Great', energy: 4, habits: JSON.stringify(['Exercise', 'Hydrate', 'Deep Work']), journal: 'Morning walk boosted focus all afternoon.' },
+    ],
+  },
+  {
+    id: 'sales_deals',
+    name: 'Sales Deal Pipeline',
+    singularName: 'Deal',
+    group: 'Sales',
+    category: 'Finance',
+    icon: 'briefcase',
+    color: '#059669',
+    description: 'Track opportunities across stages with deal value, probability %, weighted forecast, and close date.',
+    defaultView: 'kanban',
+    kanbanFieldKey: 'stage',
+    calendarFieldKey: 'close_date',
+    buildFields: () => [
+      { id: uid('f'), key: 'deal_name', label: 'Deal Name', type: 'text', section: 'Deal', width: 'full', required: true, isTitle: true, showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'account', label: 'Account', type: 'text', section: 'Deal', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'stage', label: 'Stage', type: 'status', section: 'Deal', width: 'half', showInTable: true, showInCard: true, options: { defaultChoice: 'Prospect', choiceLayout: 'horizontal', statusStages: [{ label: 'Prospect', color: '#64748b', category: 'todo' }, { label: 'Qualified', color: '#1d5ce0', category: 'in_progress' }, { label: 'Proposal', color: '#b45309', category: 'in_progress' }, { label: 'Won', color: '#15803d', category: 'done' }, { label: 'Lost', color: '#be123c', category: 'blocked' }] } },
+      { id: uid('f'), key: 'amount', label: 'Deal Value', type: 'real', section: 'Forecast', width: 'half', showInTable: true, showInCard: true, options: { displayFormat: 'currency', currencySymbol: '$' } },
+      { id: uid('f'), key: 'probability', label: 'Win Chance %', type: 'range', section: 'Forecast', width: 'half', showInTable: true, showInCard: true, options: { min: 0, max: 100, step: 5, unit: '%', showValue: true } },
+      { id: uid('f'), key: 'weighted', label: 'Weighted Value', type: 'formula', section: 'Forecast', width: 'half', readonly: true, showInTable: true, showInCard: true, options: { expression: 'ROUND({amount} * ({probability} / 100), 2)' } },
+      { id: uid('f'), key: 'close_date', label: 'Expected Close', type: 'date', section: 'Forecast', width: 'half', showInTable: true, showInCard: true },
+    ],
+    sampleRecords: [
+      { deal_name: 'Annual Maintenance Contract', account: 'Northwind Foods', stage: 'Proposal', amount: 18500, probability: 70, close_date: new Date(Date.now() + 86400000 * 14).toISOString().slice(0, 10) },
+      { deal_name: 'Warehouse Scanner Rollout', account: 'Atlas Freight', stage: 'Qualified', amount: 9200, probability: 45, close_date: new Date(Date.now() + 86400000 * 28).toISOString().slice(0, 10) },
+    ],
+  },
+  {
+    id: 'content_calendar',
+    name: 'Content Calendar',
+    singularName: 'Post',
+    group: 'Operations',
+    category: 'Work',
+    icon: 'globe',
+    color: '#7c3aed',
+    description: 'Plan social, blog, and video posts with channel icons, publish dates, drafts, and assets.',
+    defaultView: 'calendar',
+    kanbanFieldKey: 'status',
+    calendarFieldKey: 'publish_date',
+    buildFields: () => [
+      { id: uid('f'), key: 'title', label: 'Post Title', type: 'text', section: 'Brief', width: 'full', required: true, isTitle: true, showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'channel', label: 'Channel', type: 'select', section: 'Brief', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Blog', 'YouTube', 'Instagram', 'LinkedIn', 'Newsletter'], defaultChoice: 'Blog', choiceLayout: 'horizontal', choiceIcons: { Blog: '📝', YouTube: '🎬', Instagram: '📷', LinkedIn: '💼', Newsletter: '✉️' } } },
+      { id: uid('f'), key: 'status', label: 'Status', type: 'select', section: 'Brief', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Idea', 'Drafting', 'Review', 'Scheduled', 'Published'], defaultChoice: 'Idea' } },
+      { id: uid('f'), key: 'publish_date', label: 'Publish Date', type: 'date', section: 'Schedule', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'draft_url', label: 'Draft Link', type: 'url', section: 'Schedule', width: 'half', showInTable: false, showInCard: false },
+      { id: uid('f'), key: 'copy', label: 'Draft Copy', type: 'textarea', section: 'Content', width: 'full', showInTable: false, showInCard: true, options: { markdown: true } },
+    ],
+    sampleRecords: [
+      { title: '5 Field Inspection Tips for Faster Sign-Offs', channel: 'Blog', status: 'Drafting', publish_date: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10), copy: 'Outline: 1. Standardize checklists...' },
+    ],
+  },
+  {
+    id: 'work_orders',
+    name: 'Work Orders & Maintenance',
+    singularName: 'Work Order',
+    group: 'Field Work',
+    category: 'Field',
+    icon: 'wrench',
+    color: '#d97706',
+    description: 'Dispatch repairs with location, urgency, technician, time spent, cost, and sign-off signature.',
+    defaultView: 'kanban',
+    kanbanFieldKey: 'status',
+    calendarFieldKey: 'scheduled_date',
+    buildFields: () => [
+      { id: uid('f'), key: 'title', label: 'Work Order Title', type: 'text', section: 'Job', width: 'full', required: true, isTitle: true, showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'status', label: 'Status', type: 'select', section: 'Job', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Requested', 'Assigned', 'In Progress', 'Completed'], defaultChoice: 'Requested' } },
+      { id: uid('f'), key: 'urgency', label: 'Urgency', type: 'radio', section: 'Job', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Routine', 'Urgent', 'Emergency'], defaultChoice: 'Routine', choiceLayout: 'horizontal', choiceIcons: { Routine: '🟢', Urgent: '🟡', Emergency: '🔴' } } },
+      { id: uid('f'), key: 'scheduled_date', label: 'Scheduled Date', type: 'date', section: 'Schedule', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'technician', label: 'Technician', type: 'text', section: 'Schedule', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'cost', label: 'Repair Cost', type: 'real', section: 'Cost', width: 'half', showInTable: true, showInCard: true, options: { displayFormat: 'currency', currencySymbol: '$' } },
+      { id: uid('f'), key: 'signature', label: 'Client Sign-off', type: 'signature', section: 'Closeout', width: 'full', showInTable: false, showInCard: false },
+    ],
+  },
+  {
+    id: 'hr_onboarding',
+    name: 'Employee Onboarding',
+    singularName: 'Hire',
+    group: 'Operations',
+    category: 'Work',
+    icon: 'star',
+    color: '#0284c7',
+    description: 'Track new hire start dates, department, setup checklist, buddy, and signed policy files.',
+    defaultView: 'table',
+    calendarFieldKey: 'start_date',
+    buildFields: () => [
+      { id: uid('f'), key: 'name', label: 'Employee Name', type: 'text', section: 'Profile', width: 'half', required: true, isTitle: true, showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'department', label: 'Department', type: 'select', section: 'Profile', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Engineering', 'Operations', 'Sales', 'Finance', 'Support'] } },
+      { id: uid('f'), key: 'start_date', label: 'Start Date', type: 'date', section: 'Profile', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'email', label: 'Work Email', type: 'email', section: 'Profile', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'checklist', label: 'Onboarding Steps', type: 'checkbox_group', section: 'Setup', width: 'full', showInTable: true, showInCard: true, options: { choices: ['Laptop Issued', 'Email Created', 'Security Training', 'Payroll Setup', 'Intro Meeting'], choiceLayout: 'horizontal' } },
+      { id: uid('f'), key: 'contract', label: 'Signed Contract', type: 'file', section: 'Documents', width: 'full', showInTable: false, showInCard: false },
+    ],
+  },
+  {
+    id: 'workout_log',
+    name: 'Workout & Fitness Log',
+    singularName: 'Workout',
+    group: 'Personal',
+    category: 'Personal',
+    icon: 'heart',
+    color: '#e11d48',
+    description: 'Log training sessions, duration, calories, type icons, and effort rating.',
+    defaultView: 'calendar',
+    calendarFieldKey: 'workout_date',
+    buildFields: () => [
+      { id: uid('f'), key: 'session', label: 'Workout Name', type: 'text', section: 'Session', width: 'full', required: true, isTitle: true, showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'workout_date', label: 'Date', type: 'date', section: 'Session', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'type', label: 'Type', type: 'select', section: 'Session', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Strength', 'Cardio', 'Run', 'Mobility', 'Sport'], choiceIcons: { Strength: '🏋️', Cardio: '🔥', Run: '🏃', Mobility: '🧘', Sport: '⚽' }, choiceLayout: 'horizontal' } },
+      { id: uid('f'), key: 'minutes', label: 'Duration (min)', type: 'integer', section: 'Metrics', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'effort', label: 'Effort', type: 'rating', section: 'Metrics', width: 'half', showInTable: true, showInCard: true, options: { min: 1, max: 5 } },
+      { id: uid('f'), key: 'notes', label: 'Exercises / Notes', type: 'textarea', section: 'Notes', width: 'full', showInTable: false, showInCard: true },
+    ],
+    sampleRecords: [
+      { session: 'Morning 5K Tempo Run', workout_date: new Date().toISOString().slice(0, 10), type: 'Run', minutes: 28, effort: 4, notes: 'Steady negative split on final km.' },
+    ],
+  },
+  {
+    id: 'reading_list',
+    name: 'Books & Reading List',
+    singularName: 'Book',
+    group: 'Personal',
+    category: 'Personal',
+    icon: 'bookmark',
+    color: '#4f46e5',
+    description: 'Track books to read, current progress, ratings, quotes, and favorite takeaways.',
+    defaultView: 'gallery',
+    buildFields: () => [
+      { id: uid('f'), key: 'title', label: 'Book Title', type: 'text', section: 'Book', width: 'half', required: true, isTitle: true, showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'author', label: 'Author', type: 'text', section: 'Book', width: 'half', showInTable: true, showInCard: true },
+      { id: uid('f'), key: 'status', label: 'Reading Status', type: 'select', section: 'Progress', width: 'half', showInTable: true, showInCard: true, options: { choices: ['Want to Read', 'Reading', 'Finished', 'Paused'], defaultChoice: 'Want to Read', choiceLayout: 'horizontal' } },
+      { id: uid('f'), key: 'rating', label: 'Rating', type: 'rating', section: 'Progress', width: 'half', showInTable: true, showInCard: true, options: { min: 1, max: 5 } },
+      { id: uid('f'), key: 'progress', label: 'Progress %', type: 'range', section: 'Progress', width: 'full', showInTable: true, showInCard: true, options: { min: 0, max: 100, step: 5, unit: '%', showValue: true } },
+      { id: uid('f'), key: 'highlights', label: 'Quotes & Takeaways', type: 'textarea', section: 'Notes', width: 'full', showInTable: false, showInCard: true, options: { markdown: true } },
+    ],
+    sampleRecords: [
+      { title: 'The Design of Everyday Things', author: 'Don Norman', status: 'Finished', rating: 5, progress: 100, highlights: 'Good design makes affordances and signifiers unmistakable.' },
     ],
   },
 ];
