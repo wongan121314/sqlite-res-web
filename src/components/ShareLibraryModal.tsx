@@ -23,6 +23,8 @@ import {
   SharedLibraryIndexEntry,
   SharedLibraryMember,
   formatPermissionSummary,
+  formatSharedByLabel,
+  formatSharedDate,
   inviteOrUpdateMember,
   leaveSharedLibrary,
   publishLibraryToCloud,
@@ -361,10 +363,30 @@ export function ShareLibraryModal({
             /* Invited Member View */
             <div className="space-y-4">
               <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-default)] space-y-2">
-                <div className="flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-muted)]">Owner</span>
-                  <span className="font-mono text-[var(--text-primary)]">{sharedEntry.ownerEmail}</span>
+                <div className="flex items-start justify-between gap-2 text-[12px]">
+                  <span className="text-[var(--text-muted)] shrink-0">Shared by</span>
+                  <span className="text-right font-medium text-[var(--text-primary)] break-all">
+                    {formatSharedByLabel(sharedEntry)}
+                  </span>
                 </div>
+                {formatSharedDate(sharedEntry.createdAt, 'full') && (
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="text-[var(--text-muted)] shrink-0">Shared on</span>
+                    <span className="text-[var(--text-secondary)] text-right">
+                      {formatSharedDate(sharedEntry.createdAt, 'full')}
+                    </span>
+                  </div>
+                )}
+                {formatSharedDate(sharedEntry.updatedAt, 'full') &&
+                  formatSharedDate(sharedEntry.updatedAt, 'full') !==
+                    formatSharedDate(sharedEntry.createdAt, 'full') && (
+                    <div className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="text-[var(--text-muted)] shrink-0">Last updated</span>
+                      <span className="text-[var(--text-secondary)] text-right">
+                        {formatSharedDate(sharedEntry.updatedAt, 'full')}
+                      </span>
+                    </div>
+                  )}
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="text-[var(--text-muted)]">Your access</span>
                   <span className="font-semibold text-[var(--accent)]">

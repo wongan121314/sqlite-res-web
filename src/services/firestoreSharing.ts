@@ -119,6 +119,40 @@ export function toSafeFirestoreId(raw: string): string {
   return cleaned || `id_${Date.now()}`;
 }
 
+export function formatSharedDate(
+  val: unknown,
+  mode: 'short' | 'full' = 'short'
+): string {
+  const d = commentTimestampToDate(val);
+  if (!d) return '';
+  if (mode === 'full') {
+    return d.toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  return d.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function formatSharedByLabel(entry: {
+  ownerName?: string;
+  ownerEmail?: string;
+}): string {
+  const name = (entry.ownerName || '').trim();
+  const email = (entry.ownerEmail || '').trim();
+  if (name && email && name.toLowerCase() !== email.toLowerCase()) {
+    return `${name} (${email})`;
+  }
+  return name || email || 'Unknown';
+}
+
 export function sharedLibraryMetaToLibraryDef(meta: SharedLibraryMeta): LibraryDef {
   return {
     id: meta.libraryId,

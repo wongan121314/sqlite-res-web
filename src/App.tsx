@@ -32,6 +32,8 @@ import {
   deleteSharedRecord,
   fetchLibraryCommentsOnce,
   formatPermissionSummary,
+  formatSharedByLabel,
+  formatSharedDate,
   sharedLibraryMetaToLibraryDef,
   signInWithGoogle,
   subscribeLibraryComments,
@@ -719,7 +721,11 @@ export default function App() {
       id: activeSharedEntry.libraryId,
       name: activeSharedEntry.libraryName,
       singularName: activeSharedEntry.libraryName,
-      description: `Shared by ${activeSharedEntry.ownerEmail}`,
+      description: `Shared by ${formatSharedByLabel(activeSharedEntry)}${
+        formatSharedDate(activeSharedEntry.createdAt, 'short')
+          ? ` on ${formatSharedDate(activeSharedEntry.createdAt, 'short')}`
+          : ''
+      }`,
       icon: (activeSharedEntry.libraryIcon || 'database') as LibraryDef['icon'],
       color: activeSharedEntry.libraryColor || '#1d5ce0',
       group: 'Shared',
@@ -862,7 +868,11 @@ export default function App() {
           id: entry.libraryId,
           name: entry.libraryName,
           singularName: entry.libraryName,
-          description: `Shared by ${entry.ownerEmail}`,
+          description: `Shared by ${formatSharedByLabel(entry)}${
+            formatSharedDate(entry.createdAt, 'short')
+              ? ` on ${formatSharedDate(entry.createdAt, 'short')}`
+              : ''
+          }`,
           icon: (entry.libraryIcon || 'database') as LibraryDef['icon'],
           color: entry.libraryColor || '#1d5ce0',
           group: 'Shared',
@@ -3504,12 +3514,25 @@ export default function App() {
 
                 <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
                   {isViewingShared && activeSharedEntry && (
-                    <span
-                      className="hidden sm:inline-flex items-center px-2 h-7 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-semibold"
-                      title={`Shared by ${activeSharedEntry.ownerEmail}`}
+                    <div
+                      className="hidden sm:inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium max-w-[300px]"
+                      title={`Shared by ${formatSharedByLabel(activeSharedEntry)}${
+                        formatSharedDate(activeSharedEntry.createdAt, 'full')
+                          ? ` on ${formatSharedDate(activeSharedEntry.createdAt, 'full')}`
+                          : ''
+                      }`}
                     >
-                      {formatPermissionSummary(activeSharedEntry)}
-                    </span>
+                      <span className="truncate">
+                        From {(activeSharedEntry.ownerName || '').trim() || activeSharedEntry.ownerEmail}
+                        {formatSharedDate(activeSharedEntry.createdAt, 'short')
+                          ? ` · ${formatSharedDate(activeSharedEntry.createdAt, 'short')}`
+                          : ''}
+                      </span>
+                      <span className="opacity-45">·</span>
+                      <span className="font-semibold shrink-0">
+                        {formatPermissionSummary(activeSharedEntry)}
+                      </span>
+                    </div>
                   )}
 
                   <button

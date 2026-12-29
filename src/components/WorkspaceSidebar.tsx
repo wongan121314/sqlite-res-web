@@ -33,7 +33,11 @@ import {
 import { FavoriteEntryRef, LibraryDef, PendingSyncState, RecordRow, summarizeRecordTitle } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
-import type { SharedLibraryIndexEntry } from '../services/firestoreSharing';
+import {
+  formatSharedByLabel,
+  formatSharedDate,
+  type SharedLibraryIndexEntry,
+} from '../services/firestoreSharing';
 
 export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about' | 'assistant';
 
@@ -521,6 +525,10 @@ export function WorkspaceSidebar({
               ) : (
                 sharedLibraries.map((entry) => {
                   const isActive = activePage === 'library' && activeSharedLibraryId === entry.libraryId;
+                  const senderShort = (entry.ownerName || '').trim() || (entry.ownerEmail || '').split('@')[0] || 'Unknown';
+                  const sharedDateShort = formatSharedDate(entry.createdAt, 'short');
+                  const sharedDateFull = formatSharedDate(entry.createdAt, 'full');
+                  const senderFull = formatSharedByLabel(entry);
                   return (
                     <button
                       key={entry.libraryId}
@@ -534,7 +542,7 @@ export function WorkspaceSidebar({
                           ? 'bg-[#eef4ff] text-[#1d5ce0] font-semibold dark:bg-[#172642] dark:text-[#699cff]'
                           : 'text-[#344054] hover:bg-[#f1f3f6] font-medium dark:text-[#cbd5e1] dark:hover:bg-[#1b2333]'
                       }`}
-                      title={`Shared by ${entry.ownerEmail}`}
+                      title={`Shared by ${senderFull}${sharedDateFull ? ` on ${sharedDateFull}` : ''}`}
                     >
                       <span
                         className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 text-white"
@@ -543,7 +551,13 @@ export function WorkspaceSidebar({
                       >
                         <LibraryIcon name={(entry.libraryIcon || 'database') as LibraryDef['icon']} className="w-3.5 h-3.5" />
                       </span>
-                      <span className="truncate flex-1 text-left">{entry.libraryName}</span>
+                      <span className="min-w-0 flex-1 text-left">
+                        <span className="block truncate leading-tight">{entry.libraryName}</span>
+                        <span className="block truncate text-[10.5px] font-normal text-[#667085] dark:text-[#94a3b8] leading-tight mt-0.5">
+                          From {senderShort}
+                          {sharedDateShort ? ` · ${sharedDateShort}` : ''}
+                        </span>
+                      </span>
                       <span className="text-[10px] font-medium uppercase tracking-wide text-[#667085] dark:text-[#94a3b8] shrink-0">
                         {entry.canEdit ? 'Edit' : entry.canAdd ? 'Add' : 'View'}
                       </span>
