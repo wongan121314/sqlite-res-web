@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FileText,
   FolderPlus,
+  History,
   Loader2,
   MessageSquare,
   Mic,
@@ -49,6 +50,7 @@ import { LibraryComment, commentTimestampToDate, toSafeFirestoreId } from '../se
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
 import { ChartAgg, ChartType, SvgChart } from './SvgChart';
+import { STORAGE_KEYS } from '../utils/persistence';
 
 const MAX_ATTACHMENT_BYTES = 1024 * 1024; // 1 MB
 
@@ -210,6 +212,43 @@ interface ChatMessage {
   attachmentNames?: string[];
   actions?: ProposedAssistantAction[];
   createdAt: string;
+}
+
+interface SavedChatSession {
+  id: string;
+  title: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+function loadChatHistory(): SavedChatSession[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.aiChatHistory);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (s): s is SavedChatSession =>
+        Boolean(s && typeof s.id === 'string' && Array.isArray(s.messages))
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveChatHistory(sessions: SavedChatSession[]) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.aiChatHistory, JSON.stringify(sessions.slice(0, 40)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function deriveChatTitle(msgs: ChatMessage[]): string {
+  const firstUser = msgs.find((m) => m.role === 'user');
+  if (!firstUser) return 'New conversation';
+  const cleaned = firstUser.content.replace(/\s+/g, ' ').trim();
+  return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned || 'Conversation';
 }
 
 interface MentionItem {
@@ -815,7 +854,29 @@ export function AIAssistantView({
   onRenameGroup,
   onDeleteGroup,
 }: AIAssistantViewProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatHistory, setChatHistory] = useState<SavedChatSession[]>(() => loadChatHistory());
+  const [activeChatId, setActiveChatId] = useState<string>(() => {
+    try {
+      const savedId = localStorage.getItem(STORAGE_KEYS.aiActiveChatId);
+      const history = loadChatHistory();
+      if (savedId && history.some((s) => s.id === savedId)) return savedId;
+      if (history.length > 0) return history[0].id;
+    } catch {
+      // ignore
+    }
+    return `chat_${Date.now().toString(36)}`;
+  });
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const history = loadChatHistory();
+      const savedId = localStorage.getItem(STORAGE_KEYS.aiActiveChatId);
+      const found = (savedId && history.find((s) => s.id === savedId)) || history[0];
+      return found ? found.messages : [];
+    } catch {
+      return [];
+    }
+  });
   const [input, setInput] = useState('');
   const [scopeLibId, setScopeLibId] = useState<string>('__all__');
   const [loading, setLoading] = useState(false);
@@ -835,6 +896,83 @@ export function AIAssistantView({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
+
+  // Auto-save active chat conversation to persistent history
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.aiActiveChatId, activeChatId);
+    } catch {
+      // ignore
+    }
+    if (messages.length === 0) return;
+    setChatHistory((prev) => {
+      const session: SavedChatSession = {
+        id: activeChatId,
+        title: deriveChatTitle(messages),
+        updatedAt: new Date().toISOString(),
+        messages,
+      };
+      const rest = prev.filter((s) => s.id !== activeChatId);
+      const next = [session, ...rest].slice(0, 40);
+      saveChatHistory(next);
+      return next;
+    });
+  }, [messages, activeChatId]);
+
+  // Auto-resize composer textarea up to 4 lines max
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxHeightPx = 104; // ~4 lines at 13.5px font with padding
+    const nextHeight = Math.min(el.scrollHeight, maxHeightPx);
+    el.style.height = `${Math.max(40, nextHeight)}px`;
+    el.style.overflowY = el.scrollHeight > maxHeightPx ? 'auto' : 'hidden';
+  }, [input]);
+
+  const handleStartNewChat = () => {
+    const nextId = `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    setActiveChatId(nextId);
+    setMessages([]);
+    setError(null);
+    setHistoryDrawerOpen(false);
+    try {
+      localStorage.setItem(STORAGE_KEYS.aiActiveChatId, nextId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleOpenHistorySession = (session: SavedChatSession) => {
+    setActiveChatId(session.id);
+    setMessages(session.messages);
+    setError(null);
+    setHistoryDrawerOpen(false);
+    setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+  };
+
+  const handleDeleteHistorySession = (sessionId: string) => {
+    setChatHistory((prev) => {
+      const next = prev.filter((s) => s.id !== sessionId);
+      saveChatHistory(next);
+      if (sessionId === activeChatId) {
+        if (next.length > 0) {
+          setActiveChatId(next[0].id);
+          setMessages(next[0].messages);
+        } else {
+          const freshId = `chat_${Date.now().toString(36)}`;
+          setActiveChatId(freshId);
+          setMessages([]);
+          try {
+            localStorage.setItem(STORAGE_KEYS.aiActiveChatId, freshId);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -1581,22 +1719,109 @@ export function AIAssistantView({
             </button>
           )}
 
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setMessages([]);
-                setError(null);
-              }}
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
-              title="Clear conversation"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Clear</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setHistoryDrawerOpen((v) => !v)}
+            className={`h-8 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              historyDrawerOpen
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+            }`}
+            title="View and manage saved conversation history"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">History</span>
+            <span>({chatHistory.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleStartNewChat}
+            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
+            title="Start a new conversation (current chat stays saved in History)"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">New Chat</span>
+          </button>
         </div>
       </header>
+
+      {/* Saved Chat History Panel */}
+      {historyDrawerOpen && (
+        <div className="px-4 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 shrink-0">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                Conversation History ({chatHistory.length})
+              </span>
+              <div className="flex items-center gap-3">
+                {chatHistory.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatHistory([]);
+                      saveChatHistory([]);
+                      handleStartNewChat();
+                    }}
+                    className="text-[11.5px] text-[var(--danger)] hover:underline cursor-pointer"
+                  >
+                    Delete all history
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setHistoryDrawerOpen(false)}
+                  className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            {chatHistory.length === 0 ? (
+              <p className="text-[12px] text-[var(--text-muted)]">
+                No saved conversations yet. Your chats auto-save here automatically.
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] max-h-56 overflow-y-auto">
+                {chatHistory.map((sess) => {
+                  const isCurrent = sess.id === activeChatId;
+                  return (
+                    <div
+                      key={sess.id}
+                      className={`px-3 py-2 flex items-center justify-between gap-2 ${
+                        isCurrent ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenHistorySession(sess)}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                          {sess.title}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          {sess.messages.length} msg{sess.messages.length === 1 ? '' : 's'} ·{' '}
+                          {new Date(sess.updatedAt).toLocaleString()}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteHistorySession(sess.id)}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+                        title="Delete conversation"
+                        aria-label={`Delete conversation ${sess.title}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Saved Charts Resume Panel */}
       {chartsDrawerOpen && (
@@ -2055,7 +2280,7 @@ export function AIAssistantView({
               }}
               placeholder="Ask about your workspace, attach PDF/text (<=1 MB), type @ for libraries/fields..."
               disabled={loading}
-              className="flex-1 min-h-[40px] max-h-32 px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none"
+              className="flex-1 min-h-[40px] max-h-[104px] leading-[1.45] px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none overflow-y-hidden"
             />
             <button
               type="submit"

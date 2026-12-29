@@ -46,6 +46,10 @@ export const STORAGE_KEYS = {
   sharedMetaMap: 'fb_v2_shared_meta_map',
   sharedRecordsMap: 'fb_v2_shared_records_map',
   sharedCommentsMap: 'fb_v2_shared_comments_map',
+  favorites: 'fb_v2_favorite_entries',
+  recycleBin: 'fb_v2_recycle_bin',
+  aiChatHistory: 'fb_v2_ai_chat_history',
+  aiActiveChatId: 'fb_v2_ai_active_chat_id',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';

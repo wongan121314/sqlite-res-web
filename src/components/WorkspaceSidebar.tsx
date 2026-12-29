@@ -27,8 +27,9 @@ import {
   Users,
   LogIn,
   Bot,
+  Star,
 } from 'lucide-react';
-import { LibraryDef, PendingSyncState, RecordRow } from '../types/database';
+import { FavoriteEntryRef, LibraryDef, PendingSyncState, RecordRow, summarizeRecordTitle } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { SharedLibraryIndexEntry } from '../services/firestoreSharing';
@@ -61,6 +62,9 @@ interface WorkspaceSidebarProps {
   fbUserEmail?: string | null;
   onSelectSharedLibrary?: (entry: SharedLibraryIndexEntry) => void;
   onSignInCloud?: () => void;
+  favorites?: FavoriteEntryRef[];
+  onSelectFavorite?: (libraryId: string, recordId: string) => void;
+  onToggleFavorite?: (libraryId: string, recordId: string) => void;
 }
 
 export function WorkspaceSidebar({
@@ -89,10 +93,14 @@ export function WorkspaceSidebar({
   fbUserEmail = null,
   onSelectSharedLibrary,
   onSignInCloud,
+  favorites = [],
+  onSelectFavorite,
+  onToggleFavorite,
 }: WorkspaceSidebarProps) {
   const [query, setQuery] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [starterOpen, setStarterOpen] = useState(true);
+  const [favoritesOpen, setFavoritesOpen] = useState(true);
   const [sharedOpen, setSharedOpen] = useState(true);
 
   const toggleGroup = (groupName: string) => {
@@ -139,6 +147,21 @@ export function WorkspaceSidebar({
   }, [filtered, customGroupNames, query]);
 
   const starterLibraries = useMemo(() => filtered.filter((l) => Boolean(l.isStarter)), [filtered]);
+
+  const resolvedFavorites = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return favorites
+      .map((fav) => {
+        const lib = libraries.find((l) => l.id === fav.libraryId);
+        if (!lib) return null;
+        const row = (recordsByLibrary[fav.libraryId] || []).find((r) => r.__id === fav.recordId);
+        if (!row) return null;
+        const title = summarizeRecordTitle(lib, row);
+        if (q && !title.toLowerCase().includes(q) && !lib.name.toLowerCase().includes(q)) return null;
+        return { fav, lib, title };
+      })
+      .filter((x): x is { fav: FavoriteEntryRef; lib: LibraryDef; title: string } => x !== null);
+  }, [favorites, libraries, recordsByLibrary, query]);
 
   const syncTooltip = useMemo(() => {
     if (!isOnline && pendingSync) return 'Offline · Pending sync queued (click Sync settings to check or cancel)';
@@ -537,6 +560,75 @@ export function WorkspaceSidebar({
           );
         })}
 
+        {/* Favorites (alongside Starter Libraries) */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setFavoritesOpen((o) => !o)}
+            className="flex items-center gap-1 px-1 text-[11.5px] font-semibold text-[#667085] dark:text-[#94a3b8] hover:text-[#101828] dark:hover:text-[#f1f5f9] cursor-pointer"
+          >
+            {favoritesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            <Star className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />
+            <span>Favorites</span>
+            <span className="font-mono text-[10.5px] ml-1 text-[#98a2b3]">{resolvedFavorites.length}</span>
+          </button>
+          {favoritesOpen && (
+            <div className="space-y-0.5 pt-0.5">
+              {resolvedFavorites.length === 0 ? (
+                <div className="px-2.5 py-1.5 text-[11.5px] text-[#98a2b3] dark:text-[#64748b]">
+                  Star an entry to pin it here
+                </div>
+              ) : (
+                resolvedFavorites.map(({ fav, lib, title }) => (
+                  <div
+                    key={`${fav.libraryId}:${fav.recordId}`}
+                    className="group flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[#f1f3f6] dark:hover:bg-[#1b2333]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectFavorite?.(fav.libraryId, fav.recordId);
+                        onCloseMobile();
+                      }}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <span
+                        className="w-5 h-5 rounded flex items-center justify-center shrink-0 text-white"
+                        style={{ backgroundColor: lib.color || '#1d5ce0' }}
+                        aria-hidden="true"
+                      >
+                        <LibraryIcon name={lib.icon} className="w-3 h-3" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12.5px] font-medium text-[#344054] dark:text-[#cbd5e1] truncate">
+                          {title}
+                        </span>
+                        <span className="block text-[10.5px] text-[#98a2b3] dark:text-[#64748b] truncate">
+                          {lib.name}
+                        </span>
+                      </span>
+                    </button>
+                    {onToggleFavorite && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavorite(fav.libraryId, fav.recordId);
+                        }}
+                        className="p-1 rounded text-amber-500 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                        title="Remove from favorites"
+                        aria-label={`Remove ${title} from favorites`}
+                      >
+                        <Star className="w-3.5 h-3.5 fill-amber-500" />
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Starter Libraries */}
         <div className="space-y-1">
           <button
@@ -576,7 +668,7 @@ export function WorkspaceSidebar({
 
   return (
     <>
-      <aside className="hidden lg:block w-[256px] shrink-0 h-full">{sidebarBody}</aside>
+      <aside className="hidden lg:block w-full shrink-0 h-full">{sidebarBody}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex touch-none">
           <div

@@ -30,10 +30,12 @@ import {
   LibraryDef,
   PendingSyncState,
   RecordRow,
+  RecycleBinItem,
 } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import { InfoTooltip } from './InfoTooltip';
+import { SqlConsolePanel } from './SqlConsolePanel';
 import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface WorkspaceBackup {
@@ -87,9 +89,13 @@ interface WorkspaceSettingsProps {
   onPullDrive: () => Promise<void>;
   onCheckPendingSync?: () => void;
   onCancelPendingSync?: () => void;
+  recycleBin?: RecycleBinItem[];
+  onRestoreFromBin?: (itemId: string) => void;
+  onDeleteFromBin?: (itemId: string) => void;
+  onEmptyRecycleBin?: () => void;
 }
 
-type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'appearance';
+type SettingsTab = 'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'recycle_bin' | 'appearance';
 
 export function computeChecksum(text: string): string {
   let h = 2166136261;
@@ -219,6 +225,10 @@ export function WorkspaceSettings({
   onPullDrive,
   onCheckPendingSync,
   onCancelPendingSync,
+  recycleBin = [],
+  onRestoreFromBin,
+  onDeleteFromBin,
+  onEmptyRecycleBin,
 }: WorkspaceSettingsProps) {
   const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
@@ -237,77 +247,13 @@ export function WorkspaceSettings({
   const [importText, setImportText] = useState('');
   const [importFormat, setImportFormat] = useState<'csv' | 'json'>('csv');
 
-  // SQL Console state
-  const [sqlText, setSqlText] = useState('SELECT * FROM tasks LIMIT 10;');
-  const [sqlResult, setSqlResult] = useState<{
-    columns: string[];
-    rows: Array<Record<string, string>>;
-    message?: string;
-    error?: string;
-  } | null>(null);
-
   const activeTransferLib = libraries.find((l) => l.id === selectedLibId) || libraries[0];
 
   const userLibs = useMemo(() => libraries.filter((l) => !l.isStarter), [libraries]);
   const starterLibs = useMemo(() => libraries.filter((l) => l.isStarter), [libraries]);
 
-  const handleRunSql = () => {
-    const q = sqlText.trim();
-    if (!q) {
-      setSqlResult({ columns: [], rows: [], error: 'Enter a SQL query first.' });
-      return;
-    }
-    const upper = q.toUpperCase();
-    if (/^(DROP|ALTER|ATTACH|DETACH|PRAGMA\s+WRITABLE)/.test(upper)) {
-      setSqlResult({
-        columns: [],
-        rows: [],
-        error: 'Blocked for safety in browser preview. Export the SQL dump to run structural DDL against SQLite.',
-      });
-      return;
-    }
-    const match = q.match(/FROM\s+["'`]?([a-zA-Z0-9_\s-]+?)["'`]?(?:\s+LIMIT\s+(\d+)|\s*;|\s*$)/i);
-    if (!match) {
-      setSqlResult({
-        columns: [],
-        rows: [],
-        error: 'Only simple SELECT * FROM <library_name> [LIMIT n] queries are supported in the browser preview.',
-      });
-      return;
-    }
-    const targetName = match[1].trim().toLowerCase().replace(/_/g, ' ');
-    const limit = match[2] ? Math.min(200, parseInt(match[2], 10)) : 50;
-    const lib = libraries.find(
-      (l) =>
-        l.name.toLowerCase() === targetName ||
-        l.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ') === targetName ||
-        l.id.toLowerCase() === targetName
-    );
-    if (!lib) {
-      setSqlResult({
-        columns: [],
-        rows: [],
-        error: `Library "${match[1].trim()}" not found. Available: ${libraries.map((l) => l.name).join(', ')}`,
-      });
-      return;
-    }
-    const libRows = (records[lib.id] || []).slice(0, limit);
-    const cols = ['__id', ...lib.fields.map((f) => f.key)];
-    const mapped = libRows.map((r) => {
-      const obj: Record<string, string> = {};
-      cols.forEach((c) => {
-        const v = r[c];
-        obj[c] = v === null || v === undefined ? '' : typeof v === 'object' ? '[media]' : String(v);
-      });
-      return obj;
-    });
-    setSqlResult({
-      columns: cols,
-      rows: mapped,
-      message: `Returned ${mapped.length} rows from ${lib.name}.`,
-    });
-    onLogActivity('sql', `SELECT from ${lib.name} (${mapped.length} rows)`);
-  };
+  const handleRunSql = () => undefined;
+  void handleRunSql;
 
   const handleImportPreviewApply = () => {
     if (!activeTransferLib || !importText.trim()) return;
@@ -445,6 +391,11 @@ export function WorkspaceSettings({
     { id: 'backup', label: 'Backup & Restore', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'transfer', label: 'Import & Export', icon: <Download className="w-4 h-4" /> },
     { id: 'sql', label: 'SQL Console', icon: <Terminal className="w-4 h-4" /> },
+    {
+      id: 'recycle_bin',
+      label: recycleBin.length > 0 ? `Recycle Bin (${recycleBin.length})` : 'Recycle Bin',
+      icon: <Trash2 className="w-4 h-4" />,
+    },
     { id: 'appearance', label: 'Appearance', icon: darkMode ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" /> },
   ];
 
@@ -1073,90 +1024,100 @@ export function WorkspaceSettings({
 
         {/* SQL CONSOLE TAB */}
         {tab === 'sql' && (
-          <div className="space-y-5">
-            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                  Read-only SQL preview
-                </h3>
-                <span className="text-[11.5px] font-mono text-[var(--text-muted)]">
-                  SELECT * FROM &lt;library&gt; LIMIT 20
-                </span>
-              </div>
-              <textarea
-                rows={4}
-                value={sqlText}
-                onChange={(e) => setSqlText(e.target.value)}
-                className="w-full p-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] font-mono text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-              />
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleRunSql}
-                  className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold"
-                >
-                  Run Query
-                </button>
-                <span className="text-[12px] text-[var(--text-muted)]">
-                  Destructive statements are blocked here.
-                </span>
+          <SqlConsolePanel
+            libraries={libraries}
+            records={records}
+            activity={activity}
+            onLogActivity={onLogActivity}
+          />
+        )}
+
+        {/* RECYCLE BIN TAB */}
+        {tab === 'recycle_bin' && (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] overflow-hidden">
+              <div className="px-5 py-3.5 bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    Recycle Bin ({recycleBin.length})
+                  </h3>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    Deleted libraries and entries stay here until restored or permanently deleted.
+                  </p>
+                </div>
+                {recycleBin.length > 0 && onEmptyRecycleBin && (
+                  <button
+                    type="button"
+                    onClick={() => onEmptyRecycleBin()}
+                    className="h-8 px-3 rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)] text-[12px] font-semibold hover:opacity-90 cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Empty Recycle Bin
+                  </button>
+                )}
               </div>
 
-              {sqlResult?.error && (
-                <div className="px-3 py-2 rounded-lg bg-[var(--danger-soft)] text-[13px] text-[var(--danger)]">
-                  {sqlResult.error}
+              {recycleBin.length === 0 ? (
+                <div className="px-5 py-12 text-center text-[13px] text-[var(--text-muted)]">
+                  Recycle Bin is empty.
                 </div>
-              )}
-              {sqlResult?.message && (
-                <div className="space-y-2 pt-2">
-                  <div className="text-[12px] font-mono text-[var(--text-muted)]">
-                    {sqlResult.message}
-                  </div>
-                  <div className="overflow-x-auto border border-[var(--border-default)] rounded-lg">
-                    <table className="w-full text-[12px] font-mono border-collapse">
-                      <thead className="bg-[var(--bg-subtle)] border-b border-[var(--border-default)]">
-                        <tr>
-                          {sqlResult.columns.map((c) => (
-                            <th key={c} className="px-3 py-2 text-left text-[var(--text-secondary)] whitespace-nowrap">
-                              {c}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border-subtle)]">
-                        {sqlResult.rows.map((r, i) => (
-                          <tr key={i}>
-                            {sqlResult.columns.map((c) => (
-                              <td key={c} className="px-3 py-1.5 whitespace-nowrap max-w-[200px] truncate text-[var(--text-primary)]">
-                                {r[c] || '—'}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {activity.length > 0 && (
-              <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] overflow-hidden">
-                <div className="px-4 py-2.5 bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                  Recent activity
-                </div>
-                <div className="divide-y divide-[var(--border-subtle)] max-h-60 overflow-y-auto">
-                  {activity.slice(0, 20).map((a) => (
-                    <div key={a.id} className="px-4 py-2 flex items-center justify-between gap-3 text-[12.5px]">
-                      <span className="text-[var(--text-primary)]">{a.summary}</span>
-                      <span className="font-mono text-[11px] text-[var(--text-faint)] shrink-0">
-                        {new Date(a.at).toLocaleTimeString()}
-                      </span>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {recycleBin.map((item) => (
+                    <div
+                      key={item.id}
+                      className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[var(--bg-hover)]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        {item.kind === 'library' ? (
+                          <span
+                            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-white"
+                            style={{ backgroundColor: item.library.color || '#64748b' }}
+                          >
+                            <LibraryIcon name={item.library.icon} className="w-4 h-4" />
+                          </span>
+                        ) : (
+                          <span className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] flex items-center justify-center shrink-0 text-[var(--text-secondary)]">
+                            <Database className="w-4 h-4" />
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                            {item.kind === 'library' ? item.library.name : item.title}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--text-muted)] truncate">
+                            {item.kind === 'library'
+                              ? `Library · ${item.records.length} record${item.records.length === 1 ? '' : 's'}`
+                              : `Entry from ${item.libraryName}`}{' '}
+                            · Deleted {new Date(item.deletedAt).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {onRestoreFromBin && (
+                          <button
+                            type="button"
+                            onClick={() => onRestoreFromBin(item.id)}
+                            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" /> Restore
+                          </button>
+                        )}
+                        {onDeleteFromBin && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteFromBin(item.id)}
+                            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] inline-flex items-center gap-1 cursor-pointer"
+                            title="Delete permanently"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 

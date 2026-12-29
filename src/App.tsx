@@ -51,6 +51,7 @@ import {
   CellValue,
   DashboardSummaryDef,
   DashboardSummaryRefresh,
+  FavoriteEntryRef,
   FieldDef,
   LIBRARY_COLORS,
   LibraryDef,
@@ -58,6 +59,7 @@ import {
   MediaAsset,
   PendingSyncState,
   RecordRow,
+  RecycleBinItem,
   ViewMode,
   isLayoutFieldType,
   isMediaAsset,
@@ -197,7 +199,7 @@ export default function App() {
   // Navigation & UI state
   const [activePage, setActivePage] = useState<WorkspacePage>(getInitialPageFromUrl);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'appearance'
+    'libraries' | 'sync' | 'backup' | 'transfer' | 'sql' | 'recycle_bin' | 'appearance'
   >('libraries');
   const [settingsKey, setSettingsKey] = useState(0);
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
@@ -227,6 +229,12 @@ export default function App() {
   );
   const [dashboardSummaries, setDashboardSummaries] = useState<DashboardSummaryDef[]>(() =>
     loadLocalJson<DashboardSummaryDef[]>(STORAGE_KEYS.dashboardSummaries, [])
+  );
+  const [favorites, setFavorites] = useState<FavoriteEntryRef[]>(() =>
+    loadLocalJson<FavoriteEntryRef[]>(STORAGE_KEYS.favorites, [])
+  );
+  const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() =>
+    loadLocalJson<RecycleBinItem[]>(STORAGE_KEYS.recycleBin, [])
   );
   const [refreshingSummaryIds, setRefreshingSummaryIds] = useState<string[]>([]);
 
@@ -544,6 +552,12 @@ export default function App() {
     if (!isIdbHydrated) return;
     saveLocalJson(STORAGE_KEYS.dashboardSummaries, dashboardSummaries);
   }, [isIdbHydrated, dashboardSummaries]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.favorites, favorites);
+  }, [favorites]);
+  useEffect(() => {
+    saveLocalJson(STORAGE_KEYS.recycleBin, recycleBin.slice(0, 100));
+  }, [recycleBin]);
 
   // Persist full snapshot to IndexedDB on any non-record state change (libraries, charts, backups, inline edits)
   useEffect(() => {
@@ -2126,8 +2140,21 @@ export default function App() {
         }
       });
     }
+    if (parentLib && prevParentRow) {
+      const binEntry: RecycleBinItem = {
+        id: uid('bin'),
+        kind: 'record',
+        deletedAt: now,
+        libraryId,
+        libraryName: parentLib.name,
+        title: summarizeRecordTitle(parentLib, prevParentRow),
+        record: prevParentRow,
+      };
+      setRecycleBin((prev) => [binEntry, ...prev].slice(0, 100));
+    }
+    setFavorites((prev) => prev.filter((f) => !(f.libraryId === libraryId && f.recordId === recordId)));
     setDrawerState(null);
-    showToast('Record deleted');
+    showToast('Moved record to Recycle Bin');
   };
 
   const handleBulkDelete = (libraryId: string, recordIds: string[]) => {
@@ -2223,6 +2250,19 @@ export default function App() {
         }
       });
     }
+    if (parentLib && prevParentRows.length > 0) {
+      const binItems: RecycleBinItem[] = prevParentRows.map((row) => ({
+        id: uid('bin'),
+        kind: 'record',
+        deletedAt: now,
+        libraryId,
+        libraryName: parentLib.name,
+        title: summarizeRecordTitle(parentLib, row),
+        record: row,
+      }));
+      setRecycleBin((prev) => [...binItems, ...prev].slice(0, 100));
+    }
+    setFavorites((prev) => prev.filter((f) => !(f.libraryId === libraryId && idSet.has(f.recordId))));
     if (drawerState && drawerState.libraryId === libraryId && drawerState.recordId && idSet.has(drawerState.recordId)) {
       setDrawerState(null);
     }
@@ -2475,6 +2515,16 @@ export default function App() {
       libraries: { ...driveTombstonesRef.current.libraries, [libraryId]: now },
       charts: nextChartTombstones,
     });
+    const deletedRecords = recordsByLibraryRef.current[libraryId] || [];
+    const binLibItem: RecycleBinItem = {
+      id: uid('bin'),
+      kind: 'library',
+      deletedAt: now,
+      library: lib,
+      records: deletedRecords,
+    };
+    setRecycleBin((prev) => [binLibItem, ...prev].slice(0, 100));
+    setFavorites((prev) => prev.filter((f) => f.libraryId !== libraryId));
     librariesRef.current = librariesRef.current.filter((l) => l.id !== libraryId);
     const nextRecs = { ...recordsByLibraryRef.current };
     delete nextRecs[libraryId];
@@ -2492,8 +2542,82 @@ export default function App() {
       setActiveLibraryId(null);
       setActivePage('home');
     }
-    logActivity('library', `Deleted library "${lib.name}"`);
+    logActivity('library', `Moved library "${lib.name}" to Recycle Bin`);
+    showToast(`Moved "${lib.name}" to Recycle Bin`);
   };
+
+  const handleToggleFavorite = useCallback(
+    (libraryId: string, recordId: string) => {
+      setFavorites((prev) => {
+        const exists = prev.some((f) => f.libraryId === libraryId && f.recordId === recordId);
+        if (exists) {
+          showToast('Removed from favorites');
+          return prev.filter((f) => !(f.libraryId === libraryId && f.recordId === recordId));
+        }
+        showToast('Added to favorites');
+        return [{ libraryId, recordId, addedAt: new Date().toISOString() }, ...prev];
+      });
+    },
+    [showToast]
+  );
+
+  const handleRestoreFromBin = useCallback(
+    (itemId: string) => {
+      const item = recycleBin.find((x) => x.id === itemId);
+      if (!item) return;
+      const now = new Date().toISOString();
+      if (item.kind === 'library') {
+        setLibraries((prev) =>
+          prev.some((l) => l.id === item.library.id)
+            ? prev
+            : [...prev, { ...item.library, updatedAt: now }]
+        );
+        setRecordsByLibrary((prev) => ({
+          ...prev,
+          [item.library.id]: prev[item.library.id] || item.records,
+        }));
+        const nextLibTombstones = { ...driveTombstonesRef.current.libraries };
+        delete nextLibTombstones[item.library.id];
+        persistTombstones({ ...driveTombstonesRef.current, libraries: nextLibTombstones });
+        logActivity('library', `Restored library "${item.library.name}" from Recycle Bin`);
+        showToast(`Restored library "${item.library.name}"`);
+      } else {
+        const libExists = librariesRef.current.some((l) => l.id === item.libraryId);
+        if (!libExists) {
+          showToast(`Restore library "${item.libraryName}" first to recover this entry.`);
+          return;
+        }
+        setRecordsByLibrary((prev) => {
+          const existing = prev[item.libraryId] || [];
+          if (existing.some((r) => r.__id === item.record.__id)) return prev;
+          return {
+            ...prev,
+            [item.libraryId]: [{ ...item.record, __updatedAt: now }, ...existing],
+          };
+        });
+        const nextRecTombstones = { ...driveTombstonesRef.current.records };
+        delete nextRecTombstones[makeRecordTombstoneKey(item.libraryId, item.record.__id)];
+        persistTombstones({ ...driveTombstonesRef.current, records: nextRecTombstones });
+        logActivity('library', `Restored "${item.title}" to ${item.libraryName}`);
+        showToast(`Restored "${item.title}"`);
+      }
+      setRecycleBin((prev) => prev.filter((x) => x.id !== itemId));
+    },
+    [recycleBin, persistTombstones, logActivity, showToast]
+  );
+
+  const handleDeleteFromBin = useCallback(
+    (itemId: string) => {
+      setRecycleBin((prev) => prev.filter((x) => x.id !== itemId));
+      showToast('Permanently deleted item');
+    },
+    [showToast]
+  );
+
+  const handleEmptyRecycleBin = useCallback(() => {
+    setRecycleBin([]);
+    showToast('Recycle Bin emptied');
+  }, [showToast]);
 
   /* ---- Charts, AI Summaries & Assistant Library/Group Actions ---- */
 
@@ -3040,6 +3164,12 @@ export default function App() {
               .then(() => showToast('Signed in with Google.'))
               .catch(() => showToast('Google sign-in was cancelled.'));
           }}
+          favorites={favorites}
+          onSelectFavorite={(libId, recId) => {
+            setActiveSharedEntry(null);
+            handleJumpToRecord(libId, recId);
+          }}
+          onToggleFavorite={handleToggleFavorite}
         />
       </SidebarResizeWrapper>
 
@@ -3378,6 +3508,14 @@ export default function App() {
                     }}
                     onNotify={showToast}
                     fileManifest={driveFileManifest}
+                    favoriteRecordIds={
+                      new Set(
+                        favorites
+                          .filter((f) => f.libraryId === activeLibrary.id)
+                          .map((f) => f.recordId)
+                      )
+                    }
+                    onToggleFavorite={(recId) => handleToggleFavorite(activeLibrary.id, recId)}
                     sharedLibraryId={
                       isViewingShared
                         ? activeSharedEntry?.libraryId
@@ -3625,6 +3763,10 @@ export default function App() {
             onPullDrive={handlePullDrive}
             onCheckPendingSync={handleCheckPendingSync}
             onCancelPendingSync={handleCancelPendingSync}
+            recycleBin={recycleBin}
+            onRestoreFromBin={handleRestoreFromBin}
+            onDeleteFromBin={handleDeleteFromBin}
+            onEmptyRecycleBin={handleEmptyRecycleBin}
           />
         )}
 
@@ -3688,6 +3830,18 @@ export default function App() {
           onAddFieldChoice={(fieldId, newOption) =>
             handleAddFieldChoice(drawerLibrary.id, fieldId, newOption)
           }
+          isFavorite={
+            drawerRecord
+              ? favorites.some(
+                  (f) => f.libraryId === drawerLibrary.id && f.recordId === drawerRecord.__id
+                )
+              : false
+          }
+          onToggleFavorite={
+            drawerRecord
+              ? () => handleToggleFavorite(drawerLibrary.id, drawerRecord.__id)
+              : undefined
+          }
         />
       )}
 
@@ -3696,6 +3850,7 @@ export default function App() {
         <FieldDesignerModal
           library={designerLibrary}
           allLibraries={libraries}
+          customGroupNames={customGroupNames}
           recordCount={(recordsByLibrary[designerLibrary.id] || []).length}
           onClose={() => setDesignerLibId(null)}
           onSaveLibrary={handleSaveLibraryDesign}

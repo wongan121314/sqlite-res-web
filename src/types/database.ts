@@ -466,6 +466,30 @@ export interface PendingSyncState {
   targetLibraryName?: string;
 }
 
+export interface FavoriteEntryRef {
+  libraryId: string;
+  recordId: string;
+  addedAt: string;
+}
+
+export type RecycleBinItem =
+  | {
+      id: string;
+      kind: 'library';
+      deletedAt: string;
+      library: LibraryDef;
+      records: RecordRow[];
+    }
+  | {
+      id: string;
+      kind: 'record';
+      deletedAt: string;
+      libraryId: string;
+      libraryName: string;
+      title: string;
+      record: RecordRow;
+    };
+
 export interface FieldPaletteItem {
   type: FieldType;
   label: string;

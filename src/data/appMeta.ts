@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.17';
+export const APP_VERSION = '3.18';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,29 +15,29 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
-    title: 'Resizable Sidebar & Collapse Toggle',
+    title: 'Upgraded SQL Console & Resizable Output',
     description:
-      'Drag the right edge of the sidebar to resize it smoothly, or collapse it instantly with the toggle button for a full-screen workspace vibe.',
+      'Fixed column projection (SELECT title, date), added line numbers, multi-query execution, @show tables / @table. column suggestions, editable report titles, share/export options, resizable columns, and query history.',
   },
   {
-    title: 'Favorite Entries & Quick Access Group',
+    title: 'Favorite Entries & Toggleable Sidebar',
     description:
-      'Mark any record or entry as a favorite to see all your favorites instantly right alongside the Starter Libraries group in the sidebar.',
+      'Star entries in tables or the record drawer to pin them under Favorites alongside Starter Libraries, and toggle the desktop sidebar cleanly on large screens.',
   },
   {
-    title: 'Advanced SQL Console & Column Resizing',
+    title: 'Recycle Bin & Group Dropdown',
     description:
-      'Run multi-statement SQL queries with line numbers, inspect schema details with @table or @show tables, export results, share reports, and adjust column widths seamlessly.',
+      'Deleted libraries and records now move to a Recycle Bin in Settings for recovery or permanent removal, and Library Settings includes a dropdown of existing groups.',
   },
   {
-    title: 'Recycle Bin for Deleted Libraries & Records',
+    title: 'Persistent AI Assistant History & Multiline Input',
     description:
-      'Accidentally deleted a library or entry? Recover it easily from the new Recycle Bin in Settings.',
+      'Conversations auto-save and reopen automatically, past chats can be resumed or deleted individually, and the composer expands up to 4 lines.',
   },
   {
-    title: 'Persistent AI Assistant & Multiline Input',
+    title: 'Shared Library Timestamp Crash Fix',
     description:
-      'AI Assistant chat session stays active across pages until the app is closed, with an expanding multiline input (up to 4 lines).',
+      'Safely normalizes cached Firestore timestamps so opening shared libraries or deleting libraries no longer triggers createdAt.toDate errors.',
   },
 ];
 

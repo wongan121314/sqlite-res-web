@@ -115,6 +115,8 @@ export interface SharedViewProps {
   sharedLibraryId?: string;
   onOpenComments?: () => void;
   commentCount?: number;
+  favoriteRecordIds?: Set<string>;
+  onToggleFavorite?: (recordId: string) => void;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2588,6 +2590,8 @@ export function LibraryTableView({
   sharedLibraryId,
   onOpenComments,
   commentCount,
+  favoriteRecordIds,
+  onToggleFavorite,
 }: SharedViewProps) {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<FilterCondition[]>([]);
@@ -2930,13 +2934,35 @@ export function LibraryTableView({
                       isSelected || isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <td className="px-3 py-2.5 text-right font-mono text-[11.5px] tabular-nums text-[var(--text-faint)]">
+                    <td className="px-3 py-2.5 text-right font-mono text-[11.5px] tabular-nums text-[var(--text-faint)] whitespace-nowrap">
                       {selectionMode ? (
                         <span className="inline-flex items-center justify-center text-[var(--accent)]">
                           {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
                         </span>
                       ) : (
-                        idx + 1
+                        <span className="inline-flex items-center justify-end gap-1.5">
+                          {onToggleFavorite && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleFavorite(row.__id);
+                              }}
+                              className={`p-0.5 rounded cursor-pointer transition-opacity ${
+                                favoriteRecordIds?.has(row.__id)
+                                  ? 'text-amber-500 opacity-100'
+                                  : 'text-[var(--text-faint)] opacity-35 hover:opacity-100 hover:text-amber-500'
+                              }`}
+                              title={favoriteRecordIds?.has(row.__id) ? 'Remove from favorites' : 'Mark as favorite'}
+                              aria-label={favoriteRecordIds?.has(row.__id) ? 'Remove from favorites' : 'Mark as favorite'}
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${favoriteRecordIds?.has(row.__id) ? 'fill-amber-500' : ''}`}
+                              />
+                            </button>
+                          )}
+                          <span>{idx + 1}</span>
+                        </span>
                       )}
                     </td>
                     {visibleFields.map((field) => {

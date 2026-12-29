@@ -132,8 +132,8 @@ export function sharedLibraryMetaToLibraryDef(meta: SharedLibraryMeta): LibraryD
     fields: Array.isArray(meta.fields) ? meta.fields : [],
     lockStructure: Boolean(meta.structureLocked),
     isStarter: false,
-    createdAt: meta.createdAt ? meta.createdAt.toDate().toISOString() : new Date().toISOString(),
-    updatedAt: meta.updatedAt ? meta.updatedAt.toDate().toISOString() : new Date().toISOString(),
+    createdAt: (commentTimestampToDate(meta.createdAt) || new Date()).toISOString(),
+    updatedAt: (commentTimestampToDate(meta.updatedAt) || new Date()).toISOString(),
   };
 }
 
@@ -1050,8 +1050,8 @@ export function subscribeSharedLibraryRecords(
           createdAt?: Timestamp;
           updatedAt?: Timestamp;
         };
-        const createdIso = raw.createdAt ? raw.createdAt.toDate().toISOString() : new Date().toISOString();
-        const updatedIso = raw.updatedAt ? raw.updatedAt.toDate().toISOString() : createdIso;
+        const createdIso = (commentTimestampToDate(raw.createdAt) || new Date()).toISOString();
+        const updatedIso = (commentTimestampToDate(raw.updatedAt) || new Date(createdIso)).toISOString();
         const restoredData = raw.data
           ? (restoreValueFromFirestore(raw.data, libraryId) as Record<string, CellValue>)
           : {};

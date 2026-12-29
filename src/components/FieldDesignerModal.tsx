@@ -50,6 +50,7 @@ import { FORMULA_FUNCTION_GROUPS } from '../utils/safeFormula';
 interface FieldDesignerModalProps {
   library: LibraryDef;
   allLibraries: LibraryDef[];
+  customGroupNames?: string[];
   recordCount: number;
   onClose: () => void;
   onSaveLibrary: (updated: LibraryDef) => void;
@@ -72,6 +73,7 @@ const PALETTE_CATEGORIES: FieldPaletteItem['category'][] = [
 export function FieldDesignerModal({
   library,
   allLibraries,
+  customGroupNames = [],
   recordCount,
   onClose,
   onSaveLibrary,
@@ -3798,12 +3800,53 @@ export function FieldDesignerModal({
                 <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
                   Group
                 </label>
-                <input
-                  type="text"
-                  value={draftLib.group}
-                  onChange={(e) => setDraftLib({ ...draftLib, group: e.target.value })}
-                  className={INPUT_SM}
-                />
+                {(() => {
+                  const existingGroups = Array.from(
+                    new Set(
+                      [
+                        'My Libraries',
+                        ...customGroupNames,
+                        ...allLibraries.filter((l) => !l.isStarter).map((l) => l.group),
+                      ]
+                        .map((g) => (g || '').trim())
+                        .filter(Boolean)
+                    )
+                  ).sort((a, b) => {
+                    if (a === 'My Libraries') return -1;
+                    if (b === 'My Libraries') return 1;
+                    return a.localeCompare(b);
+                  });
+                  const matchesExisting = existingGroups.includes(draftLib.group.trim());
+                  return (
+                    <div className="space-y-1.5">
+                      <select
+                        value={matchesExisting ? draftLib.group.trim() : '__custom__'}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v !== '__custom__') {
+                            setDraftLib({ ...draftLib, group: v });
+                          }
+                        }}
+                        aria-label="Choose existing group"
+                        className={INPUT_SM}
+                      >
+                        {existingGroups.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                        <option value="__custom__">+ Create / custom group…</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={draftLib.group}
+                        onChange={(e) => setDraftLib({ ...draftLib, group: e.target.value })}
+                        placeholder="Enter group name"
+                        className={INPUT_SM}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">

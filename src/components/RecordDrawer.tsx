@@ -36,6 +36,7 @@ import {
   Repeat,
   RotateCcw,
   Save,
+  Star,
   Trash2,
   UserPlus,
   X,
@@ -131,6 +132,8 @@ interface RecordDrawerProps {
   onJumpToRecord: (libraryId: string, recordId: string) => void;
   onAddLinkedChild: (childLibraryId: string, fkFieldKey: string, parentRecordId: string) => void;
   onAddFieldChoice?: (fieldId: string, newOption: string) => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
 }
 
 const INPUT_BASE =
@@ -560,6 +563,8 @@ export function RecordDrawer({
   onJumpToRecord,
   onAddLinkedChild,
   onAddFieldChoice,
+  isFavorite = false,
+  onToggleFavorite,
 }: RecordDrawerProps) {
   const existingRows = allRecords[library.id] || [];
   const [draft, setDraft] = useState<Record<string, CellValue>>(() =>
@@ -859,6 +864,21 @@ export function RecordDrawer({
                 <ChevronRight className="w-4 h-4" />
               </button>
               <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5" />
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  onClick={onToggleFavorite}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                    isFavorite
+                      ? 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20'
+                      : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                  }`}
+                  title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                  aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                >
+                  <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-amber-500' : ''}`} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onDuplicate(record)}
