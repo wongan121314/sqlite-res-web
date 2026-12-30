@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.22';
+export const APP_VERSION = '3.23';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -14,6 +14,16 @@ export interface WhatsNewItem {
 }
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
+  {
+    title: 'Excel Workspace Pro: Live Formula Highlighting, Resizing & Multi-Sheet',
+    description:
+      'Analyze records in a standalone temporary spreadsheet with drag/touch range selection, column & row resizing with auto-fit, color-coded formula reference highlighting, click-to-insert cell refs, autocomplete, fill handle, Undo/Redo, Find & Replace, Format Painter, Wrap Text, Borders, Freeze Col A, 45+ Excel functions, multi-sheet tabs, and mobile touch controls — never altering your database.',
+  },
+  {
+    title: 'Live Owner Sync, Per-Library Sync, View Lock, Report Sizes & Workflow Dry-Run',
+    description:
+      'Shared library owners see collaborator edits live, manual sync spins only on the active library, Reports export in A4/A3/A5/Letter/Legal/Tabloid sizes, View Lock blocks accidental taps while scrolling, and Workflows add Dry-Run testing, Visual Flow preview, starter recipes, step trace logs, and retries.',
+  },
   {
     title: 'Accordion, Wizard & Fork Layouts + OCR & Hold-to-Speak Voice',
     description:
