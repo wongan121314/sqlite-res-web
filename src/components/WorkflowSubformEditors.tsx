@@ -239,8 +239,131 @@ export function SubformField({
     commit(entries.filter((_, i) => i !== idx));
   };
 
-  const inputCls =
-    'w-full h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50';
+  const layout = field.options?.subformLayout || 'grid';
+  const gridCols = field.options?.subformGridCols || 2;
+  const compact = field.options?.subformDensity === 'compact';
+  const showLabels = field.options?.subformShowLabels !== false;
+  const bordered = field.options?.subformBordered !== false;
+  const headerTint = field.options?.subformHeaderBg || undefined;
+
+  const inputCls = compact
+    ? 'w-full h-7 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50'
+    : 'w-full h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50';
+
+  const gridColsCls =
+    layout === 'stacked' || gridCols === 1
+      ? 'grid-cols-1'
+      : gridCols === 3
+      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+      : 'grid-cols-1 sm:grid-cols-2';
+
+  const renderCellControl = (entry: SubformEntry, col: FieldDef, idx: number) => {
+    const val = entry[col.key] ?? '';
+    if (col.type === 'select' || col.type === 'radio' || col.type === 'status') {
+      return (
+        <select
+          value={val}
+          disabled={disabled}
+          onChange={(e) => updateCell(idx, col.key, e.target.value)}
+          className={inputCls}
+        >
+          <option value="">— Select —</option>
+          {(col.type === 'status'
+            ? getStatusStages(col).map((s) => s.label)
+            : col.options?.choices || []
+          ).map((opt) => (
+            <option key={opt} value={opt}>
+              {opt}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    if (col.type === 'checkbox') {
+      return (
+        <label className={`inline-flex items-center gap-2 ${compact ? 'h-7 text-[11.5px]' : 'h-8 text-[12px]'} text-[var(--text-secondary)] cursor-pointer`}>
+          <input
+            type="checkbox"
+            disabled={disabled}
+            checked={val === '1' || val === 'true'}
+            onChange={(e) => updateCell(idx, col.key, e.target.checked ? '1' : '0')}
+            className="accent-[var(--accent)]"
+          />
+          <span>
+            {val === '1' || val === 'true'
+              ? col.options?.booleanOnLabel || 'Yes'
+              : col.options?.booleanOffLabel || 'No'}
+          </span>
+        </label>
+      );
+    }
+    if (col.type === 'integer' || col.type === 'real') {
+      return (
+        <div className="flex items-center gap-1">
+          <input
+            type="number"
+            step={col.type === 'integer' ? '1' : 'any'}
+            disabled={disabled}
+            value={val}
+            onChange={(e) => updateCell(idx, col.key, e.target.value)}
+            placeholder={col.options?.placeholder || ''}
+            className={`${inputCls} font-mono flex-1 min-w-0`}
+          />
+          {!disabled && col.options?.enableCalculatorTile !== false && (
+            <button
+              type="button"
+              onClick={() =>
+                setCalcTarget({
+                  rowIdx: idx,
+                  colKey: col.key,
+                  isInteger: col.type === 'integer',
+                  initialValue: val,
+                })
+              }
+              className={`${compact ? 'h-7 w-7' : 'h-8 w-8'} rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer`}
+              title="Open calculator"
+              aria-label={`Open calculator for ${col.label}`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      );
+    }
+    if (col.type === 'date') {
+      return (
+        <input
+          type="date"
+          disabled={disabled}
+          value={val}
+          onChange={(e) => updateCell(idx, col.key, e.target.value)}
+          className={inputCls}
+        />
+      );
+    }
+    if (col.type === 'textarea') {
+      return (
+        <textarea
+          rows={compact ? 1 : 2}
+          disabled={disabled}
+          value={val}
+          onChange={(e) => updateCell(idx, col.key, e.target.value)}
+          placeholder={col.options?.placeholder || ''}
+          className="w-full px-2 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50 resize-y"
+        />
+      );
+    }
+    return (
+      <input
+        type={col.type === 'email' ? 'email' : col.type === 'url' ? 'url' : col.type === 'tel' ? 'tel' : 'text'}
+        disabled={disabled}
+        value={val}
+        onChange={(e) => updateCell(idx, col.key, e.target.value)}
+        placeholder={col.options?.placeholder || ''}
+        className={inputCls}
+      />
+    );
+  };
 
   return (
     <div className="space-y-2">
@@ -270,15 +393,87 @@ export function SubformField({
         >
           + Add first {targetLib.singularName.toLowerCase()} entry
         </button>
+      ) : layout === 'table' ? (
+        <div className={`w-full overflow-x-auto rounded-lg ${bordered ? 'border border-[var(--border-default)]' : ''} bg-[var(--bg-surface)]`}>
+          <table className="w-full min-w-[420px] border-collapse text-left">
+            {showLabels && (
+              <thead>
+                <tr
+                  className={bordered ? 'border-b border-[var(--border-default)]' : ''}
+                  style={headerTint ? { backgroundColor: headerTint } : undefined}
+                >
+                  {repeatable && (
+                    <th className={`w-8 text-center text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] ${compact ? 'px-1.5 py-1' : 'px-2 py-1.5'}`}>
+                      #
+                    </th>
+                  )}
+                  {visibleColumns.map((col) => (
+                    <th
+                      key={col.key}
+                      className={`text-[10.5px] font-semibold text-[var(--text-secondary)] whitespace-nowrap ${compact ? 'px-1.5 py-1' : 'px-2 py-1.5'}`}
+                    >
+                      {col.label}
+                    </th>
+                  ))}
+                  {repeatable && !disabled && <th className="w-14" />}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {entries.map((entry, idx) => (
+                <tr
+                  key={entry.__rowId || `sf-${idx}`}
+                  className={bordered && idx < entries.length - 1 ? 'border-b border-[var(--border-subtle)]' : ''}
+                >
+                  {repeatable && (
+                    <td className={`text-center font-mono text-[10.5px] text-[var(--text-faint)] align-middle ${compact ? 'px-1.5 py-1' : 'px-2 py-1.5'}`}>
+                      {idx + 1}
+                    </td>
+                  )}
+                  {visibleColumns.map((col) => (
+                    <td key={col.key} className={`align-top min-w-[120px] ${compact ? 'px-1.5 py-1' : 'px-2 py-1.5'}`}>
+                      {renderCellControl(entry, col, idx)}
+                    </td>
+                  ))}
+                  {repeatable && !disabled && (
+                    <td className={`align-middle whitespace-nowrap text-right ${compact ? 'px-1 py-1' : 'px-2 py-1.5'}`}>
+                      <div className="inline-flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => duplicateRow(idx)}
+                          className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          title="Duplicate entry"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeRow(idx)}
+                          className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                          title="Remove entry"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <div className="space-y-2">
+        <div className={compact ? 'space-y-1.5' : 'space-y-2'}>
           {entries.map((entry, idx) => (
             <div
               key={entry.__rowId || `sf-${idx}`}
-              className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5 space-y-2"
+              className={`rounded-lg bg-[var(--bg-subtle)]/40 overflow-hidden ${bordered ? 'border border-[var(--border-default)]' : ''}`}
             >
               {repeatable && (
-                <div className="flex items-center justify-between pb-1 border-b border-[var(--border-subtle)]">
+                <div
+                  className={`flex items-center justify-between ${bordered ? 'border-b border-[var(--border-subtle)]' : ''} ${compact ? 'px-2 py-1' : 'px-2.5 py-1.5'}`}
+                  style={headerTint ? { backgroundColor: headerTint } : undefined}
+                >
                   <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                     {targetLib.singularName} #{idx + 1}
                   </span>
@@ -304,106 +499,17 @@ export function SubformField({
                   )}
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {visibleColumns.map((col) => {
-                  const val = entry[col.key] ?? '';
-                  return (
-                    <div key={col.key} className="min-w-0">
+              <div className={`grid ${gridColsCls} ${compact ? 'gap-1.5 p-2' : 'gap-2 p-2.5'}`}>
+                {visibleColumns.map((col) => (
+                  <div key={col.key} className="min-w-0">
+                    {showLabels && (
                       <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-0.5 truncate">
                         {col.label}
                       </label>
-                      {col.type === 'select' || col.type === 'radio' || col.type === 'status' ? (
-                        <select
-                          value={val}
-                          disabled={disabled}
-                          onChange={(e) => updateCell(idx, col.key, e.target.value)}
-                          className={inputCls}
-                        >
-                          <option value="">— Select —</option>
-                          {(col.type === 'status'
-                            ? getStatusStages(col).map((s) => s.label)
-                            : col.options?.choices || []
-                          ).map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </select>
-                      ) : col.type === 'checkbox' ? (
-                        <label className="inline-flex items-center gap-2 h-8 text-[12px] text-[var(--text-secondary)] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            disabled={disabled}
-                            checked={val === '1' || val === 'true'}
-                            onChange={(e) => updateCell(idx, col.key, e.target.checked ? '1' : '0')}
-                            className="accent-[var(--accent)]"
-                          />
-                          <span>
-                            {val === '1' || val === 'true'
-                              ? col.options?.booleanOnLabel || 'Yes'
-                              : col.options?.booleanOffLabel || 'No'}
-                          </span>
-                        </label>
-                      ) : col.type === 'integer' || col.type === 'real' ? (
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step={col.type === 'integer' ? '1' : 'any'}
-                            disabled={disabled}
-                            value={val}
-                            onChange={(e) => updateCell(idx, col.key, e.target.value)}
-                            placeholder={col.options?.placeholder || ''}
-                            className={`${inputCls} font-mono flex-1 min-w-0`}
-                          />
-                          {!disabled && col.options?.enableCalculatorTile !== false && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCalcTarget({
-                                  rowIdx: idx,
-                                  colKey: col.key,
-                                  isInteger: col.type === 'integer',
-                                  initialValue: val,
-                                })
-                              }
-                              className="h-8 w-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
-                              title="Open calculator"
-                              aria-label={`Open calculator for ${col.label}`}
-                            >
-                              <Calculator className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ) : col.type === 'date' ? (
-                        <input
-                          type="date"
-                          disabled={disabled}
-                          value={val}
-                          onChange={(e) => updateCell(idx, col.key, e.target.value)}
-                          className={inputCls}
-                        />
-                      ) : col.type === 'textarea' ? (
-                        <textarea
-                          rows={2}
-                          disabled={disabled}
-                          value={val}
-                          onChange={(e) => updateCell(idx, col.key, e.target.value)}
-                          placeholder={col.options?.placeholder || ''}
-                          className="w-full px-2 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50 resize-y"
-                        />
-                      ) : (
-                        <input
-                          type={col.type === 'email' ? 'email' : col.type === 'url' ? 'url' : col.type === 'tel' ? 'tel' : 'text'}
-                          disabled={disabled}
-                          value={val}
-                          onChange={(e) => updateCell(idx, col.key, e.target.value)}
-                          placeholder={col.options?.placeholder || ''}
-                          className={inputCls}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                    )}
+                    {renderCellControl(entry, col, idx)}
+                  </div>
+                ))}
               </div>
             </div>
           ))}

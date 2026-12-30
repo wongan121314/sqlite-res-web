@@ -818,6 +818,24 @@ function sanitizeEditFieldInputs(raw: unknown): ProposedLibraryFieldEdit[] {
   return out;
 }
 
+const VALID_ACTION_TYPES = new Set([
+  'create',
+  'update',
+  'create_chart',
+  'update_chart',
+  'create_library',
+  'update_library',
+  'delete_library',
+  'create_group',
+  'rename_group',
+  'delete_group',
+  'create_automation',
+  'update_automation',
+  'toggle_automation',
+  'run_automation',
+  'delete_automation',
+]);
+
 function parseAssistantResponse(
   rawReply: string,
   msgId: string
@@ -826,14 +844,31 @@ function parseAssistantResponse(
   actions: ProposedAssistantAction[];
 } {
   const actions: ProposedAssistantAction[] = [];
-  const blockRegex = /```fieldbase-action(?:\s+json)?\s*([\s\S]*?)```/gi;
+  const blockRegex = /```(fieldbase-action(?:\s+json)?|json)?[ \t]*\r?\n?([\s\S]*?)```/gi;
   let actionIdx = 0;
 
   const cleaned = rawReply
-    .replace(blockRegex, (_full, jsonText: string) => {
+    .replace(blockRegex, (fullMatch, langTag: string | undefined, jsonText: string) => {
+      const isExplicitActionTag = Boolean(langTag && langTag.toLowerCase().startsWith('fieldbase-action'));
+      const trimmed = (jsonText || '').trim();
+      if (!trimmed) return fullMatch;
+      // Only inspect generic/json fences if they look like a JSON object or array
+      if (!isExplicitActionTag && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+        return fullMatch;
+      }
       try {
-        const parsed = JSON.parse(jsonText.trim());
+        const parsed = JSON.parse(trimmed);
         const items = Array.isArray(parsed) ? parsed : [parsed];
+        const hasValidAction = items.some(
+          (it) =>
+            it &&
+            typeof it === 'object' &&
+            typeof (it as Record<string, unknown>).type === 'string' &&
+            VALID_ACTION_TYPES.has(((it as Record<string, unknown>).type as string).trim())
+        );
+        if (!hasValidAction) {
+          return isExplicitActionTag ? '' : fullMatch;
+        }
         for (const item of items) {
           if (!item || typeof item !== 'object') continue;
           const obj = item as Record<string, unknown>;
@@ -1085,10 +1120,11 @@ function parseAssistantResponse(
             });
           }
         }
+        return '';
       } catch {
         // Ignore malformed JSON blocks safely without crashing the chat
+        return isExplicitActionTag ? '' : fullMatch;
       }
-      return '';
     })
     .replace(/\n{3,}/g, '\n\n')
     .trim();

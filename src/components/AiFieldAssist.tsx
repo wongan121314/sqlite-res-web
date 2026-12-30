@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { Sparkles, X, Loader2, Wand2, FileText, Heading1, Send } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Sparkles, X, Loader2, Wand2, FileText, Heading1, Send, Mic, MicOff } from 'lucide-react';
 import { requestFieldAssist } from '../services/aiClient';
 import { TilePopover } from './TilePopover';
 
@@ -20,6 +20,24 @@ export interface AiFieldAssistProps {
 
 type AssistAction = 'title' | 'generate' | 'improve' | 'summarize' | 'expand' | 'custom';
 
+interface SpeechRecLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+function getSpeechRecCtor(): (new () => SpeechRecLike) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as Record<string, unknown>;
+  const ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+  return typeof ctor === 'function' ? (ctor as new () => SpeechRecLike) : null;
+}
+
 export function AiFieldAssist({
   fieldLabel,
   fieldType,
@@ -33,11 +51,81 @@ export function AiFieldAssist({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customPrompt, setCustomPrompt] = useState('');
+  const [listening, setListening] = useState(false);
+  const recRef = useRef<SpeechRecLike | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      recRef.current = null;
+    };
+  }, []);
+
+  const stopListening = () => {
+    try {
+      recRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recRef.current = null;
+    setListening(false);
+  };
+
+  const toggleVoice = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    const Ctor = getSpeechRecCtor();
+    if (!Ctor) {
+      setError('Voice-to-text is not supported in this browser.');
+      return;
+    }
+    setError(null);
+    const rec = new Ctor();
+    rec.lang = navigator.language || 'en-US';
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.onresult = (ev) => {
+      const parts: string[] = [];
+      for (let i = 0; i < ev.results.length; i += 1) {
+        const res = ev.results[i];
+        if (res && res[0]?.transcript) parts.push(res[0].transcript.trim());
+      }
+      const heard = parts.filter(Boolean).join(' ');
+      if (heard) {
+        setCustomPrompt((prev) => (prev.trim() ? `${prev.trim()} ${heard}` : heard));
+      }
+    };
+    rec.onerror = (ev) => {
+      if (ev?.error && ev.error !== 'aborted' && ev.error !== 'no-speech') {
+        setError(`Voice input error: ${ev.error}`);
+      }
+      setListening(false);
+    };
+    rec.onend = () => {
+      setListening(false);
+      recRef.current = null;
+    };
+    recRef.current = rec;
+    try {
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+      setError('Could not start microphone.');
+    }
+  };
 
   const runAction = async (action: AssistAction) => {
     if (loading) return;
+    if (listening) stopListening();
     if (action === 'custom' && !customPrompt.trim()) {
-      setError('Enter an instruction first.');
+      setError('Enter or dictate an instruction first.');
       return;
     }
     setLoading(true);
@@ -76,6 +164,7 @@ export function AiFieldAssist({
         disabled={disabled}
         onClick={() => {
           setError(null);
+          if (open && listening) stopListening();
           setOpen((o) => !o);
         }}
         title={`AI assist for ${fieldLabel}`}
@@ -87,8 +176,11 @@ export function AiFieldAssist({
 
       <TilePopover
         open={open}
-        onClose={() => setOpen(false)}
-        desktopClassName="right-0 top-full mt-1.5 w-72 p-3"
+        onClose={() => {
+          if (listening) stopListening();
+          setOpen(false);
+        }}
+        desktopClassName="right-0 top-full mt-1.5 w-80 p-3"
         mobileMaxWidthClassName="max-w-sm"
       >
         <div className="space-y-2.5">
@@ -99,7 +191,10 @@ export function AiFieldAssist({
               </div>
               <button
                 type="button"
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  if (listening) stopListening();
+                  setOpen(false);
+                }}
                 className="p-0.5 rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
                 aria-label="Close AI assist"
               >
@@ -162,6 +257,24 @@ export function AiFieldAssist({
               onClick={(e) => e.stopPropagation()}
               className="flex items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)]"
             >
+              <button
+                type="button"
+                disabled={loading}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  toggleVoice();
+                }}
+                title={listening ? 'Stop voice dictation' : 'Dictate AI instruction'}
+                aria-label={listening ? 'Stop voice dictation' : 'Dictate AI instruction'}
+                className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center shrink-0 disabled:opacity-45 cursor-pointer transition-colors ${
+                  listening
+                    ? 'border-red-500 bg-red-500/15 text-red-600 animate-pulse'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
               <input
                 type="text"
                 value={customPrompt}
@@ -173,7 +286,7 @@ export function AiFieldAssist({
                     void runAction('custom');
                   }
                 }}
-                placeholder="Ask AI to write anything..."
+                placeholder={listening ? 'Listening...' : 'Ask or speak to AI...'}
                 disabled={loading}
                 className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
@@ -192,6 +305,12 @@ export function AiFieldAssist({
               </button>
             </div>
 
+            {listening && (
+              <div className="flex items-center gap-1.5 text-[11.5px] text-red-600 font-medium">
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                Listening... tap mic to stop.
+              </div>
+            )}
             {loading && (
               <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />

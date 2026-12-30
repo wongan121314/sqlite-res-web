@@ -2960,6 +2960,61 @@ export default function App() {
     );
   };
 
+  const handleCopyLibrary = useCallback(
+    (source: LibraryDef, options?: { includeRecords?: boolean; fromShared?: boolean }) => {
+      const includeRecords = Boolean(options?.includeRecords);
+      const fromShared = Boolean(options?.fromShared);
+      const now = new Date().toISOString();
+      const newLibId = uid('lib');
+      const baseName = `${source.name.trim() || 'Library'} (Copy)`;
+      const existingNames = new Set(librariesRef.current.map((l) => l.name.trim().toLowerCase()));
+      let finalName = baseName;
+      let counter = 2;
+      while (existingNames.has(finalName.toLowerCase())) {
+        finalName = `${source.name.trim() || 'Library'} (Copy ${counter++})`;
+      }
+
+      const clonedFields = (source.fields || []).map((f) => ({
+        ...JSON.parse(JSON.stringify(f)),
+        id: uid('fld'),
+      }));
+
+      const copiedLib: LibraryDef = {
+        ...JSON.parse(JSON.stringify(source)),
+        id: newLibId,
+        name: finalName,
+        singularName: source.singularName ? `${source.singularName} (Copy)` : finalName,
+        group: fromShared ? 'My Libraries' : source.group || 'My Libraries',
+        description: fromShared
+          ? `Copied structure from shared library "${source.name}".`
+          : source.description,
+        fields: clonedFields,
+        locked: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const copiedRecords: Array<Record<string, CellValue>> | undefined = includeRecords
+        ? (recordsByLibrary[source.id] || []).map((row) => {
+            const cleaned: Record<string, CellValue> = {};
+            Object.entries(row).forEach(([k, v]) => {
+              if (k === '__id' || k === '__createdAt' || k === '__updatedAt' || v === undefined) return;
+              cleaned[k] = v;
+            });
+            return cleaned;
+          })
+        : undefined;
+
+      handleCreateLibrary(copiedLib, { navigate: true }, copiedRecords);
+      showToast(
+        includeRecords
+          ? `Copied "${source.name}" with ${copiedRecords?.length || 0} records.`
+          : `Copied structure of "${source.name}" to ${copiedLib.group}.`
+      );
+    },
+    [handleCreateLibrary, recordsByLibrary, showToast]
+  );
+
   const handleDeleteLibrary = (libraryId: string) => {
     const lib = librariesRef.current.find((l) => l.id === libraryId);
     if (!lib || lib.locked) return;
@@ -4452,6 +4507,7 @@ export default function App() {
           onClose={() => setDesignerLibId(null)}
           onSaveLibrary={handleSaveLibraryDesign}
           onDeleteLibrary={handleDeleteLibrary}
+          onCopyLibrary={(source, opts) => handleCopyLibrary(source, opts)}
         />
       )}
 
@@ -4478,6 +4534,7 @@ export default function App() {
             setActiveSharedEntry(null);
             setActivePage('home');
           }}
+          onCopyStructure={(lib) => handleCopyLibrary(lib, { includeRecords: false, fromShared: true })}
           onNotify={showToast}
         />
       )}

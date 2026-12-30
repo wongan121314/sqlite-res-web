@@ -103,7 +103,18 @@ export function SvgChart({
   const [hoverInfo, setHoverInfo] = useState<{ text: string; x: number; y: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const svgElRef = useRef<SVGSVGElement | null>(null);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const zoomRef = useRef(1);
+  const rafRef = useRef<number | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+
+  panRef.current = pan;
+  zoomRef.current = zoom;
 
   const colors = useMemo(() => {
     const base = COLOR_PALETTES[palette] || COLOR_PALETTES.fieldbase;
@@ -151,90 +162,213 @@ export function SvgChart({
     );
   }
 
+  const clampPan = (x: number, y: number, z: number) => {
+    const el = viewportRef.current;
+    const w = el?.clientWidth || 320;
+    const h = el?.clientHeight || 220;
+    const maxX = Math.max(40, (w * Math.max(z - 1, 0)) / 2 + 48);
+    const maxY = Math.max(40, (h * Math.max(z - 1, 0)) / 2 + 48);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    };
+  };
+
+  const applyTransformNow = (x: number, y: number, z: number) => {
+    const svg = svgElRef.current;
+    if (svg) {
+      svg.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
+    }
+  };
+
   const adjustZoom = (delta: number) => {
-    setZoom((z) => {
-      const next = Math.max(0.6, Math.min(4, Number((z + delta).toFixed(2))));
-      if (next === 1) setPan({ x: 0, y: 0 });
-      return next;
-    });
+    const next = Math.max(1, Math.min(4, Number((zoomRef.current + delta).toFixed(2))));
+    zoomRef.current = next;
+    setZoom(next);
+    if (next <= 1) {
+      panRef.current = { x: 0, y: 0 };
+      setPan({ x: 0, y: 0 });
+    } else {
+      const clamped = clampPan(panRef.current.x, panRef.current.y, next);
+      panRef.current = clamped;
+      setPan(clamped);
+    }
+  };
+
+  const endPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    if (pointersRef.current.size === 0) {
+      if (dragRef.current) {
+        dragRef.current = null;
+        if (rafRef.current !== null) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        setPan({ ...panRef.current });
+      }
+      setIsDragging(false);
+    } else if (pointersRef.current.size === 1) {
+      const remaining = Array.from(pointersRef.current.values())[0];
+      dragRef.current = {
+        startX: remaining.x,
+        startY: remaining.y,
+        origX: panRef.current.x,
+        origY: panRef.current.y,
+      };
+    }
   };
 
   return (
     <div className="w-full space-y-2 relative group">
       {/* Zoom / Pan Toolbar */}
-      <div className="flex items-center justify-end gap-1 print:hidden">
-        <div className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden text-[11px]">
+      <div className="flex items-center justify-between gap-2 print:hidden">
+        <span className="text-[10.5px] text-[var(--text-faint)] sm:hidden">
+          {zoom > 1 ? 'Drag to pan · Pinch to zoom' : 'Pinch or tap + to zoom'}
+        </span>
+        <div className="ml-auto inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden text-[11px]">
           <button
             type="button"
-            onClick={() => adjustZoom(-0.25)}
+            disabled={zoom <= 1}
+            onClick={() => adjustZoom(-0.5)}
             title="Zoom out"
             aria-label="Zoom out chart"
-            className="h-6 w-6 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="h-7 w-7 sm:h-6 sm:w-6 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
           >
-            <Minus className="w-3 h-3" />
+            <Minus className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
           </button>
-          <span className="px-1.5 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums min-w-[40px] text-center">
+          <span className="px-1.5 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums min-w-[42px] text-center">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
-            onClick={() => adjustZoom(0.25)}
+            disabled={zoom >= 4}
+            onClick={() => adjustZoom(0.5)}
             title="Zoom in"
             aria-label="Zoom in chart"
-            className="h-6 w-6 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="h-7 w-7 sm:h-6 sm:w-6 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
           </button>
           {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
             <button
               type="button"
               onClick={() => {
+                zoomRef.current = 1;
+                panRef.current = { x: 0, y: 0 };
                 setZoom(1);
                 setPan({ x: 0, y: 0 });
               }}
               title="Reset zoom and pan"
               aria-label="Reset chart view"
-              className="h-6 w-6 flex items-center justify-center border-l border-[var(--border-default)] text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+              className="h-7 w-7 sm:h-6 sm:w-6 flex items-center justify-center border-l border-[var(--border-default)] text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
+              <RotateCcw className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
             </button>
           )}
         </div>
       </div>
 
       <div
-        className={`w-full overflow-hidden rounded-lg ${zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        ref={viewportRef}
+        className={`w-full overflow-hidden rounded-lg select-none ${
+          zoom > 1 ? 'touch-none cursor-grab active:cursor-grabbing' : 'touch-pan-y'
+        }`}
+        style={{ overscrollBehavior: zoom > 1 ? 'contain' : 'auto' }}
         onWheel={(e) => {
           if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
-            adjustZoom(e.deltaY < 0 ? 0.2 : -0.2);
+            adjustZoom(e.deltaY < 0 ? 0.25 : -0.25);
           }
         }}
         onPointerDown={(e) => {
-          if (zoom <= 1) return;
-          dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointersRef.current.size === 2) {
+            const pts = Array.from(pointersRef.current.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            pinchRef.current = { startDist: dist || 1, startZoom: zoomRef.current };
+            dragRef.current = null;
+            setIsDragging(true);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          if (zoomRef.current <= 1) return;
+          dragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: panRef.current.x,
+            origY: panRef.current.y,
+          };
+          setIsDragging(true);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
         }}
         onPointerMove={(e) => {
-          if (!dragRef.current) return;
+          if (!pointersRef.current.has(e.pointerId)) return;
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+          if (pointersRef.current.size === 2 && pinchRef.current) {
+            const pts = Array.from(pointersRef.current.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            const rawZoom = pinchRef.current.startZoom * (dist / pinchRef.current.startDist);
+            const nextZoom = Math.max(1, Math.min(4, Number(rawZoom.toFixed(2))));
+            zoomRef.current = nextZoom;
+            const nextPan =
+              nextZoom <= 1
+                ? { x: 0, y: 0 }
+                : clampPan(panRef.current.x, panRef.current.y, nextZoom);
+            panRef.current = nextPan;
+            if (rafRef.current === null) {
+              rafRef.current = requestAnimationFrame(() => {
+                rafRef.current = null;
+                applyTransformNow(panRef.current.x, panRef.current.y, zoomRef.current);
+                setZoom(zoomRef.current);
+              });
+            }
+            return;
+          }
+
+          if (!dragRef.current || zoomRef.current <= 1) return;
           const dx = e.clientX - dragRef.current.startX;
           const dy = e.clientY - dragRef.current.startY;
-          setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+          const nextPan = clampPan(
+            dragRef.current.origX + dx,
+            dragRef.current.origY + dy,
+            zoomRef.current
+          );
+          panRef.current = nextPan;
+          if (rafRef.current === null) {
+            rafRef.current = requestAnimationFrame(() => {
+              rafRef.current = null;
+              applyTransformNow(panRef.current.x, panRef.current.y, zoomRef.current);
+            });
+          }
         }}
-        onPointerUp={() => {
-          dragRef.current = null;
-        }}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
+        onLostPointerCapture={endPointer}
         onPointerLeave={() => {
-          dragRef.current = null;
           setHoverInfo(null);
         }}
       >
         <svg
+          ref={svgElRef}
           id={svgId}
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto block select-none transition-transform duration-75"
+          className={`w-full h-auto block select-none ${isDragging ? '' : 'transition-transform duration-150 ease-out'}`}
           style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             transformOrigin: 'center center',
+            willChange: zoom > 1 || isDragging ? 'transform' : 'auto',
           }}
           role="img"
           aria-label={`${chartType} chart`}

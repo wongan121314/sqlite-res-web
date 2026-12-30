@@ -8,6 +8,7 @@ import { User } from 'firebase/auth';
 import {
   Check,
   Cloud,
+  Copy,
   LogOut,
   Mail,
   RefreshCw,
@@ -45,6 +46,7 @@ interface ShareLibraryModalProps {
   onPublished?: (libraryId: string) => void;
   onUnshared?: (libraryId: string) => void;
   onLeftShared?: (libraryId: string) => void;
+  onCopyStructure?: (library: LibraryDef) => void;
   onNotify?: (message: string) => void;
 }
 
@@ -58,6 +60,7 @@ export function ShareLibraryModal({
   onPublished,
   onUnshared,
   onLeftShared,
+  onCopyStructure,
   onNotify,
 }: ShareLibraryModalProps) {
   const [members, setMembers] = useState<SharedLibraryMember[]>([]);
@@ -403,6 +406,30 @@ export function ShareLibraryModal({
                 Changes made by you or other collaborators sync live via Firestore. Only the owner
                 can change field structure or invite additional members.
               </p>
+
+              {onCopyStructure && (
+                <div className="p-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      Reuse this structure
+                    </div>
+                    <p className="text-[11.5px] text-[var(--text-muted)]">
+                      Copy the fields and settings into a new private library in your workspace.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCopyStructure(library);
+                      onClose();
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy structure
+                  </button>
+                </div>
+              )}
 
               <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between">
                 {!confirmLeave ? (

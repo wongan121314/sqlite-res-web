@@ -379,6 +379,12 @@ export interface FieldOptions {
   subformColumns?: string[];
   subformRepeatable?: boolean;
   subformOnDelete?: 'keep' | 'delete';
+  subformLayout?: 'grid' | 'table' | 'stacked';
+  subformGridCols?: 1 | 2 | 3;
+  subformDensity?: 'comfortable' | 'compact';
+  subformShowLabels?: boolean;
+  subformHeaderBg?: string;
+  subformBordered?: boolean;
 
   // Lookup (pulls column from a related record)
   lookupRelationKey?: string;

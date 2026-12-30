@@ -59,6 +59,7 @@ interface FieldDesignerModalProps {
   onClose: () => void;
   onSaveLibrary: (updated: LibraryDef) => void;
   onDeleteLibrary: (libraryId: string) => void;
+  onCopyLibrary?: (source: LibraryDef, options: { includeRecords: boolean }) => void;
 }
 
 const INPUT_SM =
@@ -82,6 +83,7 @@ export function FieldDesignerModal({
   onClose,
   onSaveLibrary,
   onDeleteLibrary,
+  onCopyLibrary,
 }: FieldDesignerModalProps) {
   const [tab, setTab] = useState<'fields' | 'settings'>('fields');
   const [mobilePane, setMobilePane] = useState<'palette' | 'list' | 'inspector'>('list');
@@ -2332,6 +2334,140 @@ export function FieldDesignerModal({
                             </p>
                           </div>
                         )}
+
+                        <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                            Column Display Style
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Layout
+                              </label>
+                              <select
+                                value={selectedField.options?.subformLayout || 'grid'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    subformLayout: e.target.value as 'grid' | 'table' | 'stacked',
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="grid">Grid cards</option>
+                                <option value="table">Table rows</option>
+                                <option value="stacked">Stacked list</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Density
+                              </label>
+                              <select
+                                value={selectedField.options?.subformDensity || 'comfortable'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    subformDensity: e.target.value as 'comfortable' | 'compact',
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="comfortable">Comfortable</option>
+                                <option value="compact">Compact</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {(selectedField.options?.subformLayout || 'grid') === 'grid' && (
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Columns per row (tablet/desktop)
+                              </label>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                {([1, 2, 3] as const).map((cols) => {
+                                  const active = (selectedField.options?.subformGridCols || 2) === cols;
+                                  return (
+                                    <button
+                                      key={cols}
+                                      type="button"
+                                      onClick={() =>
+                                        updateFieldOptions(selectedField.id, { subformGridCols: cols })
+                                      }
+                                      className={`h-7 rounded-md border text-[11.5px] font-medium cursor-pointer transition-colors ${
+                                        active
+                                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                                      }`}
+                                    >
+                                      {cols} {cols === 1 ? 'col' : 'cols'}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                            <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={selectedField.options?.subformShowLabels !== false}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    subformShowLabels: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              Show labels
+                            </label>
+                            <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={selectedField.options?.subformBordered !== false}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    subformBordered: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              Row borders
+                            </label>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] text-[var(--text-muted)]">
+                              Header / accent tint
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={selectedField.options?.subformHeaderBg || '#f1f5f9'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    subformHeaderBg: e.target.value,
+                                  })
+                                }
+                                className="h-7 w-9 rounded border border-[var(--border-default)] bg-transparent cursor-pointer p-0.5"
+                                title="Pick header/row tint color"
+                              />
+                              {selectedField.options?.subformHeaderBg && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateFieldOptions(selectedField.id, {
+                                      subformHeaderBg: undefined,
+                                    })
+                                  }
+                                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] underline cursor-pointer"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     );
                   })()}
@@ -4838,6 +4974,41 @@ export function FieldDesignerModal({
                 {draftLib.locked ? 'Unlock' : 'Lock'}
               </button>
             </div>
+
+            {onCopyLibrary && (
+              <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-default)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    Copy library
+                  </div>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    Create a duplicate of &ldquo;{draftLib.name}&rdquo; with its structure only, or include all {recordCount} records.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCopyLibrary(draftLib, { includeRecords: false });
+                      onClose();
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap"
+                  >
+                    Copy structure
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCopyLibrary(draftLib, { includeRecords: true });
+                      onClose();
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Copy with records
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Danger zone */}
             <div className="p-4 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)]/50 space-y-3">
