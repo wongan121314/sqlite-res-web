@@ -1797,11 +1797,11 @@ ${renderPlacementImgsHtml('footer')}
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)] min-w-0">
       {/* Top Toolbar */}
-      <div className="px-3 sm:px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center gap-2 shrink-0">
+      <div className="px-3 sm:px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap overflow-x-auto items-center gap-2 shrink-0 min-w-0">
         <button
           type="button"
           onClick={() => setSidebarOpen((o) => !o)}
-          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title={sidebarOpen ? 'Hide report designer' : 'Show report designer'}
         >
           {sidebarOpen ? (
@@ -1813,11 +1813,11 @@ ${renderPlacementImgsHtml('footer')}
         </button>
 
         {/* Mode Switch: Visual vs Custom HTML/CSS */}
-        <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 text-[11.5px] font-semibold">
+        <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 text-[11.5px] font-semibold shrink-0 whitespace-nowrap">
           <button
             type="button"
             onClick={() => updateReport({ mode: 'visual' })}
-            className={`px-2.5 h-7 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            className={`px-2.5 h-7 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               activeMode === 'visual'
                 ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -1828,7 +1828,7 @@ ${renderPlacementImgsHtml('footer')}
           <button
             type="button"
             onClick={() => updateReport({ mode: 'custom' })}
-            className={`px-2.5 h-7 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            className={`px-2.5 h-7 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               activeMode === 'custom'
                 ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -1842,7 +1842,7 @@ ${renderPlacementImgsHtml('footer')}
           value={activeReport.id}
           onChange={(e) => setActiveReportId(e.target.value)}
           aria-label="Select saved report"
-          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] max-w-[190px]"
+          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] max-w-[190px] shrink-0"
         >
           {reports.map((r) => (
             <option key={r.id} value={r.id}>
@@ -1854,7 +1854,7 @@ ${renderPlacementImgsHtml('footer')}
         <button
           type="button"
           onClick={handleNewReport}
-          className="h-8 px-2 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
+          className="h-8 px-2 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
           title="New report template"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -1863,7 +1863,7 @@ ${renderPlacementImgsHtml('footer')}
         <button
           type="button"
           onClick={handleDuplicateReport}
-          className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+          className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer shrink-0"
           title="Duplicate report"
         >
           <Copy className="w-3.5 h-3.5" />
@@ -1872,19 +1872,19 @@ ${renderPlacementImgsHtml('footer')}
           <button
             type="button"
             onClick={handleDeleteReport}
-            className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger)] flex items-center justify-center cursor-pointer"
+            className="h-8 w-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger)] flex items-center justify-center cursor-pointer shrink-0"
             title="Delete report"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         )}
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
           {onOpenComments && (
             <button
               type="button"
               onClick={onOpenComments}
-              className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
                 (commentCount ?? 0) > 0
                   ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
                   : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -1901,7 +1901,7 @@ ${renderPlacementImgsHtml('footer')}
           <button
             type="button"
             onClick={handleExportHtml}
-            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             title="Export self-contained HTML report with clickable links and embedded images"
           >
             <Download className="w-3.5 h-3.5" />
@@ -1910,7 +1910,7 @@ ${renderPlacementImgsHtml('footer')}
           <button
             type="button"
             onClick={handlePrintPdf}
-            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             title="Print or Save as PDF with clickable links"
           >
             <Printer className="w-3.5 h-3.5" />
@@ -1921,19 +1921,19 @@ ${renderPlacementImgsHtml('footer')}
 
       {/* Connected Selection Scope Banner */}
       {hasIncomingSelection && (
-        <div className="px-4 py-2 bg-[var(--accent-soft)] border-b border-[var(--accent)]/25 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0">
-          <div className="flex items-center gap-2 text-[var(--accent)] font-medium">
+        <div className="px-3 sm:px-4 py-2 bg-[var(--accent-soft)] border-b border-[var(--accent)]/25 flex flex-nowrap overflow-x-auto items-center justify-between gap-2 text-[12px] shrink-0 min-w-0">
+          <div className="flex items-center gap-2 text-[var(--accent)] font-medium shrink-0 whitespace-nowrap">
             <span>
               {scopeMode === 'selected'
                 ? `Using ${scopedRecords.length} selected record${scopedRecords.length === 1 ? '' : 's'} from ${library.name}`
                 : `Showing all ${records.length} records (${selectedRecordIds?.length || 0} selected in library)`}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setScopeMode('selected')}
-              className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold border cursor-pointer ${
+              className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold border cursor-pointer shrink-0 whitespace-nowrap ${
                 scopeMode === 'selected'
                   ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-default)]'
@@ -1944,7 +1944,7 @@ ${renderPlacementImgsHtml('footer')}
             <button
               type="button"
               onClick={() => setScopeMode('all')}
-              className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold border cursor-pointer ${
+              className={`h-7 px-2.5 rounded-md text-[11.5px] font-semibold border cursor-pointer shrink-0 whitespace-nowrap ${
                 scopeMode === 'all'
                   ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-default)]'

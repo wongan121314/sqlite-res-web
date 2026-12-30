@@ -6,6 +6,7 @@
 import React, { useState } from 'react';
 import { Sparkles, X, Loader2, Wand2, FileText, Heading1, Send } from 'lucide-react';
 import { requestFieldAssist } from '../services/aiClient';
+import { TilePopover } from './TilePopover';
 
 export interface AiFieldAssistProps {
   fieldLabel: string;
@@ -84,10 +85,13 @@ export function AiFieldAssist({
         <Sparkles className="w-4 h-4" />
       </button>
 
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-full mt-1.5 z-50 w-72 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:mt-0 max-sm:w-[calc(100vw-24px)] max-sm:max-w-sm max-sm:max-h-[82vh] max-sm:overflow-y-auto rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-3 space-y-2.5">
+      <TilePopover
+        open={open}
+        onClose={() => setOpen(false)}
+        desktopClassName="right-0 top-full mt-1.5 w-72 p-3"
+        mobileMaxWidthClassName="max-w-sm"
+      >
+        <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)] truncate">
                 <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
@@ -197,9 +201,8 @@ export function AiFieldAssist({
             {error && (
               <p className="text-[11.5px] text-[var(--danger)] leading-snug">{error}</p>
             )}
-          </div>
-        </>
-      )}
+        </div>
+      </TilePopover>
     </div>
   );
 }

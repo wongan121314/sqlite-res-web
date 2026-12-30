@@ -1983,12 +1983,13 @@ function SelectionActionBar({
   };
 
   return (
-    <div className="px-4 sm:px-6 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--accent)]/25 flex flex-wrap items-center gap-2 shrink-0">
-      <span className="text-[12.5px] font-semibold text-[var(--accent)] mr-1">
+    <div className="px-3 sm:px-6 py-2.5 bg-[var(--accent-soft)] border-b border-[var(--accent)]/25 flex flex-col gap-2 shrink-0 min-w-0">
+      <div className="flex flex-nowrap overflow-x-auto items-center gap-2 min-w-0">
+      <span className="text-[12.5px] font-semibold text-[var(--accent)] mr-1 shrink-0 whitespace-nowrap">
         {selectedRows.length} {isSingle ? library.singularName : library.name} selected
       </span>
 
-      <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] mr-2 cursor-pointer">
+      <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] mr-2 shrink-0 whitespace-nowrap cursor-pointer">
         <input
           type="checkbox"
           checked={includeAttachments}
@@ -2002,7 +2003,7 @@ function SelectionActionBar({
         <button
           type="button"
           onClick={() => onOpenSingle(selectedRows[0])}
-          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 whitespace-nowrap"
         >
           Open
         </button>
@@ -2011,9 +2012,9 @@ function SelectionActionBar({
       <button
         type="button"
         onClick={handleShare}
-        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
       >
-        <Share2 className="w-3.5 h-3.5" /> Share
+        <Share2 className="w-3.5 h-3.5 shrink-0" /> Share
       </button>
 
       <button
@@ -2023,9 +2024,9 @@ function SelectionActionBar({
           downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}.txt`, txt, 'text/plain');
           onNotify?.('Exported as Text.');
         }}
-        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
       >
-        <Download className="w-3.5 h-3.5" /> Text
+        <Download className="w-3.5 h-3.5 shrink-0" /> Text
       </button>
 
       <button
@@ -2035,18 +2036,18 @@ function SelectionActionBar({
           downloadBlob(`${library.name.toLowerCase().replace(/\s+/g, '_')}.csv`, csv, 'text/csv');
           onNotify?.('Exported as CSV.');
         }}
-        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+        className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
       >
-        <Download className="w-3.5 h-3.5" /> CSV
+        <Download className="w-3.5 h-3.5 shrink-0" /> CSV
       </button>
 
       {onPrint && (
         <button
           type="button"
           onClick={() => onPrint(selectedRows, includeAttachments)}
-          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
         >
-          <FileText className="w-3.5 h-3.5" /> PDF
+          <FileText className="w-3.5 h-3.5 shrink-0" /> PDF
         </button>
       )}
 
@@ -2054,10 +2055,10 @@ function SelectionActionBar({
         <button
           type="button"
           onClick={() => onOpenReport(selectedRows)}
-          className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white border border-[var(--accent)] text-[12px] font-medium hover:bg-[var(--accent-hover)] inline-flex items-center gap-1 cursor-pointer"
+          className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white border border-[var(--accent)] text-[12px] font-medium hover:bg-[var(--accent-hover)] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
           title="Open selected records directly in Reports Designer"
         >
-          <FileText className="w-3.5 h-3.5" /> Report
+          <FileText className="w-3.5 h-3.5 shrink-0" /> Report
         </button>
       )}
 
@@ -2068,9 +2069,9 @@ function SelectionActionBar({
             onDuplicate(ids);
             onClear();
           }}
-          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
         >
-          <Copy className="w-3.5 h-3.5" /> {isSingle ? 'Copy' : `Copy (${selectedRows.length})`}
+          <Copy className="w-3.5 h-3.5 shrink-0" /> {isSingle ? 'Copy' : `Copy (${selectedRows.length})`}
         </button>
       )}
 
@@ -2089,20 +2090,20 @@ function SelectionActionBar({
             }
             setBulkOpen((o) => !o);
           }}
-          className={`h-7 px-2.5 rounded-md border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+          className={`h-7 px-2.5 rounded-md border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap ${
             bulkOpen
               ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
               : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
           }`}
           title="Update one field across all selected records"
         >
-          <PenLine className="w-3.5 h-3.5" /> Bulk Edit
+          <PenLine className="w-3.5 h-3.5 shrink-0" /> Bulk Edit
         </button>
       )}
 
       {onDelete && (
         confirmDel ? (
-          <div className="inline-flex items-center gap-1">
+          <div className="inline-flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -2110,14 +2111,14 @@ function SelectionActionBar({
                 setConfirmDel(false);
                 onClear();
               }}
-              className="h-7 px-2.5 rounded-md bg-[var(--danger)] text-white text-[12px] font-semibold"
+              className="h-7 px-2.5 rounded-md bg-[var(--danger)] text-white text-[12px] font-semibold shrink-0 whitespace-nowrap"
             >
               Confirm Delete
             </button>
             <button
               type="button"
               onClick={() => setConfirmDel(false)}
-              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px]"
+              className="h-7 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] shrink-0 whitespace-nowrap"
             >
               Cancel
             </button>
@@ -2126,9 +2127,9 @@ function SelectionActionBar({
           <button
             type="button"
             onClick={() => setConfirmDel(true)}
-            className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--danger)]/35 text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] inline-flex items-center gap-1"
+            className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--danger)]/35 text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
           >
-            <Trash2 className="w-3.5 h-3.5" /> Delete
+            <Trash2 className="w-3.5 h-3.5 shrink-0" /> Delete
           </button>
         )
       )}
@@ -2140,10 +2141,11 @@ function SelectionActionBar({
           setBulkOpen(false);
           onClear();
         }}
-        className="ml-auto h-7 px-2 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
+        className="ml-auto h-7 px-2 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
       >
-        <X className="w-3.5 h-3.5" /> Done
+        <X className="w-3.5 h-3.5 shrink-0" /> Done
       </button>
+      </div>
 
       {bulkOpen && onBulkUpdateField && activeBulkField && (
         <div className="w-full pt-2 mt-1 border-t border-[var(--accent)]/20 flex flex-wrap items-center gap-2">
@@ -2492,13 +2494,14 @@ function ViewToolbar({
               createPortal(
                 <>
                   <div className="fixed inset-0 z-40 max-sm:bg-black/40" onClick={() => setPresetOpen(false)} />
-                  <div
-                    style={{ top: popoverPos.top, left: popoverPos.left }}
-                    className="fixed z-50 w-64 max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:w-[calc(100vw-24px)] max-sm:max-w-xs rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2"
-                  >
-                    <div className="text-[11.5px] font-semibold text-[var(--text-secondary)] px-0.5">
-                      View presets
-                    </div>
+                  <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4 sm:block sm:p-0">
+                    <div
+                      style={{ top: popoverPos.top, left: popoverPos.left }}
+                      className="pointer-events-auto sm:fixed w-full max-w-xs sm:w-64 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2 max-sm:max-h-[85vh] max-sm:overflow-y-auto"
+                    >
+                      <div className="text-[11.5px] font-semibold text-[var(--text-secondary)] px-0.5">
+                        View presets
+                      </div>
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
@@ -2552,6 +2555,7 @@ function ViewToolbar({
                         ))
                       )}
                     </div>
+                    </div>
                   </div>
                 </>,
                 document.body
@@ -2597,11 +2601,12 @@ function ViewToolbar({
                 createPortal(
                   <>
                     <div className="fixed inset-0 z-40 max-sm:bg-black/40" onClick={() => setColOpen(false)} />
-                    <div
-                      style={{ top: popoverPos.top, left: popoverPos.left }}
-                      className="fixed z-50 w-60 max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:w-[calc(100vw-24px)] max-sm:max-w-xs rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2"
-                    >
-                      <div className="flex items-center justify-between px-2 py-1.5 border-b border-[var(--border-subtle)] mb-1">
+                    <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4 sm:block sm:p-0">
+                      <div
+                        style={{ top: popoverPos.top, left: popoverPos.left }}
+                        className="pointer-events-auto sm:fixed w-full max-w-xs sm:w-60 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2 max-sm:max-h-[85vh] max-sm:overflow-y-auto"
+                      >
+                        <div className="flex items-center justify-between px-2 py-1.5 border-b border-[var(--border-subtle)] mb-1">
                         <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
                           Visible columns
                         </span>
@@ -2634,6 +2639,7 @@ function ViewToolbar({
                         })}
                       </div>
                     </div>
+                  </div>
                   </>,
                   document.body
                 )}
@@ -3998,18 +4004,18 @@ export function CalendarView({
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)] min-w-0">
       <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col gap-2 shrink-0 min-w-0">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <div className="flex flex-nowrap overflow-x-auto items-center gap-2 min-w-0 pb-0.5 sm:pb-0">
           {mode === 'global' && (
-            <div className="flex items-center gap-1.5 mr-1">
+            <div className="flex items-center gap-1.5 mr-1 shrink-0 whitespace-nowrap">
               <h1 className="text-[16px] sm:text-[17px] font-bold tracking-tight text-[var(--text-primary)]">Calendar</h1>
               <span className="hidden sm:inline text-[12.5px] text-[var(--text-muted)]">· All libraries</span>
             </div>
           )}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setCursor(new Date(year, month - 1, 1))}
-              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0"
               aria-label="Previous month"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -4017,30 +4023,30 @@ export function CalendarView({
             <button
               type="button"
               onClick={() => applyCalendarPreset('all')}
-              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] sm:text-[12.5px] font-medium text-[var(--text-primary)]"
+              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] sm:text-[12.5px] font-medium text-[var(--text-primary)] shrink-0 whitespace-nowrap"
             >
               Today
             </button>
             <button
               type="button"
               onClick={() => setCursor(new Date(year, month + 1, 1))}
-              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)]"
+              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0"
               aria-label="Next month"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
 
-          <h2 className="text-[14px] sm:text-[15px] font-semibold text-[var(--text-primary)]">
+          <h2 className="text-[14px] sm:text-[15px] font-semibold text-[var(--text-primary)] shrink-0 whitespace-nowrap">
             {MONTHS[month]} {year}
           </h2>
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
             {mode === 'library' && dateFields.length > 1 && activeDateField && (
               <select
                 value={activeDateField.key}
                 onChange={(e) => setSelectedFieldKey(e.target.value)}
-                className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] max-w-[140px]"
+                className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] max-w-[140px] shrink-0"
               >
                 {dateFields.map((f) => (
                   <option key={f.id} value={f.key}>
@@ -4052,25 +4058,25 @@ export function CalendarView({
             <button
               type="button"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
               title="Refresh calendar"
               aria-label="Refresh calendar"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">Refresh</span>
             </button>
             {mode === 'library' && onOpenComments && (
               <button
                 type="button"
                 onClick={onOpenComments}
-                className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+                className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
                   (commentCount ?? 0) > 0
                     ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
                     : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
                 title="Open library team chat"
               >
-                <MessageSquare className="w-3.5 h-3.5" />
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                 <span>Chat</span>
                 {(commentCount ?? 0) > 0 && (
                   <span className="font-mono text-[11px] tabular-nums">{commentCount}</span>

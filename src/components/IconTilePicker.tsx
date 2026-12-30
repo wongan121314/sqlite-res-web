@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { SmilePlus, X } from 'lucide-react';
+import { TilePopover } from './TilePopover';
 
 const ICON_OPTIONS: Array<{ glyph: string; name: string }> = [
   { glyph: '✅', name: 'Done' },
@@ -79,10 +80,13 @@ export function IconTilePicker({
         <SmilePlus className="w-4 h-4" />
       </button>
 
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
-          <div className={`absolute ${posCls} z-50 w-64 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:bottom-auto max-sm:mt-0 max-sm:mb-0 max-sm:w-[calc(100vw-24px)] max-sm:max-w-xs max-sm:max-h-[82vh] max-sm:overflow-y-auto rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2`}>
+      <TilePopover
+        open={open}
+        onClose={() => setOpen(false)}
+        desktopClassName={`${posCls} w-64 p-2.5`}
+        mobileMaxWidthClassName="max-w-xs"
+      >
+        <div className="space-y-2">
             <div className="flex items-center justify-between px-0.5">
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                 Icon tile
@@ -112,9 +116,8 @@ export function IconTilePicker({
                 </button>
               ))}
             </div>
-          </div>
-        </>
-      )}
+        </div>
+      </TilePopover>
     </div>
   );
 }

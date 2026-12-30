@@ -2099,7 +2099,7 @@ export function AIAssistantView({
   return (
     <main className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
       {/* Header */}
-      <header className="px-4 sm:px-6 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <header className="px-3 sm:px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col items-stretch sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 shrink-0 min-w-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-8 h-8 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shrink-0">
             <Bot className="w-4 h-4" />
@@ -2115,14 +2115,14 @@ export function AIAssistantView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+        <div className="flex flex-nowrap overflow-x-auto items-center gap-2 w-full sm:w-auto min-w-0 pb-0.5 sm:pb-0">
+          <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
             <Database className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <select
               value={scopeLibId}
               onChange={(e) => setScopeLibId(e.target.value)}
               aria-label="Assistant library scope"
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] max-w-[180px]"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] max-w-[180px] shrink-0"
             >
               <option value="__all__">All libraries ({libraries.length})</option>
               {libraries.map((lib) => (
@@ -2136,14 +2136,14 @@ export function AIAssistantView({
           <button
             type="button"
             onClick={() => setChartsDrawerOpen((v) => !v)}
-            className={`h-8 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`h-8 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
               chartsDrawerOpen || activeChart
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
             }`}
             title="View and resume previous saved charts"
           >
-            <BarChart3 className="w-3.5 h-3.5" />
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
             <span>Saved Charts ({savedCharts.length})</span>
           </button>
 
@@ -2152,19 +2152,19 @@ export function AIAssistantView({
               type="button"
               disabled={!onRefreshSharedChats || refreshingChats}
               onClick={() => void handleRefreshChats()}
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
               title="Shared library team chats are included in AI context. Click to refresh latest messages."
             >
               {refreshingChats ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
               ) : (
-                <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
               )}
               <span>
                 Shared Chats ({sharedLibrariesMeta.length})
               </span>
               {onRefreshSharedChats && !refreshingChats && (
-                <RefreshCw className="w-3 h-3 opacity-70" />
+                <RefreshCw className="w-3 h-3 opacity-70 shrink-0" />
               )}
             </button>
           )}
@@ -2172,26 +2172,26 @@ export function AIAssistantView({
           <button
             type="button"
             onClick={() => setHistoryDrawerOpen((v) => !v)}
-            className={`h-8 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`h-8 px-2.5 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
               historyDrawerOpen
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
             }`}
             title="View and manage saved conversation history"
           >
-            <History className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">History</span>
+            <History className="w-3.5 h-3.5 shrink-0" />
+            <span>History</span>
             <span>({chatHistory.length})</span>
           </button>
 
           <button
             type="button"
             onClick={handleStartNewChat}
-            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             title="Start a new conversation (current chat stays saved in History)"
           >
-            <PlusCircle className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">New Chat</span>
+            <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>New Chat</span>
           </button>
         </div>
       </header>
@@ -2375,10 +2375,10 @@ export function AIAssistantView({
                     </span>
                   )}
                   <div
-                    className={`max-w-[88%] space-y-3 ${
+                    className={`min-w-0 max-w-[calc(100%-2.5rem)] sm:max-w-[88%] space-y-3 overflow-x-hidden ${
                       isUser
                         ? 'rounded-2xl rounded-br-md px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words bg-[var(--accent)] text-white'
-                        : 'rounded-2xl rounded-bl-md px-4 py-3 bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] break-words'
+                        : 'rounded-2xl rounded-bl-md px-3 sm:px-4 py-3 bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] break-words'
                     }`}
                   >
                     {isUser ? (
@@ -2426,21 +2426,21 @@ export function AIAssistantView({
                                 {actionable.length} changes awaiting confirmation
                                 {savedCount > 0 ? ` (${savedCount} saved)` : ''}
                               </div>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
                                 <button
                                   type="button"
                                   disabled={isBulkRunning || Boolean(bulkRunningMsgId)}
                                   onClick={() => void handleConfirmAllActions(msg.id)}
-                                  className={`h-7 px-3 rounded-lg text-[11.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 ${
+                                  className={`h-8 sm:h-7 px-3 rounded-lg text-[12px] sm:text-[11.5px] font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0 whitespace-nowrap ${
                                     hasDestructive
                                       ? 'bg-[var(--danger)] hover:opacity-90'
                                       : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
                                   }`}
                                 >
                                   {isBulkRunning ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                                   ) : (
-                                    <CheckCheck className="w-3.5 h-3.5" />
+                                    <CheckCheck className="w-3.5 h-3.5 shrink-0" />
                                   )}
                                   {isBulkRunning
                                     ? 'Applying All…'
@@ -2450,7 +2450,7 @@ export function AIAssistantView({
                                   type="button"
                                   disabled={isBulkRunning}
                                   onClick={() => handleDismissAllActions(msg.id)}
-                                  className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer disabled:opacity-50"
+                                  className="h-8 sm:h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[12px] sm:text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
                                 >
                                   Cancel All
                                 </button>
@@ -2644,7 +2644,7 @@ export function AIAssistantView({
             </div>
           )}
 
-          <div className="flex items-end gap-1.5 sm:gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-end gap-2 min-w-0">
             <input
               ref={fileInputRef}
               type="file"
@@ -2653,52 +2653,6 @@ export function AIAssistantView({
               onChange={(e) => void handleFilesSelected(e)}
               className="sr-only"
             />
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach text or PDF file (max 1 MB)"
-              aria-label="Attach text or PDF file"
-              className="h-10 w-10 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleToggleVoice}
-              title={listening ? 'Stop voice-to-text' : 'Voice-to-text input'}
-              aria-label={listening ? 'Stop voice-to-text' : 'Voice-to-text input'}
-              className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45 transition-colors ${
-                listening
-                  ? 'border-red-500 bg-red-500/15 text-red-600 animate-pulse'
-                  : 'border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-            <IconTilePicker
-              disabled={loading}
-              placement="up"
-              title="Insert icon or emoji"
-              onPick={(glyph) => {
-                const el = textareaRef.current;
-                if (el && typeof el.selectionStart === 'number') {
-                  const start = el.selectionStart;
-                  const end = el.selectionEnd ?? start;
-                  const next = `${input.slice(0, start)}${glyph}${input.slice(end)}`;
-                  setInput(next);
-                  requestAnimationFrame(() => {
-                    el.focus();
-                    const pos = start + glyph.length;
-                    el.setSelectionRange(pos, pos);
-                  });
-                } else {
-                  setInput((prev) => `${prev}${glyph}`);
-                }
-              }}
-            />
-
             <textarea
               ref={textareaRef}
               rows={1}
@@ -2751,16 +2705,65 @@ export function AIAssistantView({
               }}
               placeholder="Ask about your workspace, attach PDF/text (<=1 MB), type @ for libraries/fields..."
               disabled={loading}
-              className="flex-1 min-h-[40px] max-h-[104px] leading-[1.45] px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none overflow-y-hidden"
+              className="w-full sm:flex-1 sm:order-2 min-w-0 min-h-[42px] sm:min-h-[40px] max-h-[104px] leading-[1.45] px-3.5 py-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none overflow-y-hidden"
             />
-            <button
-              type="submit"
-              disabled={loading || (!input.trim() && attachments.length === 0)}
-              className="h-10 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 cursor-pointer"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">Ask</span>
-            </button>
+            <div className="flex items-center justify-between gap-2 sm:contents">
+              <div className="flex items-center gap-1.5 sm:gap-2 sm:order-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach text or PDF file (max 1 MB)"
+                  aria-label="Attach text or PDF file"
+                  className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleToggleVoice}
+                  title={listening ? 'Stop voice-to-text' : 'Voice-to-text input'}
+                  aria-label={listening ? 'Stop voice-to-text' : 'Voice-to-text input'}
+                  className={`h-9 w-9 sm:h-10 sm:w-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45 transition-colors ${
+                    listening
+                      ? 'border-red-500 bg-red-500/15 text-red-600 animate-pulse'
+                      : 'border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+                <IconTilePicker
+                  disabled={loading}
+                  placement="up"
+                  title="Insert icon or emoji"
+                  onPick={(glyph) => {
+                    const el = textareaRef.current;
+                    if (el && typeof el.selectionStart === 'number') {
+                      const start = el.selectionStart;
+                      const end = el.selectionEnd ?? start;
+                      const next = `${input.slice(0, start)}${glyph}${input.slice(end)}`;
+                      setInput(next);
+                      requestAnimationFrame(() => {
+                        el.focus();
+                        const pos = start + glyph.length;
+                        el.setSelectionRange(pos, pos);
+                      });
+                    } else {
+                      setInput((prev) => `${prev}${glyph}`);
+                    }
+                  }}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading || (!input.trim() && attachments.length === 0)}
+                className="h-9 sm:h-10 px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 sm:order-3 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <Send className="w-4 h-4" />
+                <span>Ask</span>
+              </button>
+            </div>
           </div>
         </div>
       </form>
@@ -2903,7 +2906,7 @@ function ActionConfirmationCard({
       : undefined;
 
   return (
-    <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 space-y-2.5 text-[12.5px]">
+    <div className="w-full min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 space-y-2.5 text-[12.5px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${badgeToneCls}`}>
@@ -3083,12 +3086,12 @@ function ActionConfirmationCard({
       )}
 
       {(action.status === 'pending' || action.status === 'error' || action.status === 'saving') && (
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-2 pt-0.5 w-full">
           <button
             type="button"
             disabled={action.status === 'saving'}
             onClick={onConfirm}
-            className={`h-7 px-3 rounded-lg text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+            className={`h-8 sm:h-7 px-3 rounded-lg text-white text-[12px] sm:text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap ${
               isDestructive
                 ? 'bg-[var(--danger)] hover:opacity-90'
                 : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
@@ -3096,15 +3099,15 @@ function ActionConfirmationCard({
           >
             {action.status === 'saving' ? (
               <>
-                <Loader2 className="w-3 h-3 animate-spin" /> Applying…
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" /> Applying…
               </>
             ) : isDestructive ? (
               <>
-                <Trash2 className="w-3 h-3" /> Confirm &amp; Delete
+                <Trash2 className="w-3 h-3 shrink-0" /> Confirm &amp; Delete
               </>
             ) : (
               <>
-                <CheckCircle2 className="w-3 h-3" /> Confirm &amp; Save
+                <CheckCircle2 className="w-3 h-3 shrink-0" /> Confirm &amp; Save
               </>
             )}
           </button>
@@ -3112,9 +3115,9 @@ function ActionConfirmationCard({
             type="button"
             disabled={action.status === 'saving'}
             onClick={onDismiss}
-            className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="h-8 sm:h-7 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-[12px] sm:text-[11.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
           >
-            <X className="w-3 h-3" /> Cancel
+            <X className="w-3 h-3 shrink-0" /> Cancel
           </button>
         </div>
       )}

@@ -73,6 +73,7 @@ import { evaluateSafeFormula } from '../utils/safeFormula';
 import { generateRandomValue, parseSafeInlineCss } from '../utils/security';
 import { getChoiceItemInlineStyle } from './ListCheckboxRadioEditors';
 import { IconTilePicker } from './IconTilePicker';
+import { TilePopover } from './TilePopover';
 import { AiFieldAssist } from './AiFieldAssist';
 import {
   CaseConvertTileButton,
@@ -763,10 +764,13 @@ function ColorTilePicker({
       >
         <Palette className="w-4 h-4" />
       </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40 max-sm:bg-black/45" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-10 z-50 p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl flex flex-col gap-2 w-44 max-sm:fixed max-sm:left-1/2 max-sm:top-1/2 max-sm:-translate-x-1/2 max-sm:-translate-y-1/2 max-sm:right-auto max-sm:w-[calc(100vw-24px)] max-sm:max-w-xs">
+      <TilePopover
+        open={open}
+        onClose={() => setOpen(false)}
+        desktopClassName="right-0 top-10 p-2.5 w-44"
+        mobileMaxWidthClassName="max-w-xs"
+      >
+        <div className="flex flex-col gap-2">
             <div className="grid grid-cols-4 gap-1.5">
               {LIBRARY_COLORS.map((hex) => (
                 <button
@@ -790,9 +794,8 @@ function ColorTilePicker({
                 className="w-6 h-5 p-0 border-0 bg-transparent cursor-pointer"
               />
             </label>
-          </div>
-        </>
-      )}
+        </div>
+      </TilePopover>
     </div>
   );
 }
