@@ -4,6 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlignCenter,
   AlignLeft,
@@ -12,6 +13,7 @@ import {
   ArrowUpZA,
   Bold,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
@@ -21,11 +23,13 @@ import {
   Download,
   Eraser,
   Eye,
+  EyeOff,
   FileSpreadsheet,
   Filter,
   Grid,
   Italic,
   Lock,
+  MessageSquare,
   MoreHorizontal,
   MousePointer2,
   Paintbrush,
@@ -41,6 +45,7 @@ import {
   Sigma,
   Sparkles,
   Strikethrough,
+  Table2,
   Trash2,
   Underline,
   Undo2,
@@ -62,6 +67,8 @@ interface ExcelWorkspaceViewProps {
   library: LibraryDef;
   records: RecordRow[];
   onNotify?: (message: string) => void;
+  onSendToSharedChat?: (payload: string, title?: string) => void;
+  onSendToAiAssistant?: (payload: string, title?: string) => void;
 }
 
 type CellBorder = 'none' | 'all' | 'outer' | 'bottom';
@@ -1069,7 +1076,13 @@ function formatComputed(val: EvalVal, fmt?: CellFormat['numFormat']): string {
 /* Main Component                                                             */
 /* -------------------------------------------------------------------------- */
 
-export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspaceViewProps) {
+export function ExcelWorkspaceView({
+  library,
+  records,
+  onNotify,
+  onSendToSharedChat,
+  onSendToAiAssistant,
+}: ExcelWorkspaceViewProps) {
   const [sheets, setSheets] = useState<SheetState[]>(() => [buildInitialSheet(library, records)]);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [undoStack, setUndoStack] = useState<SheetState[][]>([]);
@@ -1090,7 +1103,15 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
   const [editing, setEditing] = useState<{ r: number; c: number; draft: string } | null>(null);
   const [editCaret, setEditCaret] = useState(0);
   const [showFormulas, setShowFormulas] = useState(false);
-  const [freezeFirstCol, setFreezeFirstCol] = useState(false);
+  const [frozenRows, setFrozenRows] = useState(0);
+  const [frozenCols, setFrozenCols] = useState(0);
+  const [hiddenColIds, setHiddenColIds] = useState<Set<string>>(() => new Set());
+  const [openMenu, setOpenMenu] = useState<{
+    id: 'format' | 'insert' | 'view' | 'data';
+    x: number;
+    y: number;
+  } | null>(null);
+  const [theadHeight, setTheadHeight] = useState(46);
   const [formatPainter, setFormatPainter] = useState<CellFormat | null>(null);
 
   const [filterText, setFilterText] = useState('');
@@ -1126,6 +1147,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
   const rootRef = useRef<HTMLDivElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const theadRef = useRef<HTMLTableSectionElement | null>(null);
   const fillDraggingRef = useRef<{ targetR: number; targetC: number } | null>(null);
 
   const adjustZoom = useCallback((next: number) => {
@@ -1135,6 +1157,66 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
   const scrollGridBy = useCallback((dx: number, dy = 0) => {
     gridContainerRef.current?.scrollBy({ left: dx, top: dy, behavior: 'smooth' });
   }, []);
+
+  // Measure thead height so frozen rows stick snugly right under column headers
+  useLayoutEffect(() => {
+    if (!theadRef.current) return;
+    const h = theadRef.current.offsetHeight;
+    if (h > 0 && Math.abs(h - theadHeight) > 0.5) {
+      setTheadHeight(h);
+    }
+  });
+
+  // Visible columns (preserving true original cIdx for letters & formulas)
+  const visibleCols = useMemo(
+    () =>
+      cols
+        .map((col, cIdx) => ({ col, cIdx }))
+        .filter(({ col }) => !hiddenColIds.has(col.id)),
+    [cols, hiddenColIds]
+  );
+
+  // Cumulative sticky left offsets for frozen visible columns
+  const stickyLeftOffsets = useMemo(() => {
+    const map = new Map<string, number>();
+    let acc = 40; // row-number gutter width (w-10)
+    for (let i = 0; i < Math.min(frozenCols, visibleCols.length); i += 1) {
+      const { col } = visibleCols[i];
+      map.set(col.id, acc);
+      acc += col.width;
+    }
+    return map;
+  }, [frozenCols, visibleCols]);
+
+  const showAllCols = useCallback(() => {
+    setHiddenColIds(new Set());
+    onNotify?.('All columns shown');
+  }, [onNotify]);
+
+  const showSingleCol = useCallback((colId: string) => {
+    setHiddenColIds((prev) => {
+      const next = new Set(prev);
+      next.delete(colId);
+      return next;
+    });
+  }, []);
+
+  const toggleRibbonMenu = useCallback(
+    (id: 'format' | 'insert' | 'view' | 'data', el: HTMLElement) => {
+      if (openMenu?.id === id) {
+        setOpenMenu(null);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const menuW = id === 'format' ? 272 : 230;
+      setOpenMenu({
+        id,
+        x: Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left)),
+        y: Math.min(window.innerHeight - 120, rect.bottom + 4),
+      });
+    },
+    [openMenu?.id]
+  );
 
   // Reset if user switches to a completely different library
   const prevLibIdRef = useRef(library.id);
@@ -1148,6 +1230,9 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       setAnchor({ r: 0, c: 0 });
       setFocus({ r: 0, c: 0 });
       setExtraCells(new Set());
+      setHiddenColIds(new Set());
+      setFrozenRows(0);
+      setFrozenCols(0);
       setEditing(null);
       setFilterText('');
       setSortState(null);
@@ -1172,13 +1257,16 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Close context menu on outside click
+  // Close context menu or ribbon dropdown on outside click
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !openMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setOpenMenu(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [contextMenu]);
+  }, [contextMenu, openMenu]);
 
   // Smart clamp & upward auto-flip for context menu so bottom items are never cut off
   useLayoutEffect(() => {
@@ -1255,6 +1343,22 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
 
   const cellKey = (rowId: string, colId: string) => `${rowId}__${colId}`;
   const selRange = useMemo(() => normalizeRange(anchor, focus), [anchor, focus]);
+
+  const hideSelectedCols = useCallback(() => {
+    const toHide = new Set<string>();
+    for (let c = selRange.c1; c <= selRange.c2; c += 1) {
+      if (cols[c]) toHide.add(cols[c].id);
+    }
+    setHiddenColIds((prev) => {
+      const next = new Set(prev);
+      toHide.forEach((id) => {
+        if (cols.length - next.size > 1) next.add(id);
+      });
+      return next;
+    });
+    setExtraCells(new Set());
+    onNotify?.(`Hidden ${toHide.size} column(s)`);
+  }, [selRange.c1, selRange.c2, cols, onNotify]);
 
   const updateActiveSheet = useCallback(
     (updater: (s: SheetState) => SheetState, pushUndo = true) => {
@@ -2091,6 +2195,9 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     setAnchor({ r: 0, c: 0 });
     setFocus({ r: 0, c: 0 });
     setExtraCells(new Set());
+    setHiddenColIds(new Set());
+    setFrozenRows(0);
+    setFrozenCols(0);
     setEditing(null);
     setFilterText('');
     setSortState(null);
@@ -2427,8 +2534,8 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
         </div>
       </div>
 
-      {/* Main Ribbon Toolbar — single horizontal scrollable row on mobile */}
-      <div className="px-2 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap overflow-x-auto items-center gap-1 shrink-0 min-w-0">
+      {/* Main Ribbon Toolbar — compact single horizontal scrollable row with grouped dropdowns */}
+      <div className="px-2 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap overflow-x-auto items-center gap-1.5 shrink-0 min-w-0">
         {/* Undo / Redo */}
         <div className="inline-flex items-center rounded-md border border-[var(--border-default)] overflow-hidden shrink-0">
           <button
@@ -2451,263 +2558,129 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           </button>
         </div>
 
-        {/* Mobile Range & Ctrl Multi-Select Toggles */}
+        {/* Mobile Range & Ctrl Multi-Select Toggles (clicking again discards selection cleanly) */}
         <button
           type="button"
           onClick={() => {
-            setRangeSelectMode((v) => !v);
-            setMultiSelectMode(false);
+            if (rangeSelectMode) {
+              setRangeSelectMode(false);
+              setExtraCells(new Set());
+              setFocus(anchor);
+            } else {
+              setRangeSelectMode(true);
+              setMultiSelectMode(false);
+            }
           }}
           className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             rangeSelectMode
               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
               : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
           }`}
-          title="Select Range mode (tap start cell, toggle, tap end cell)"
+          title="Select Range mode (tap again to clear range)"
         >
           <MousePointer2 className="w-3 h-3" /> Select
         </button>
         <button
           type="button"
           onClick={() => {
-            setMultiSelectMode((v) => !v);
-            setRangeSelectMode(false);
+            if (multiSelectMode || extraCells.size > 1) {
+              setMultiSelectMode(false);
+              setExtraCells(new Set());
+              setFocus(anchor);
+            } else {
+              setMultiSelectMode(true);
+              setRangeSelectMode(false);
+            }
           }}
           className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             multiSelectMode || extraCells.size > 1
               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
               : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
           }`}
-          title="Multi-select cells (same as Ctrl+Click on desktop)"
+          title="Multi-select cells (tap again to deselect all)"
         >
-          <Plus className="w-3 h-3" /> Multi
+          {multiSelectMode || extraCells.size > 1 ? (
+            <>
+              <X className="w-3 h-3" /> Multi{extraCells.size > 1 ? ` (${extraCells.size})` : ''}
+            </>
+          ) : (
+            <>
+              <Plus className="w-3 h-3" /> Multi
+            </>
+          )}
         </button>
 
-        {/* Format toggles */}
-        <div className="inline-flex items-center rounded-md border border-[var(--border-default)] overflow-hidden shrink-0">
-          <button
-            type="button"
-            onClick={() => applyFormatToSelection({ bold: !activeFmt.bold })}
-            className={`h-7 w-7 flex items-center justify-center cursor-pointer ${activeFmt.bold ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}`}
-            title="Bold (Ctrl+B)"
-          >
-            <Bold className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => applyFormatToSelection({ italic: !activeFmt.italic })}
-            className={`h-7 w-7 flex items-center justify-center border-l border-[var(--border-subtle)] cursor-pointer ${activeFmt.italic ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}`}
-            title="Italic (Ctrl+I)"
-          >
-            <Italic className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => applyFormatToSelection({ underline: !activeFmt.underline })}
-            className={`h-7 w-7 flex items-center justify-center border-l border-[var(--border-subtle)] cursor-pointer ${activeFmt.underline ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}`}
-            title="Underline (Ctrl+U)"
-          >
-            <Underline className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => applyFormatToSelection({ strike: !activeFmt.strike })}
-            className={`h-7 w-7 flex items-center justify-center border-l border-[var(--border-subtle)] cursor-pointer ${activeFmt.strike ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}`}
-            title="Strikethrough"
-          >
-            <Strikethrough className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Align + Wrap */}
-        <div className="inline-flex items-center rounded-md border border-[var(--border-default)] overflow-hidden shrink-0">
-          {(['left', 'center', 'right'] as const).map((al, i) => (
-            <button
-              key={al}
-              type="button"
-              onClick={() => applyFormatToSelection({ align: al })}
-              className={`h-7 w-7 flex items-center justify-center ${i > 0 ? 'border-l border-[var(--border-subtle)]' : ''} cursor-pointer ${
-                (activeFmt.align || 'left') === al
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
-              }`}
-              title={`Align ${al}`}
-            >
-              {al === 'left' ? <AlignLeft className="w-3.5 h-3.5" /> : al === 'center' ? <AlignCenter className="w-3.5 h-3.5" /> : <AlignRight className="w-3.5 h-3.5" />}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => applyFormatToSelection({ wrap: !activeFmt.wrap })}
-            className={`h-7 w-7 flex items-center justify-center border-l border-[var(--border-subtle)] cursor-pointer ${activeFmt.wrap ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'}`}
-            title="Wrap text"
-          >
-            <WrapText className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Colors */}
-        <label className="h-7 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-muted)] shrink-0 cursor-pointer" title="Text color">
-          <span>A</span>
-          <input
-            type="color"
-            value={activeFmt.textColor || '#101828'}
-            onChange={(e) => applyFormatToSelection({ textColor: e.target.value })}
-            className="w-3.5 h-3.5 border-0 p-0 bg-transparent cursor-pointer"
-          />
-        </label>
-        <label className="h-7 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] shrink-0 cursor-pointer" title="Fill color">
-          <Palette className="w-3 h-3" />
-          <input
-            type="color"
-            value={activeFmt.bgColor || '#ffffff'}
-            onChange={(e) => applyFormatToSelection({ bgColor: e.target.value })}
-            className="w-3.5 h-3.5 border-0 p-0 bg-transparent cursor-pointer"
-          />
-        </label>
-
-        {/* Format Painter & Clear */}
-        <button
-          type="button"
-          onClick={() => setFormatPainter((fp) => (fp ? null : { ...activeFmt }))}
-          className={`h-7 w-7 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
-            formatPainter
-              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-              : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
-          }`}
-          title="Format Painter (copy style & click target cell)"
-        >
-          <Paintbrush className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => applyFormatToSelection('clear')}
-          className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
-          title="Clear formatting"
-        >
-          <Eraser className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Borders */}
-        <select
-          value={activeFmt.border || 'none'}
-          onChange={(e) => applyFormatToSelection({ border: e.target.value as CellBorder })}
-          className="h-7 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)] shrink-0"
-          title="Cell borders"
-        >
-          <option value="none">Border: Default</option>
-          <option value="all">Border: All</option>
-          <option value="outer">Border: Thick</option>
-          <option value="bottom">Border: Bottom</option>
-        </select>
-
-        {/* Number format */}
-        <select
-          value={activeFmt.numFormat || 'auto'}
-          onChange={(e) =>
-            applyFormatToSelection({ numFormat: e.target.value as CellFormat['numFormat'] })
-          }
-          className="h-7 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)] shrink-0"
-          title="Number format"
-        >
-          <option value="auto">Auto</option>
-          <option value="text">Text</option>
-          <option value="number">Number</option>
-          <option value="integer">Integer</option>
-          <option value="currency">$ Currency</option>
-          <option value="percent">% Percent</option>
-        </select>
-
-        {/* AutoSum & Quick Functions */}
+        {/* Grouped Dropdowns (Format, Insert, View/Freeze/Hide, Data) */}
         <div className="inline-flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--border-subtle)]">
           <button
             type="button"
-            onClick={handleAutoSum}
-            className="h-7 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="AutoSum adjacent numbers"
-          >
-            <Sigma className="w-3.5 h-3.5" /> Sum
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFormulas((v) => !v)}
-            className={`h-7 px-2 rounded-md border text-[11px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-              showFormulas
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleRibbonMenu('format', e.currentTarget);
+            }}
+            className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
+              openMenu?.id === 'format' || formatPainter
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                : 'border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="Show raw formulas (Ctrl+~)"
+            title="Formatting: Bold, Italic, Align, Colors, Borders, Numbers"
           >
-            <Eye className="w-3 h-3" /> fx
+            <Bold className="w-3 h-3" /> Format <ChevronDown className="w-3 h-3 opacity-70" />
           </button>
-        </div>
 
-        {/* Clipboard */}
-        <div className="inline-flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--border-subtle)]">
           <button
             type="button"
-            onClick={() => void handleCopy(true)}
-            className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-            title="Cut (Ctrl+X)"
-          >
-            <Scissors className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCopy(false)}
-            className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-            title="Copy (Ctrl+C)"
-          >
-            <ClipboardCopy className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handlePaste()}
-            className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-            title="Paste (Ctrl+V)"
-          >
-            <ClipboardPaste className="w-3 h-3" />
-          </button>
-        </div>
-
-        {/* Row / Col Insert & Delete & AutoFit */}
-        <div className="inline-flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--border-subtle)]">
-          <button
-            type="button"
-            onClick={() => insertRowAt(rows.length)}
-            className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="Add row"
-          >
-            <Rows3 className="w-3 h-3" /> +Row
-          </button>
-          <button
-            type="button"
-            onClick={() => insertColAt(cols.length)}
-            className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="Add column"
-          >
-            <Columns3 className="w-3 h-3" /> +Col
-          </button>
-          <button
-            type="button"
-            onClick={() => activeCol && handleAutoFitCol(activeCol.id)}
-            className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="Auto-fit active column width"
-          >
-            <Grid className="w-3 h-3" /> Fit
-          </button>
-          <button
-            type="button"
-            onClick={() => setFreezeFirstCol((v) => !v)}
-            className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-              freezeFirstCol
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleRibbonMenu('insert', e.currentTarget);
+            }}
+            className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
+              openMenu?.id === 'insert'
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                : 'border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="Freeze first column"
+            title="Rows, Columns & Clipboard actions"
           >
-            <Pin className="w-3 h-3" /> Col A
+            <Table2 className="w-3 h-3" /> Edit <ChevronDown className="w-3 h-3 opacity-70" />
           </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleRibbonMenu('view', e.currentTarget);
+            }}
+            className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
+              openMenu?.id === 'view' || frozenRows > 0 || frozenCols > 0 || hiddenColIds.size > 0 || showFormulas
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Freeze rows/columns, Hide/Show columns, Show formulas"
+          >
+            <Pin className="w-3 h-3" /> View
+            {hiddenColIds.size > 0 ? ` (${hiddenColIds.size} hid)` : ''}
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleRibbonMenu('data', e.currentTarget);
+            }}
+            className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
+              openMenu?.id === 'data' || condRules.length > 0 || sortState
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Sort, AutoSum, Find & Replace, Conditional Rules"
+          >
+            <Sigma className="w-3 h-3" /> Data <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+        </div>
+
+        {/* Quick Search / Find & More */}
+        <div className="inline-flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--border-subtle)]">
           <button
             type="button"
             onClick={() => setFindOpen((v) => !v)}
@@ -2722,14 +2695,11 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           </button>
           <button
             type="button"
-            onClick={() => setCondOpen((o) => !o)}
-            className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
-              condOpen || condRules.length > 0
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
-            }`}
+            onClick={handleAutoSum}
+            className="h-7 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="AutoSum adjacent numbers"
           >
-            <Sparkles className="w-3 h-3" /> Rules ({condRules.length})
+            <Sigma className="w-3 h-3" /> Sum
           </button>
           <button
             type="button"
@@ -2749,6 +2719,18 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           </button>
         </div>
 
+        {/* Hidden columns quick restore chip */}
+        {hiddenColIds.size > 0 && (
+          <button
+            type="button"
+            onClick={showAllCols}
+            className="h-7 px-2 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+            title="Click to restore all hidden columns"
+          >
+            <Eye className="w-3 h-3" /> Show {hiddenColIds.size} hidden
+          </button>
+        )}
+
         {/* Filter input */}
         <div className="relative shrink-0 w-[130px] sm:w-[160px] ml-auto">
           <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--text-faint)] pointer-events-none" />
@@ -2761,6 +2743,342 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           />
         </div>
       </div>
+
+      {/* Ribbon Fixed Dropdown Popovers (rendered in portal so overflow-x-auto never clips them) */}
+      {openMenu &&
+        createPortal(
+          <div
+            style={{ left: openMenu.x, top: openMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className={`fixed z-[85] ${
+              openMenu.id === 'format' ? 'w-[272px]' : 'w-[230px]'
+            } max-h-[min(78vh,460px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-2 text-[12px]`}
+          >
+            {openMenu.id === 'format' && (
+              <div className="flex flex-col gap-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1">
+                  Text Style
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => applyFormatToSelection({ bold: !activeFmt.bold })}
+                    className={`h-8 rounded-md border flex items-center justify-center cursor-pointer ${activeFmt.bold ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'}`}
+                    title="Bold (Ctrl+B)"
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyFormatToSelection({ italic: !activeFmt.italic })}
+                    className={`h-8 rounded-md border flex items-center justify-center cursor-pointer ${activeFmt.italic ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'}`}
+                    title="Italic (Ctrl+I)"
+                  >
+                    <Italic className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyFormatToSelection({ underline: !activeFmt.underline })}
+                    className={`h-8 rounded-md border flex items-center justify-center cursor-pointer ${activeFmt.underline ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'}`}
+                    title="Underline (Ctrl+U)"
+                  >
+                    <Underline className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyFormatToSelection({ strike: !activeFmt.strike })}
+                    className={`h-8 rounded-md border flex items-center justify-center cursor-pointer ${activeFmt.strike ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'}`}
+                    title="Strikethrough"
+                  >
+                    <Strikethrough className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1 pt-1">
+                  Alignment &amp; Wrap
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(['left', 'center', 'right'] as const).map((al) => (
+                    <button
+                      key={al}
+                      type="button"
+                      onClick={() => applyFormatToSelection({ align: al })}
+                      className={`h-8 rounded-md border flex items-center justify-center cursor-pointer ${
+                        (activeFmt.align || 'left') === al
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                      title={`Align ${al}`}
+                    >
+                      {al === 'left' ? <AlignLeft className="w-3.5 h-3.5" /> : al === 'center' ? <AlignCenter className="w-3.5 h-3.5" /> : <AlignRight className="w-3.5 h-3.5" />}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => applyFormatToSelection({ wrap: !activeFmt.wrap })}
+                    className={`h-8 rounded-md border flex items-center justify-center cursor-pointer ${activeFmt.wrap ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'}`}
+                    title="Wrap text"
+                  >
+                    <WrapText className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1 pt-1">
+                  Colors
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] flex items-center justify-between text-[11.5px] cursor-pointer">
+                    <span>Text</span>
+                    <input
+                      type="color"
+                      value={activeFmt.textColor || '#101828'}
+                      onChange={(e) => applyFormatToSelection({ textColor: e.target.value })}
+                      className="w-5 h-5 border-0 p-0 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <label className="h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] flex items-center justify-between text-[11.5px] cursor-pointer">
+                    <span className="inline-flex items-center gap-1"><Palette className="w-3 h-3" /> Fill</span>
+                    <input
+                      type="color"
+                      value={activeFmt.bgColor || '#ffffff'}
+                      onChange={(e) => applyFormatToSelection({ bgColor: e.target.value })}
+                      className="w-5 h-5 border-0 p-0 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <select
+                    value={activeFmt.border || 'none'}
+                    onChange={(e) => applyFormatToSelection({ border: e.target.value as CellBorder })}
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
+                    title="Cell borders"
+                  >
+                    <option value="none">Border: Default</option>
+                    <option value="all">Border: All</option>
+                    <option value="outer">Border: Thick</option>
+                    <option value="bottom">Border: Bottom</option>
+                  </select>
+                  <select
+                    value={activeFmt.numFormat || 'auto'}
+                    onChange={(e) =>
+                      applyFormatToSelection({ numFormat: e.target.value as CellFormat['numFormat'] })
+                    }
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
+                    title="Number format"
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="text">Text</option>
+                    <option value="number">Number</option>
+                    <option value="integer">Integer</option>
+                    <option value="currency">$ Currency</option>
+                    <option value="percent">% Percent</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormatPainter((fp) => (fp ? null : { ...activeFmt }));
+                      setOpenMenu(null);
+                    }}
+                    className={`h-8 px-2 rounded-md border text-[11.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      formatPainter
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <Paintbrush className="w-3.5 h-3.5" /> Painter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyFormatToSelection('clear');
+                      setOpenMenu(null);
+                    }}
+                    className="h-8 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Eraser className="w-3.5 h-3.5" /> Clear Style
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {openMenu.id === 'insert' && (
+              <div className="flex flex-col gap-0.5">
+                <button type="button" onClick={() => { void handleCopy(true); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Scissors className="w-3.5 h-3.5" /> Cut (Ctrl+X)
+                </button>
+                <button type="button" onClick={() => { void handleCopy(false); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <ClipboardCopy className="w-3.5 h-3.5" /> Copy (Ctrl+C)
+                </button>
+                <button type="button" onClick={() => { void handlePaste(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <ClipboardPaste className="w-3.5 h-3.5" /> Paste (Ctrl+V)
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button type="button" onClick={() => { insertRowAt(anchor.r); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Rows3 className="w-3.5 h-3.5" /> Insert row above
+                </button>
+                <button type="button" onClick={() => { insertRowAt(anchor.r + 1); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Rows3 className="w-3.5 h-3.5" /> Insert row below
+                </button>
+                <button type="button" onClick={() => { insertRowAt(rows.length); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Plus className="w-3.5 h-3.5" /> Add row at bottom
+                </button>
+                <button type="button" onClick={() => { deleteSelectedRows(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)] text-left flex items-center gap-2 cursor-pointer">
+                  <Trash2 className="w-3.5 h-3.5" /> Delete row(s)
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button type="button" onClick={() => { insertColAt(anchor.c); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Columns3 className="w-3.5 h-3.5" /> Insert column left
+                </button>
+                <button type="button" onClick={() => { insertColAt(anchor.c + 1); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Columns3 className="w-3.5 h-3.5" /> Insert column right
+                </button>
+                <button type="button" onClick={() => { insertColAt(cols.length); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Plus className="w-3.5 h-3.5" /> Add column at end
+                </button>
+                <button type="button" onClick={() => { deleteSelectedCols(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)] text-left flex items-center gap-2 cursor-pointer">
+                  <Trash2 className="w-3.5 h-3.5" /> Delete column(s)
+                </button>
+              </div>
+            )}
+
+            {openMenu.id === 'view' && (
+              <div className="flex flex-col gap-0.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-2 pt-0.5 pb-1">
+                  Freeze Panes
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setFrozenRows((v) => (v === 1 ? 0 : 1)); setOpenMenu(null); }}
+                  className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${frozenRows === 1 ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--bg-hover)]'}`}
+                >
+                  <span className="inline-flex items-center gap-2"><Pin className="w-3.5 h-3.5" /> Freeze top row</span>
+                  {frozenRows === 1 && <Check className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setFrozenCols((v) => (v === 1 ? 0 : 1)); setOpenMenu(null); }}
+                  className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${frozenCols === 1 ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--bg-hover)]'}`}
+                >
+                  <span className="inline-flex items-center gap-2"><Pin className="w-3.5 h-3.5" /> Freeze 1st column</span>
+                  {frozenCols === 1 && <Check className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rPos = visibleRowIndices.indexOf(anchor.r);
+                    const cPos = visibleCols.findIndex((x) => x.cIdx === anchor.c);
+                    setFrozenRows(rPos >= 0 ? rPos + 1 : 0);
+                    setFrozenCols(cPos >= 0 ? cPos + 1 : 0);
+                    setOpenMenu(null);
+                    onNotify?.(`Frozen up to ${colIndexToLetter(anchor.c)}${anchor.r + 1}`);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer"
+                >
+                  <Pin className="w-3.5 h-3.5" /> Freeze to active cell ({colIndexToLetter(anchor.c)}{anchor.r + 1})
+                </button>
+                {(frozenRows > 0 || frozenCols > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => { setFrozenRows(0); setFrozenCols(0); setOpenMenu(null); }}
+                    className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[var(--danger)] text-left flex items-center gap-2 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" /> Unfreeze all panes
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-2 pt-0.5 pb-1">
+                  Columns
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { hideSelectedCols(); setOpenMenu(null); }}
+                  className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer"
+                >
+                  <EyeOff className="w-3.5 h-3.5" /> Hide selected column(s)
+                </button>
+                {hiddenColIds.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { showAllCols(); setOpenMenu(null); }}
+                      className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--accent-soft)] text-[var(--accent)] font-medium text-left flex items-center gap-2 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Show all hidden ({hiddenColIds.size})
+                    </button>
+                    <div className="pl-2 flex flex-col gap-0.5 max-h-28 overflow-y-auto">
+                      {cols
+                        .filter((c) => hiddenColIds.has(c.id))
+                        .map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => showSingleCol(c.id)}
+                            className="w-full px-2 py-1 rounded hover:bg-[var(--bg-hover)] text-left text-[11px] flex items-center justify-between gap-2 cursor-pointer text-[var(--text-secondary)]"
+                          >
+                            <span className="truncate">{c.header}</span>
+                            <span className="text-[var(--accent)] shrink-0">Show</span>
+                          </button>
+                        ))}
+                    </div>
+                  </>
+                )}
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => { activeCol && handleAutoFitCol(activeCol.id); setOpenMenu(null); }}
+                  className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer"
+                >
+                  <Grid className="w-3.5 h-3.5" /> Auto-fit active column
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowFormulas((v) => !v); setOpenMenu(null); }}
+                  className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${showFormulas ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--bg-hover)]'}`}
+                >
+                  <span className="inline-flex items-center gap-2"><Eye className="w-3.5 h-3.5" /> Show formulas (fx)</span>
+                  {showFormulas && <Check className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            )}
+
+            {openMenu.id === 'data' && (
+              <div className="flex flex-col gap-0.5">
+                {activeCol && (
+                  <>
+                    <button type="button" onClick={() => { toggleSortCol(activeCol.id, 'asc'); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                      <ArrowDownAZ className="w-3.5 h-3.5" /> Sort {activeCol.header} A → Z
+                    </button>
+                    <button type="button" onClick={() => { toggleSortCol(activeCol.id, 'desc'); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                      <ArrowUpZA className="w-3.5 h-3.5" /> Sort {activeCol.header} Z → A
+                    </button>
+                    {sortState && (
+                      <button type="button" onClick={() => { setSortState(null); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer text-[var(--text-secondary)]">
+                        <X className="w-3.5 h-3.5" /> Clear sort
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  </>
+                )}
+                <button type="button" onClick={() => { handleAutoSum(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Sigma className="w-3.5 h-3.5" /> AutoSum adjacent cells
+                </button>
+                <button type="button" onClick={() => { setFindOpen((v) => !v); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Search className="w-3.5 h-3.5" /> Find &amp; Replace (Ctrl+F)
+                </button>
+                <button type="button" onClick={() => { setCondOpen((o) => !o); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="inline-flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" /> Conditional rules</span>
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">{condRules.length}</span>
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
 
       {/* Formula Bar with live ref preview & autocomplete */}
       <div className="relative px-2 sm:px-4 py-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-col gap-1 shrink-0 min-w-0">
@@ -3094,11 +3412,12 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           style={{ zoom }}
           className="border-collapse table-fixed w-max min-w-full text-[12.5px]"
         >
-          <thead className="sticky top-0 z-20">
+          <thead ref={theadRef} className="sticky top-0 z-20">
             <tr className="bg-[var(--bg-subtle)]">
               {/* Top-left Select All corner */}
               <th
                 onClick={() => {
+                  setExtraCells(new Set());
                   setAnchor({ r: 0, c: 0 });
                   setFocus({ r: Math.max(0, rows.length - 1), c: Math.max(0, cols.length - 1) });
                 }}
@@ -3107,23 +3426,33 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
               >
                 ◢
               </th>
-              {cols.map((col, cIdx) => {
-                const isFrozen = freezeFirstCol && cIdx === 0;
+              {visibleCols.map(({ col, cIdx }, visColPos) => {
+                const stickyLeft = stickyLeftOffsets.get(col.id);
+                const isFrozenCol = stickyLeft !== undefined;
+                const isLastFrozenCol = isFrozenCol && visColPos === Math.min(frozenCols, visibleCols.length) - 1;
                 const isSorted = sortState?.colId === col.id;
-                const colSelected = cIdx >= selRange.c1 && cIdx <= selRange.c2;
+                const colSelected = extraCells.size === 0 && cIdx >= selRange.c1 && cIdx <= selRange.c2;
                 return (
                   <th
                     key={col.id}
-                    style={{ width: col.width, minWidth: col.width, maxWidth: col.width }}
+                    style={{
+                      width: col.width,
+                      minWidth: col.width,
+                      maxWidth: col.width,
+                      left: isFrozenCol ? stickyLeft : undefined,
+                    }}
                     className={`relative border-r border-b border-[var(--border-default)] px-1.5 py-1 font-normal text-left ${
-                      isFrozen ? 'sticky left-[40px] z-20 bg-[var(--bg-subtle)]' : ''
-                    } ${colSelected ? 'bg-[var(--accent-soft)]/70' : 'bg-[var(--bg-subtle)]'}`}
+                      isFrozenCol ? 'sticky z-30 bg-[var(--bg-subtle)]' : ''
+                    } ${isLastFrozenCol ? 'border-r-2 border-r-[var(--accent)]/50' : ''} ${
+                      colSelected ? 'bg-[var(--accent-soft)]/70' : 'bg-[var(--bg-subtle)]'
+                    }`}
                   >
                     <div
                       className="flex items-center justify-between gap-1 cursor-pointer"
                       onClick={(e) => {
+                        setExtraCells(new Set());
                         if (e.shiftKey) {
-                          setFocus({ r: rows.length - 1, c: cIdx });
+                          setFocus({ r: Math.max(0, rows.length - 1), c: cIdx });
                         } else {
                           setAnchor({ r: 0, c: cIdx });
                           setFocus({ r: Math.max(0, rows.length - 1), c: cIdx });
@@ -3204,23 +3533,38 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           </thead>
 
           <tbody>
-            {visibleRowIndices.map((rIdx) => {
-              const row = rows[rIdx];
-              const rowH = row.height || DEFAULT_ROW_HEIGHT;
-              const rowSelected = rIdx >= selRange.r1 && rIdx <= selRange.r2;
-              return (
+            {(() => {
+              let frozenTopAcc = theadHeight;
+              return visibleRowIndices.map((rIdx, visRowPos) => {
+                const row = rows[rIdx];
+                const rowH = row.height || DEFAULT_ROW_HEIGHT;
+                const isFrozenRow = visRowPos < frozenRows;
+                const isLastFrozenRow = isFrozenRow && visRowPos === Math.min(frozenRows, visibleRowIndices.length) - 1;
+                const stickyTop = isFrozenRow ? frozenTopAcc : undefined;
+                if (isFrozenRow) frozenTopAcc += rowH;
+                const rowSelected = extraCells.size === 0 && rIdx >= selRange.r1 && rIdx <= selRange.r2;
+                const firstVisRowInRange = visibleRowIndices.find((ri) => ri >= selRange.r1 && ri <= selRange.r2);
+                const lastVisRowInRange = [...visibleRowIndices].reverse().find((ri) => ri >= selRange.r1 && ri <= selRange.r2);
+                const firstVisColInRange = visibleCols.find((vc) => vc.cIdx >= selRange.c1 && vc.cIdx <= selRange.c2)?.cIdx;
+                const lastVisColInRange = [...visibleCols].reverse().find((vc) => vc.cIdx >= selRange.c1 && vc.cIdx <= selRange.c2)?.cIdx;
+
+                return (
                 <tr key={row.id} style={{ height: rowH }}>
                   {/* Row Number Header + Resize Handle */}
                   <td
                     onClick={(e) => {
+                      setExtraCells(new Set());
                       if (e.shiftKey) {
-                        setFocus({ r: rIdx, c: cols.length - 1 });
+                        setFocus({ r: rIdx, c: Math.max(0, cols.length - 1) });
                       } else {
                         setAnchor({ r: rIdx, c: 0 });
                         setFocus({ r: rIdx, c: Math.max(0, cols.length - 1) });
                       }
                     }}
-                    className={`relative sticky left-0 z-10 w-10 min-w-[40px] border-r border-b border-[var(--border-default)] text-center font-mono text-[10.5px] cursor-pointer ${
+                    style={{ top: stickyTop }}
+                    className={`relative sticky left-0 ${isFrozenRow ? 'z-[25]' : 'z-10'} w-10 min-w-[40px] border-r border-b border-[var(--border-default)] text-center font-mono text-[10.5px] cursor-pointer ${
+                      isLastFrozenRow ? 'border-b-2 border-b-[var(--accent)]/50' : ''
+                    } ${
                       rowSelected
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-bold'
                         : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
@@ -3255,7 +3599,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                     />
                   </td>
 
-                  {cols.map((col, cIdx) => {
+                  {visibleCols.map(({ col, cIdx }, visColPos) => {
                     const k = cellKey(row.id, col.id);
                     const raw = row.cells[col.id] ?? '';
                     const computed = evalCache.get(k) ?? raw;
@@ -3263,9 +3607,14 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                     const isEditingHere = editing?.r === rIdx && editing?.c === cIdx;
                     const isAnchor = anchor.r === rIdx && anchor.c === cIdx;
                     const isSelected = isCellSelected(rIdx, cIdx);
+                    const isInContigRange = extraCells.size === 0 && isInRange(rIdx, cIdx, selRange);
                     const isBottomRight =
-                      extraCells.size === 0 && rIdx === selRange.r2 && cIdx === selRange.c2;
-                    const isFrozen = freezeFirstCol && cIdx === 0;
+                      extraCells.size === 0 &&
+                      rIdx === (lastVisRowInRange ?? selRange.r2) &&
+                      cIdx === (lastVisColInRange ?? selRange.c2);
+                    const stickyLeft = stickyLeftOffsets.get(col.id);
+                    const isFrozenCol = stickyLeft !== undefined;
+                    const isLastFrozenCol = isFrozenCol && visColPos === Math.min(frozenCols, visibleCols.length) - 1;
                     const refColor = getHighlightForCell(rIdx, cIdx);
                     const isFindHit =
                       findOpen &&
@@ -3321,6 +3670,23 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                         ? 'border-r border-[var(--border-subtle)] border-b-2 border-b-[var(--text-primary)]'
                         : 'border-r border-b border-[var(--border-subtle)]';
 
+                    // Compute seamless Excel-style perimeter outline around the ENTIRE selected range
+                    let rangeBoxShadow: string | undefined;
+                    if (refColor) {
+                      rangeBoxShadow = `inset 0 0 0 2px ${refColor}`;
+                    } else if (isFillPreview) {
+                      rangeBoxShadow = 'inset 0 0 0 1px dashed var(--accent)';
+                    } else if (extraCells.size > 1 && isSelected) {
+                      rangeBoxShadow = 'inset 0 0 0 1.5px var(--accent)';
+                    } else if (isInContigRange) {
+                      const edges: string[] = [];
+                      if (rIdx === firstVisRowInRange) edges.push('inset 0 2px 0 0 var(--accent)');
+                      if (rIdx === lastVisRowInRange) edges.push('inset 0 -2px 0 0 var(--accent)');
+                      if (cIdx === firstVisColInRange) edges.push('inset 2px 0 0 0 var(--accent)');
+                      if (cIdx === lastVisColInRange) edges.push('inset -2px 0 0 0 var(--accent)');
+                      if (edges.length > 0) rangeBoxShadow = edges.join(', ');
+                    }
+
                     return (
                       <td
                         key={col.id}
@@ -3330,6 +3696,8 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                           width: col.width,
                           minWidth: col.width,
                           maxWidth: col.width,
+                          left: isFrozenCol ? stickyLeft : undefined,
+                          top: isFrozenRow ? stickyTop : undefined,
                           backgroundColor: refColor
                             ? `${refColor}1f`
                             : isFillPreview
@@ -3338,17 +3706,9 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                             ? 'rgba(245, 158, 11, 0.25)'
                             : isSelected && !isAnchor
                             ? 'var(--accent-soft)'
-                            : bgColor || (isFrozen ? 'var(--bg-surface)' : undefined),
+                            : bgColor || (isFrozenCol || isFrozenRow ? 'var(--bg-surface)' : undefined),
                           color: isErr ? 'var(--danger)' : textColor || undefined,
-                          boxShadow: refColor
-                            ? `inset 0 0 0 2px ${refColor}`
-                            : isAnchor
-                            ? 'inset 0 0 0 2px var(--accent)'
-                            : isSelected && extraCells.size > 1
-                            ? 'inset 0 0 0 1px var(--accent)'
-                            : isFillPreview
-                            ? 'inset 0 0 0 1px dashed var(--accent)'
-                            : undefined,
+                          boxShadow: rangeBoxShadow,
                         }}
                         onPointerDown={(e) => handleCellPointerDown(rIdx, cIdx, e)}
                         onPointerEnter={() => {
@@ -3373,7 +3733,15 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                           });
                         }}
                         className={`relative px-2 py-0.5 align-middle ${borderClass} ${
-                          isFrozen ? 'sticky left-[40px] z-[5]' : ''
+                          isFrozenCol && isFrozenRow
+                            ? 'sticky z-[22]'
+                            : isFrozenCol
+                            ? 'sticky z-[14]'
+                            : isFrozenRow
+                            ? 'sticky z-[12]'
+                            : ''
+                        } ${isLastFrozenCol ? 'border-r-2 border-r-[var(--accent)]/50' : ''} ${
+                          isLastFrozenRow ? 'border-b-2 border-b-[var(--accent)]/50' : ''
                         } ${fmt.bold ? 'font-bold' : ''} ${fmt.italic ? 'italic' : ''} ${
                           fmt.underline ? 'underline' : ''
                         } ${fmt.strike ? 'line-through' : ''} ${
@@ -3450,8 +3818,9 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                     );
                   })}
                 </tr>
-              );
-            })}
+                );
+              });
+            })()}
           </tbody>
         </table>
       </div>
@@ -3683,6 +4052,36 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           >
             <Trash2 className="w-3.5 h-3.5" /> Delete column(s)
           </button>
+          <button
+            type="button"
+            onClick={() => { hideSelectedCols(); setContextMenu(null); }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+          >
+            <EyeOff className="w-3.5 h-3.5" /> Hide column(s)
+          </button>
+          {hiddenColIds.size > 0 && (
+            <button
+              type="button"
+              onClick={() => { showAllCols(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] flex items-center gap-2 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" /> Show all hidden ({hiddenColIds.size})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const rPos = visibleRowIndices.indexOf(anchor.r);
+              const cPos = visibleCols.findIndex((x) => x.cIdx === anchor.c);
+              setFrozenRows(rPos >= 0 ? rPos + 1 : 0);
+              setFrozenCols(cPos >= 0 ? cPos + 1 : 0);
+              setContextMenu(null);
+              onNotify?.(`Frozen up to ${colIndexToLetter(anchor.c)}${anchor.r + 1}`);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+          >
+            <Pin className="w-3.5 h-3.5" /> Freeze up to here
+          </button>
           <div className="my-1 border-t border-[var(--border-subtle)]" />
           {activeCol && (
             <>
@@ -3806,7 +4205,36 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
               />
             </div>
 
-            <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
+            <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
+              {onSendToSharedChat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = `${library.name} — ${sheet.name} (${shareScope === 'selection' ? 'Selection' : 'Sheet'})`;
+                    onSendToSharedChat(`${label}\n\n${sharePayload}`, label);
+                    setShareOpen(false);
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" /> Shared Chat
+                </button>
+              )}
+              {onSendToAiAssistant && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = `${library.name} — ${sheet.name}`;
+                    onSendToAiAssistant(
+                      `Analyze this spreadsheet data from ${label}:\n\n${sharePayload}`,
+                      label
+                    );
+                    setShareOpen(false);
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> AI Assistant
+                </button>
+              )}
               <button
                 type="button"
                 onClick={async () => {

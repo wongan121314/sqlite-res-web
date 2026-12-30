@@ -41,6 +41,7 @@ interface LibraryCommentsModalProps {
   sharedLibraryId?: string;
   user: User | null;
   isOwner: boolean;
+  initialDraft?: string;
   onClose: () => void;
   onOpenShare?: () => void;
   onNotify?: (message: string) => void;
@@ -73,6 +74,7 @@ export function LibraryCommentsModal({
   sharedLibraryId,
   user,
   isOwner,
+  initialDraft,
   onClose,
   onOpenShare,
   onNotify,
@@ -81,7 +83,13 @@ export function LibraryCommentsModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [text, setText] = useState('');
+  const [text, setText] = useState(initialDraft || '');
+
+  useEffect(() => {
+    if (initialDraft) {
+      setText(initialDraft);
+    }
+  }, [initialDraft]);
   const [pendingAttachment, setPendingAttachment] = useState<{
     kind: 'voice' | 'file';
     blob: Blob;

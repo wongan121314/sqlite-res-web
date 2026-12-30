@@ -13,11 +13,13 @@ import {
   Download,
   KeyRound,
   Lock,
+  MessageSquare,
   Moon,
   Network,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Sun,
   Terminal,
   Trash2,
@@ -108,6 +110,8 @@ interface WorkspaceSettingsProps {
   onToggleAutomation?: (id: string) => void;
   onRunAutomationNow?: (id: string, inputs?: Record<string, unknown>) => void;
   onClearAutomationLogs?: () => void;
+  onSendToSharedChat?: (libraryId: string, payload: string) => void;
+  onSendToAiAssistant?: (libraryId: string, payload: string) => void;
 }
 
 export type SettingsTab = 'libraries' | 'automations' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
@@ -253,6 +257,8 @@ export function WorkspaceSettings({
   onToggleAutomation,
   onRunAutomationNow,
   onClearAutomationLogs,
+  onSendToSharedChat,
+  onSendToAiAssistant,
 }: WorkspaceSettingsProps) {
   const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
@@ -977,6 +983,40 @@ export function WorkspaceSettings({
                 >
                   <Download className="w-3.5 h-3.5" /> Export CSV
                 </button>
+                {onSendToSharedChat && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rows = records[activeTransferLib.id] || [];
+                      const csv = toCsv(activeTransferLib, rows);
+                      const trimmed = csv.length > 3500 ? `${csv.slice(0, 3500)}\n…(truncated)` : csv;
+                      onSendToSharedChat(
+                        activeTransferLib.id,
+                        `CSV Export — ${activeTransferLib.name} (${rows.length} rows)\n\n${trimmed}`
+                      );
+                    }}
+                    className="h-9 px-3.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[13px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" /> CSV → Shared Chat
+                  </button>
+                )}
+                {onSendToAiAssistant && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rows = records[activeTransferLib.id] || [];
+                      const csv = toCsv(activeTransferLib, rows);
+                      const trimmed = csv.length > 6000 ? `${csv.slice(0, 6000)}\n…(truncated)` : csv;
+                      onSendToAiAssistant(
+                        activeTransferLib.id,
+                        `Please analyze this CSV export from ${activeTransferLib.name} (${rows.length} rows):\n\n${trimmed}`
+                      );
+                    }}
+                    className="h-9 px-3.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[13px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> CSV → AI Assistant
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

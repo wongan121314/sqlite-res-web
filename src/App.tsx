@@ -4,10 +4,12 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BarChart3,
   Calendar as CalendarIcon,
   CheckCircle2,
+  ChevronDown,
   Cloud,
   Columns3,
   FileSpreadsheet,
@@ -184,12 +186,15 @@ function getInitialPageFromUrl(): WorkspacePage {
   return 'home';
 }
 
-const VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
+const PRIMARY_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'table', label: 'Table', icon: <Table2 className="w-3.5 h-3.5" /> },
   { id: 'kanban', label: 'Board', icon: <Columns3 className="w-3.5 h-3.5" /> },
   { id: 'gallery', label: 'Cards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
   { id: 'calendar', label: 'Calendar', icon: <CalendarIcon className="w-3.5 h-3.5" /> },
   { id: 'timeline', label: 'Timeline', icon: <GanttChart className="w-3.5 h-3.5" /> },
+];
+
+const TOOL_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'reports', label: 'Reports', icon: <FileText className="w-3.5 h-3.5" /> },
   { id: 'charts', label: 'Charts', icon: <BarChart3 className="w-3.5 h-3.5" /> },
   { id: 'excel', label: 'Excel', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
@@ -326,6 +331,39 @@ export default function App() {
   const [driveSyncing, setDriveSyncing] = useState(false);
   const [driveSyncingLibraryId, setDriveSyncingLibraryId] = useState<string | null>(null);
   const [viewLocked, setViewLocked] = useState(false);
+  const [toolsMenuPos, setToolsMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [chatSeedDraft, setChatSeedDraft] = useState<string>('');
+  const [aiSeedDraft, setAiSeedDraft] = useState<{
+    id: number;
+    text: string;
+    libraryId?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!toolsMenuPos) return;
+    const close = () => setToolsMenuPos(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [toolsMenuPos]);
+
+  const handleSendToSharedChat = useCallback(
+    (payload: string, libraryId?: string) => {
+      if (libraryId && libraryId !== activeLibraryId) {
+        setActiveLibraryId(libraryId);
+      }
+      setChatSeedDraft(payload);
+      setCommentsModalOpen(true);
+    },
+    [activeLibraryId]
+  );
+
+  const handleSendToAiAssistant = useCallback(
+    (payload: string, libraryId?: string) => {
+      setAiSeedDraft({ id: Date.now(), text: payload, libraryId });
+      setActivePage('assistant');
+    },
+    []
+  );
   const [driveSyncStatus, setDriveSyncStatus] = useState<
     'idle' | 'syncing' | 'synced' | 'expired' | 'error'
   >('idle');
@@ -3953,7 +3991,7 @@ export default function App() {
                   aria-label="Library views"
                   className="hidden md:flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 ml-3 shrink-0"
                 >
-                  {VIEW_TABS.map((t) => {
+                  {PRIMARY_VIEW_TABS.map((t) => {
                     const active = activeView === t.id;
                     return (
                       <button
@@ -3971,6 +4009,36 @@ export default function App() {
                       </button>
                     );
                   })}
+                  {(() => {
+                    const activeTool = TOOL_VIEW_TABS.find((t) => t.id === activeView);
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (toolsMenuPos) {
+                            setToolsMenuPos(null);
+                            return;
+                          }
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          setToolsMenuPos({
+                            x: Math.max(8, Math.min(window.innerWidth - 180, rect.left)),
+                            y: rect.bottom + 6,
+                          });
+                        }}
+                        className={`h-7 px-2.5 rounded-md text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                          activeTool
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                        title="Reports, Charts & Excel Workspace"
+                      >
+                        {activeTool ? activeTool.icon : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                        <span>{activeTool ? activeTool.label : 'Tools'}</span>
+                        <ChevronDown className="w-3 h-3 opacity-70" />
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => setViewLocked((v) => !v)}
@@ -4109,7 +4177,7 @@ export default function App() {
 
               {/* Mobile view switcher bar */}
               <div className="md:hidden flex items-center gap-1 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto shrink-0">
-                {VIEW_TABS.map((t) => (
+                {PRIMARY_VIEW_TABS.map((t) => (
                   <button
                     key={t.id}
                     type="button"
@@ -4124,6 +4192,35 @@ export default function App() {
                     <span>{t.label}</span>
                   </button>
                 ))}
+                {(() => {
+                  const activeTool = TOOL_VIEW_TABS.find((t) => t.id === activeView);
+                  return (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (toolsMenuPos) {
+                          setToolsMenuPos(null);
+                          return;
+                        }
+                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        setToolsMenuPos({
+                          x: Math.max(8, Math.min(window.innerWidth - 180, rect.left)),
+                          y: rect.bottom + 6,
+                        });
+                      }}
+                      className={`h-7 px-2.5 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                        activeTool
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {activeTool ? activeTool.icon : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                      <span>{activeTool ? activeTool.label : 'Tools'}</span>
+                      <ChevronDown className="w-3 h-3 opacity-70" />
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => setViewLocked((v) => !v)}
@@ -4149,6 +4246,38 @@ export default function App() {
                   <span>Info</span>
                 </button>
               </div>
+
+              {toolsMenuPos &&
+                createPortal(
+                  <div
+                    style={{ left: toolsMenuPos.x, top: toolsMenuPos.y }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="fixed z-[90] w-44 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl py-1 text-[12.5px]"
+                  >
+                    {TOOL_VIEW_TABS.map((t) => {
+                      const active = activeView === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveView(t.id);
+                            setToolsMenuPos(null);
+                          }}
+                          className={`w-full px-3 py-2 text-left flex items-center gap-2 cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {t.icon}
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>,
+                  document.body
+                )}
 
               {viewLocked && activeView !== 'excel' && (
                 <div className="px-3 py-1.5 bg-[var(--warning-soft)] border-b border-[var(--warning)]/25 flex items-center justify-between gap-2 text-[11.5px] text-[var(--warning)] shrink-0">
@@ -4411,6 +4540,12 @@ export default function App() {
                     onClearSelectedRecords={() => setReportScope(null)}
                     onOpenComments={() => setCommentsModalOpen(true)}
                     commentCount={activeLibraryCommentCount}
+                    onSendToSharedChat={(payload) =>
+                      handleSendToSharedChat(payload, activeLibrary.id)
+                    }
+                    onSendToAiAssistant={(payload) =>
+                      handleSendToAiAssistant(payload, activeLibrary.id)
+                    }
                   />
                 )}
 
@@ -4446,6 +4581,12 @@ export default function App() {
                     library={activeLibrary}
                     records={effectiveRecordsByLibrary[activeLibrary.id] || []}
                     onNotify={showToast}
+                    onSendToSharedChat={(payload) =>
+                      handleSendToSharedChat(payload, activeLibrary.id)
+                    }
+                    onSendToAiAssistant={(payload) =>
+                      handleSendToAiAssistant(payload, activeLibrary.id)
+                    }
                   />
                 )}
               </div>
@@ -4545,6 +4686,8 @@ export default function App() {
             onToggleAutomation={(id) => handleToggleAutomation(id)}
             onRunAutomationNow={(id, inputs) => handleRunAutomationNow(id, inputs)}
             onClearAutomationLogs={handleClearAutomationLogs}
+            onSendToSharedChat={(libId, payload) => handleSendToSharedChat(payload, libId)}
+            onSendToAiAssistant={(libId, payload) => handleSendToAiAssistant(payload, libId)}
           />
         )}
 
@@ -4577,6 +4720,8 @@ export default function App() {
             onToggleAutomation={handleToggleAutomation}
             onRunAutomation={handleRunAutomationNow}
             onDeleteAutomation={handleDeleteAutomation}
+            initialDraft={aiSeedDraft}
+            onClearInitialDraft={() => setAiSeedDraft(null)}
           />
         )}
       </div>
@@ -4678,7 +4823,11 @@ export default function App() {
           sharedLibraryId={activeSharedLibraryFirestoreId}
           user={fbUser}
           isOwner={!isViewingShared}
-          onClose={() => setCommentsModalOpen(false)}
+          initialDraft={chatSeedDraft}
+          onClose={() => {
+            setCommentsModalOpen(false);
+            setChatSeedDraft('');
+          }}
           onOpenShare={() => setShareModalOpen(true)}
           onNotify={showToast}
         />

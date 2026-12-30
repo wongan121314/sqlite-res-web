@@ -477,6 +477,8 @@ export interface AIAssistantViewProps {
   onToggleAutomation?: (id: string, enabled?: boolean) => { ok: boolean; error?: string };
   onRunAutomation?: (id: string) => { ok: boolean; error?: string };
   onDeleteAutomation?: (id: string) => { ok: boolean; error?: string };
+  initialDraft?: { id: number; text: string; libraryId?: string } | null;
+  onClearInitialDraft?: () => void;
 }
 
 const STARTER_PROMPTS = [
@@ -1241,6 +1243,8 @@ export function AIAssistantView({
   onToggleAutomation,
   onRunAutomation,
   onDeleteAutomation,
+  initialDraft,
+  onClearInitialDraft,
 }: AIAssistantViewProps) {
   const [chatHistory, setChatHistory] = useState<SavedChatSession[]>(() => loadChatHistory());
   const [activeChatId, setActiveChatId] = useState<string>(() => {
@@ -1284,6 +1288,19 @@ export function AIAssistantView({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
+
+  // Apply shared draft content sent from Excel, Reports, or CSV exports
+  useEffect(() => {
+    if (!initialDraft?.text) return;
+    setInput(initialDraft.text);
+    if (initialDraft.libraryId && libraries.some((l) => l.id === initialDraft.libraryId)) {
+      setScopeLibId(initialDraft.libraryId);
+    }
+    onClearInitialDraft?.();
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }, [initialDraft?.id, initialDraft?.text, initialDraft?.libraryId, libraries, onClearInitialDraft]);
 
   // Auto-save active chat conversation to persistent history
   useEffect(() => {
