@@ -235,6 +235,136 @@ async function startServer() {
     }
   });
 
+  // Image-to-Text / OCR via Gemini Vision (server-side)
+  app.post('/api/ai/ocr', async (req: Request, res: Response) => {
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'OCR service is not configured on this server yet.' });
+      return;
+    }
+    const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const mimeType = clampString(req.body?.mimeType, 60) || 'image/jpeg';
+    const hint = clampString(req.body?.hint, 200);
+    if (!imageBase64) {
+      res.status(400).json({ error: 'No image data provided.' });
+      return;
+    }
+    if (!/^image\/(png|jpeg|jpg|webp|gif|bmp)$/i.test(mimeType)) {
+      res.status(400).json({ error: 'Unsupported image format for OCR.' });
+      return;
+    }
+    const stripped = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+    if (stripped.length > 6_000_000) {
+      res.status(413).json({ error: 'Image is too large for OCR (max ~4 MB).' });
+      return;
+    }
+    try {
+      const prompt = hint
+        ? `Extract all visible text from this image accurately, preserving line breaks where helpful. Focus hint: ${hint}. Return ONLY the extracted text with no preamble or markdown fences.`
+        : 'Extract all visible text from this image accurately, preserving line breaks where helpful. Return ONLY the extracted text with no preamble or markdown fences.';
+      const interaction = await ai.interactions.create({
+        model: MODEL_NAME,
+        input: [
+          {
+            type: 'image',
+            mime_type: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+            data: stripped,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        store: false,
+      });
+      const text = (interaction.output_text || '').trim();
+      res.json({ text });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OCR failed.';
+      console.error('[/api/ai/ocr] error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // REST API / Webhook proxy for Workflow Automations (with basic SSRF guards)
+  app.post('/api/automation/webhook', async (req: Request, res: Response) => {
+    const rawUrl = clampString(req.body?.url, 2000);
+    const method = (clampString(req.body?.method, 10) || 'GET').toUpperCase();
+    const allowedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+    if (!allowedMethods.has(method)) {
+      res.status(400).json({ error: `Unsupported HTTP method: ${method}` });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid webhook URL.' });
+      return;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      res.status(400).json({ error: 'Only http:// and https:// URLs are allowed.' });
+      return;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.startsWith('169.254.') ||
+      host.startsWith('10.') ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      res.status(400).json({ error: 'Private or local network URLs are blocked for safety.' });
+      return;
+    }
+
+    const headers: Record<string, string> = {};
+    if (req.body?.headers && typeof req.body.headers === 'object' && !Array.isArray(req.body.headers)) {
+      for (const [k, v] of Object.entries(req.body.headers)) {
+        const key = clampString(k, 80);
+        if (!key || key.toLowerCase() === 'host') continue;
+        headers[key] = clampString(String(v ?? ''), 1000);
+      }
+    }
+
+    const init: RequestInit = {
+      method,
+      headers,
+      signal: AbortSignal.timeout(12000),
+    };
+    if (method !== 'GET' && req.body?.body !== undefined && req.body?.body !== null && String(req.body.body).length > 0) {
+      const bodyStr = typeof req.body.body === 'string' ? req.body.body : JSON.stringify(req.body.body);
+      init.body = bodyStr.slice(0, 200_000);
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+        headers['Content-Type'] = 'application/json';
+      }
+    }
+
+    try {
+      const upstream = await fetch(parsed.toString(), init);
+      const rawText = await upstream.text();
+      let data: unknown = rawText.slice(0, 50_000);
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        // leave as text
+      }
+      res.json({
+        ok: upstream.ok,
+        status: upstream.status,
+        statusText: upstream.statusText,
+        data,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'REST API request failed.';
+      res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
   // Unknown /api routes always return JSON (never fall through to index.html)
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -248,9 +378,30 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         watch: null,
       },
       appType: 'spa',
+    });
+    // With HMR disabled in middleware mode, Vite's client still tries to open a
+    // WebSocket to port 24678, which fails behind the HTTPS proxy. Omit only the
+    // socket connect call while preserving createHotContext/updateStyle exports.
+    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) return next();
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR disabled in middleware mode */'
+        );
+        res
+          .status(200)
+          .type('application/javascript')
+          .setHeader('Cache-Control', 'no-store')
+          .send(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else {

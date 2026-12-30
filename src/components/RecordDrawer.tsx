@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
   Calculator,
+  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -24,6 +25,7 @@ import {
   Link2,
   List,
   ListTodo,
+  Loader2,
   Mail,
   Mic,
   MicOff,
@@ -36,8 +38,10 @@ import {
   Repeat,
   RotateCcw,
   Save,
+  ScanText,
   Star,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -443,9 +447,11 @@ function getSpeechCtor(): (new () => SpeechRecognitionLike) | null {
 
 function VoiceTileButton({
   disabled,
+  mode = 'toggle',
   onTranscript,
 }: {
   disabled?: boolean;
+  mode?: 'toggle' | 'hold';
   onTranscript: (text: string) => void;
 }) {
   const [listening, setListening] = useState(false);
@@ -458,12 +464,8 @@ function VoiceTileButton({
     };
   }, []);
 
-  const toggle = () => {
-    if (listening) {
-      recRef.current?.stop();
-      setListening(false);
-      return;
-    }
+  const startListening = () => {
+    if (disabled || listening) return;
     const Ctor = getSpeechCtor();
     if (!Ctor) {
       setUnsupported(true);
@@ -489,16 +491,52 @@ function VoiceTileButton({
     }
   };
 
+  const stopListening = () => {
+    if (!listening) return;
+    try {
+      recRef.current?.stop();
+    } catch {
+      /* ignore */
+    }
+    setListening(false);
+  };
+
+  const toggle = () => {
+    if (mode === 'hold') return;
+    if (listening) stopListening();
+    else startListening();
+  };
+
   return (
     <button
       type="button"
       disabled={disabled}
       onClick={toggle}
-      title={unsupported ? 'Speech recognition not supported in this browser' : listening ? 'Stop dictating' : 'Voice to text'}
-      aria-label={listening ? 'Stop voice input' : 'Start voice input'}
-      className={`h-[38px] w-[38px] rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+      onPointerDown={mode === 'hold' ? startListening : undefined}
+      onPointerUp={mode === 'hold' ? stopListening : undefined}
+      onPointerLeave={mode === 'hold' ? stopListening : undefined}
+      onPointerCancel={mode === 'hold' ? stopListening : undefined}
+      title={
+        unsupported
+          ? 'Speech recognition not supported in this browser'
+          : mode === 'hold'
+            ? listening
+              ? 'Release to save dictation'
+              : 'Hold to speak, release to save'
+            : listening
+              ? 'Stop dictating'
+              : 'Voice to text'
+      }
+      aria-label={
+        mode === 'hold'
+          ? 'Hold to dictate voice input'
+          : listening
+            ? 'Stop voice input'
+            : 'Start voice input'
+      }
+      className={`h-[38px] w-[38px] rounded-lg border flex items-center justify-center shrink-0 transition-colors select-none touch-none ${
         listening
-          ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+          ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)] ring-2 ring-[var(--danger)]/20'
           : unsupported
           ? 'border-[var(--warning)] text-[var(--warning)]'
           : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
@@ -506,6 +544,205 @@ function VoiceTileButton({
     >
       {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
     </button>
+  );
+}
+
+function OcrTileButton({
+  disabled,
+  onInsert,
+  onReplace,
+}: {
+  disabled?: boolean;
+  onInsert: (text: string) => void;
+  onReplace: (text: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<string>('');
+  const [extracted, setExtracted] = useState<string>('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const camRef = useRef<HTMLInputElement>(null);
+
+  const handleFile = (file?: File | null) => {
+    if (!file) return;
+    setError(null);
+    setExtracted('');
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        setError('Could not read the selected image.');
+        return;
+      }
+      setPreview(dataUrl);
+      const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (!match) {
+        setError('Unsupported image encoding.');
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await fetch('/api/ai/ocr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mimeType: match[1], base64: match[2] }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Text recognition failed.');
+        }
+        setExtracted(typeof data?.text === 'string' ? data.text.trim() : '');
+        if (!data?.text?.trim()) {
+          setError('No readable text was detected in this image.');
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to recognize text.');
+      } finally {
+        setBusy(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="shrink-0">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          setOpen(true);
+          setError(null);
+        }}
+        title="Image to text (OCR)"
+        aria-label="Extract text from image"
+        className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)] flex items-center justify-center disabled:opacity-45 cursor-pointer transition-colors"
+      >
+        <ScanText className="w-4 h-4" />
+      </button>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/50"
+          onClick={() => setOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] shadow-2xl p-4 space-y-3 max-h-[88vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--text-primary)]">
+                <ScanText className="w-4 h-4 text-[var(--accent)]" />
+                Image to Text (OCR)
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                aria-label="Close OCR dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => fileRef.current?.click()}
+                className="h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" /> Choose Image
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => camRef.current?.click()}
+                className="h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" /> Take Photo
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  handleFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={camRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  handleFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
+            {preview && (
+              <div className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-canvas)] max-h-40 flex items-center justify-center">
+                <img src={preview} alt="OCR preview" className="max-h-40 w-auto object-contain" />
+              </div>
+            )}
+
+            {busy && (
+              <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                Recognizing text from image…
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
+                {error}
+              </div>
+            )}
+
+            {extracted && (
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Extracted Text
+                </label>
+                <textarea
+                  rows={5}
+                  value={extracted}
+                  onChange={(e) => setExtracted(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInsert(extracted);
+                      setOpen(false);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Append
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReplace(extracted);
+                      setOpen(false);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold cursor-pointer"
+                  >
+                    Replace Value
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -594,6 +831,7 @@ export function RecordDrawer({
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
   const [collapsedState, setCollapsedState] = useState<Record<string, boolean>>({});
   const [activePageByGroup, setActivePageByGroup] = useState<Record<string, string>>({});
+  const [activeWizardByGroup, setActiveWizardByGroup] = useState<Record<string, string>>({});
   const activeRecordersRef = useRef<Record<string, () => Promise<MediaAsset | null>>>({});
   const [activeRecorderCount, setActiveRecorderCount] = useState(0);
 
@@ -796,7 +1034,29 @@ export function RecordDrawer({
         }
       }
 
-      const result = await onSave(nextDraft, isNew, record?.__id);
+      // Record prefix & suffix into saved value when opted in
+      let payloadDraft = nextDraft;
+      let psPatched = false;
+      const cloned: Record<string, CellValue> = { ...nextDraft };
+      for (const f of library.fields) {
+        if (isLayoutFieldType(f.type)) continue;
+        if (!f.options?.recordPrefixSuffix) continue;
+        const pfx = f.options?.prefix || '';
+        const sfx = f.options?.suffix || '';
+        if (!pfx && !sfx) continue;
+        const cur = cloned[f.key];
+        if (cur === null || cur === undefined || cur === '') continue;
+        let s = String(cur);
+        if (pfx && !s.startsWith(pfx)) s = `${pfx}${s}`;
+        if (sfx && !s.endsWith(sfx)) s = `${s}${sfx}`;
+        if (s !== String(cur)) {
+          cloned[f.key] = s;
+          psPatched = true;
+        }
+      }
+      if (psPatched) payloadDraft = cloned;
+
+      const result = await onSave(payloadDraft, isNew, record?.__id);
       if (result && !result.ok) {
         setError(result.error || 'Could not save record to local storage. Please try again.');
         return;
@@ -1029,6 +1289,9 @@ export function RecordDrawer({
                 'layout_row',
                 'layout_page',
                 'layout_collapse',
+                'layout_accordion',
+                'layout_wizard',
+                'layout_fork',
                 'layout_spacer',
               ].includes(field.type);
 
@@ -1040,6 +1303,7 @@ export function RecordDrawer({
               const visible = list.filter((f) => !f.hiddenInForm && evaluateFieldVisibility(f, draft));
               const nodes: React.ReactNode[] = [];
               let pageGroup: FieldDef[] = [];
+              let wizardGroup: FieldDef[] = [];
 
               const flushPageGroup = (keySuffix: string) => {
                 if (pageGroup.length === 0) return;
@@ -1139,15 +1403,134 @@ export function RecordDrawer({
                 );
               };
 
+              const flushWizardGroup = (keySuffix: string) => {
+                if (wizardGroup.length === 0) return;
+                const steps = wizardGroup;
+                wizardGroup = [];
+                const gKey = `${groupKey}:${keySuffix}`;
+                const activeId =
+                  activeWizardByGroup[gKey] && steps.some((s) => s.id === activeWizardByGroup[gKey])
+                    ? activeWizardByGroup[gKey]
+                    : steps[0].id;
+                const activeIdx = Math.max(0, steps.findIndex((s) => s.id === activeId));
+                const activeStep = steps[activeIdx];
+                const stepStyle = buildContainerStyle(
+                  activeStep.options?.layoutStyle,
+                  activeStep.options?.customCss
+                );
+                const stepChildren = childrenByParent.get(activeStep.id) || [];
+                const pct = Math.round(((activeIdx + 1) / steps.length) * 100);
+
+                nodes.push(
+                  <div
+                    key={gKey}
+                    className={`${insideContainer ? 'w-full' : 'sm:col-span-2'} rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden min-w-0`}
+                  >
+                    <div className="px-3.5 pt-3 pb-2 bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                          Step {activeIdx + 1} of {steps.length}:{' '}
+                          {activeStep.options?.wizardStepTitle || activeStep.label}
+                        </span>
+                        <span className="font-mono text-[11px] text-[var(--accent)] font-semibold shrink-0">
+                          {pct}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--border-default)] overflow-hidden">
+                        <div
+                          className="h-full bg-[var(--accent)] transition-all duration-200"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                        {steps.map((st, si) => {
+                          const isAct = st.id === activeStep.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() =>
+                                setActiveWizardByGroup((prev) => ({ ...prev, [gKey]: st.id }))
+                              }
+                              className={`h-6 px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                                isAct
+                                  ? 'bg-[var(--accent)] text-white'
+                                  : si < activeIdx
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {si + 1}. {st.options?.wizardStepTitle || st.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div
+                      style={stepStyle}
+                      className="p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0"
+                    >
+                      {stepChildren.length === 0 ? (
+                        <p className="sm:col-span-2 text-[12px] text-[var(--text-faint)] italic">
+                          No fields assigned to this wizard step yet.
+                        </p>
+                      ) : (
+                        renderFieldList(stepChildren, activeStep.id, false)
+                      )}
+                    </div>
+
+                    {steps.length > 1 && (
+                      <div className="px-3.5 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 flex items-center justify-between gap-2 text-[11.5px]">
+                        <button
+                          type="button"
+                          disabled={activeIdx === 0}
+                          onClick={() =>
+                            setActiveWizardByGroup((prev) => ({
+                              ...prev,
+                              [gKey]: steps[activeIdx - 1].id,
+                            }))
+                          }
+                          className="h-7 px-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] disabled:opacity-35 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" /> Back
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeIdx === steps.length - 1}
+                          onClick={() =>
+                            setActiveWizardByGroup((prev) => ({
+                              ...prev,
+                              [gKey]: steps[activeIdx + 1].id,
+                            }))
+                          }
+                          className="h-7 px-3 rounded-md bg-[var(--accent)] text-white disabled:opacity-35 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          Next <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
               visible.forEach((field) => {
                 if (field.type === 'layout_page') {
+                  flushWizardGroup(`wiz-${field.id}`);
                   pageGroup.push(field);
                   return;
                 }
+                if (field.type === 'layout_wizard') {
+                  flushPageGroup(`pages-${field.id}`);
+                  wizardGroup.push(field);
+                  return;
+                }
                 flushPageGroup(`pages-${field.id}`);
+                flushWizardGroup(`wiz-${field.id}`);
                 nodes.push(renderSingleField(field, insideContainer));
               });
               flushPageGroup('pages-end');
+              flushWizardGroup('wiz-end');
               return nodes;
             };
 
@@ -1306,6 +1689,129 @@ export function RecordDrawer({
                       </p>
                     ) : (
                       renderFieldList(children, field.id, true)
+                    )}
+                  </div>
+                );
+              }
+
+              if (field.type === 'layout_accordion') {
+                const ls = field.options?.layoutStyle;
+                const containerStyle = buildContainerStyle(ls, field.options?.customCss);
+                const siblingAccordions = library.fields.filter(
+                  (f) => f.type === 'layout_accordion' && (f.parentId || '') === (field.parentId || '')
+                );
+                const isCollapsed =
+                  collapsedState[field.id] !== undefined
+                    ? collapsedState[field.id]
+                    : Boolean(field.options?.defaultCollapsed);
+                const children = childrenByParent.get(field.id) || [];
+                return (
+                  <div
+                    key={field.id}
+                    style={{
+                      backgroundColor: containerStyle.backgroundColor,
+                      borderColor: containerStyle.borderColor,
+                      borderWidth: containerStyle.borderWidth,
+                      borderStyle: containerStyle.borderStyle,
+                      borderRadius: containerStyle.borderRadius,
+                      color: containerStyle.color,
+                    }}
+                    className={`${spanCls} rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 overflow-hidden`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedState((prev) => {
+                          const next = { ...prev };
+                          const willOpen = isCollapsed;
+                          if (willOpen) {
+                            siblingAccordions.forEach((sib) => {
+                              next[sib.id] = sib.id !== field.id;
+                            });
+                          } else {
+                            next[field.id] = true;
+                          }
+                          return next;
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
+                    >
+                      <span
+                        className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate"
+                        style={{ color: ls?.textColor || undefined }}
+                      >
+                        {field.options?.accordionTitle || field.label}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform ${
+                          isCollapsed ? '-rotate-90' : 'rotate-0'
+                        }`}
+                      />
+                    </button>
+                    {!isCollapsed && (
+                      <div
+                        style={{
+                          padding: ls?.padding || '12px',
+                          gap: ls?.gap || '14px',
+                          ...(parseSafeInlineCss(field.options?.customCss) || {}),
+                        }}
+                        className="border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 min-w-0"
+                      >
+                        {children.length === 0 ? (
+                          <p className="sm:col-span-2 text-[12px] text-[var(--text-faint)] italic">
+                            Empty accordion panel — assign fields inside it in Design Mode.
+                          </p>
+                        ) : (
+                          renderFieldList(children, field.id, false)
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (field.type === 'layout_fork') {
+                const fKey = field.options?.forkFieldKey || '';
+                const fOp = field.options?.forkOp || 'eq';
+                const fVal = (field.options?.forkValue ?? '').toLowerCase();
+                const rawActual = fKey ? draft[fKey] : undefined;
+                const actualStr =
+                  rawActual === null || rawActual === undefined
+                    ? ''
+                    : Array.isArray(rawActual)
+                      ? rawActual.join(', ')
+                      : String(rawActual);
+                const actualLow = actualStr.toLowerCase();
+                let branchMatch = !fKey;
+                if (fKey) {
+                  if (fOp === 'is_not_empty') branchMatch = actualStr.trim() !== '';
+                  else if (fOp === 'is_empty') branchMatch = actualStr.trim() === '';
+                  else if (fOp === 'eq') branchMatch = actualLow === fVal;
+                  else if (fOp === 'neq') branchMatch = actualLow !== fVal;
+                  else if (fOp === 'contains') branchMatch = actualLow.includes(fVal);
+                  else if (fOp === 'not_contains') branchMatch = !actualLow.includes(fVal);
+                }
+                if (!branchMatch) return null;
+                const ls = field.options?.layoutStyle;
+                const containerStyle = buildContainerStyle(ls, field.options?.customCss);
+                const children = childrenByParent.get(field.id) || [];
+                return (
+                  <div
+                    key={field.id}
+                    style={containerStyle}
+                    className={`${spanCls} rounded-xl border border-dashed border-[var(--accent)]/50 bg-[var(--accent-soft)]/25 p-3 space-y-2.5`}
+                  >
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--accent)]">
+                      {field.label || 'Conditional Branch'}
+                    </div>
+                    {children.length === 0 ? (
+                      <p className="text-[12px] text-[var(--text-faint)] italic">
+                        Empty branch — assign fields to &quot;{field.label}&quot; in Design Mode.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                        {renderFieldList(children, field.id, false)}
+                      </div>
                     )}
                   </div>
                 );
@@ -1755,6 +2261,8 @@ function FieldControl({
   const prefix = field.options?.prefix || '';
   const suffix = field.options?.suffix || '';
   const showVoice = field.options?.enableVoiceInput !== false;
+  const voiceMode = field.options?.voiceMode || 'toggle';
+  const showOcrTile = Boolean(field.options?.enableOcrTile);
   const showColorTile = Boolean(field.options?.enableColorTile);
   const showIconTile = Boolean(field.options?.enableIconTile);
   const showAiAssist = field.options?.enableAiAssist !== false;
@@ -2005,7 +2513,15 @@ function FieldControl({
           {showVoice && !disabled && !mdPreview && (
             <VoiceTileButton
               disabled={disabled}
+              mode={voiceMode}
               onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)}
+            />
+          )}
+          {showOcrTile && !disabled && !mdPreview && (
+            <OcrTileButton
+              disabled={disabled}
+              onInsert={(txt) => onChange(strVal ? `${strVal}\n${txt}` : txt)}
+              onReplace={(txt) => onChange(txt)}
             />
           )}
           {showColorTile && !disabled && (
@@ -2873,7 +3389,11 @@ function FieldControl({
               <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt.trim())} />
             )}
             {showVoice && !disabled && (
-              <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(txt.replace(/\s+/g, ''))} />
+              <VoiceTileButton
+                disabled={disabled}
+                mode={voiceMode}
+                onTranscript={(txt) => onChange(txt.replace(/\s+/g, ''))}
+              />
             )}
             {strVal.trim() && (
               <a
@@ -3343,7 +3863,18 @@ function FieldControl({
             />
           )}
           {showVoice && !disabled && (
-            <VoiceTileButton disabled={disabled} onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)} />
+            <VoiceTileButton
+              disabled={disabled}
+              mode={voiceMode}
+              onTranscript={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)}
+            />
+          )}
+          {showOcrTile && !disabled && (
+            <OcrTileButton
+              disabled={disabled}
+              onInsert={(txt) => onChange(strVal ? `${strVal} ${txt}` : txt)}
+              onReplace={(txt) => onChange(txt)}
+            />
           )}
           {showColorTile && !disabled && (
             <ColorTilePicker onPick={(hex) => onChange(hex)} />

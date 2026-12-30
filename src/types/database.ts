@@ -58,6 +58,9 @@ export type FieldType =
   | 'layout_column'
   | 'layout_page'
   | 'layout_collapse'
+  | 'layout_accordion'
+  | 'layout_wizard'
+  | 'layout_fork'
   | 'layout_spacer'
   | 'layout_text'
   | 'status'
@@ -68,6 +71,9 @@ export const LAYOUT_FIELD_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
   'layout_column',
   'layout_page',
   'layout_collapse',
+  'layout_accordion',
+  'layout_wizard',
+  'layout_fork',
   'layout_spacer',
   'layout_text',
 ]);
@@ -81,7 +87,10 @@ export function isContainerLayoutType(type: FieldType): boolean {
     type === 'layout_row' ||
     type === 'layout_column' ||
     type === 'layout_page' ||
-    type === 'layout_collapse'
+    type === 'layout_collapse' ||
+    type === 'layout_accordion' ||
+    type === 'layout_wizard' ||
+    type === 'layout_fork'
   );
 }
 
@@ -275,6 +284,7 @@ export interface FieldOptions {
   displayMode?: 'dropdown' | 'radio';
   choiceDisplayAs?: ChoiceDisplayAs;
   choiceLayout?: 'vertical' | 'horizontal';
+  choiceDirection?: 'start_to_end' | 'top_to_bottom' | 'end_to_start' | 'bottom_to_top';
   choiceColors?: Record<string, string>;
   choiceIcons?: Record<string, string>;
   choiceStyles?: Record<string, string>; // legacy per-choice style string
@@ -333,6 +343,7 @@ export interface FieldOptions {
   autoGenLength?: number;
   prefix?: string;
   suffix?: string;
+  recordPrefixSuffix?: boolean; // when true, prepend/append prefix & suffix into saved record value
   autocompleteSource?: { libraryId: string; fieldKey: string };
   autocompleteEnabled?: boolean;
   autocompleteSourceFieldKey?: string; // column in current library for autocomplete suggestions
@@ -343,6 +354,8 @@ export interface FieldOptions {
 
   // Optional input tiles
   enableVoiceInput?: boolean;
+  voiceMode?: 'toggle' | 'hold'; // normal tap toggle vs hold-and-speak / release-to-save
+  enableOcrTile?: boolean; // image-to-text / text recognition tile
   enableColorTile?: boolean;
   enableContactPicker?: boolean;
   enableIconTile?: boolean;
@@ -406,6 +419,11 @@ export interface FieldOptions {
   spacerHeight?: number; // for layout_spacer (px)
   showDivider?: boolean; // for layout_spacer
   pageTitle?: string; // for layout_page
+  wizardStepTitle?: string; // for layout_wizard
+  accordionTitle?: string; // for layout_accordion
+  forkFieldKey?: string; // for layout_fork branching condition
+  forkOp?: 'eq' | 'neq' | 'contains' | 'not_contains' | 'is_not_empty' | 'is_empty';
+  forkValue?: string;
   freeTextContent?: string; // for layout_text
   freeTextTag?: 'p' | 'h2' | 'h3' | 'callout'; // for layout_text
 
@@ -510,6 +528,7 @@ export interface FilterCondition {
   fieldKey: string;
   op:
     | 'contains'
+    | 'not_contains'
     | 'eq'
     | 'neq'
     | 'gt'
@@ -693,7 +712,10 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'layout_row', label: 'Row layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Side-by-side horizontal row container with styling', defaultOptions: { layoutColumns: 2, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
   { type: 'layout_column', label: 'Column layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'half', description: 'Vertical stacked column group with custom styles', defaultOptions: { layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
   { type: 'layout_page', label: 'Page / tab layout', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Organize fields into tabbed pages with Next/Prev', defaultOptions: { pageTitle: 'Page', layoutStyle: { gap: '14px', padding: '14px', borderRadius: '12px' } } },
-  { type: 'layout_collapse', label: 'Expand / collapse', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Collapsible accordion section to hide/show fields', defaultOptions: { defaultCollapsed: false, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_collapse', label: 'Expand / collapse', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Collapsible section to hide/show fields', defaultOptions: { defaultCollapsed: false, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_accordion', label: 'Accordion group', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Exclusive expandable accordion panel (opening one closes siblings)', defaultOptions: { accordionTitle: 'Section', defaultCollapsed: true, layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_wizard', label: 'Wizard step', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Guided step-by-step form flow with Back / Next and progress bar', defaultOptions: { wizardStepTitle: 'Step', layoutStyle: { gap: '14px', padding: '14px', borderRadius: '12px', borderWidth: '1px', borderColor: '#e2e8f0' } } },
+  { type: 'layout_fork', label: 'Fork / conditional branch', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Show or hide nested fields dynamically based on a controlling field', defaultOptions: { forkOp: 'eq', forkValue: '', layoutStyle: { gap: '12px', padding: '12px', borderRadius: '10px', borderWidth: '1px', borderColor: '#cbd5e1' } } },
   { type: 'layout_spacer', label: 'Spacer / divider', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Add vertical space and optional styled divider line', defaultOptions: { spacerHeight: 24, showDivider: true, layoutStyle: { borderColor: '#e2e8f0' } } },
   { type: 'layout_text', label: 'Free text', category: 'Layout & UI', defaultSection: 'Details', defaultWidth: 'full', description: 'Display styled headings, instructions, notes, or callouts in the form', defaultOptions: { freeTextContent: 'Add heading, instructions, or notes here.', freeTextTag: 'p' } },
 ];
@@ -800,7 +822,8 @@ export function applyPrefixSuffix(text: string, opts?: FieldOptions): string {
   if (!text) return text;
   const pre = opts?.prefix || '';
   const suf = opts?.suffix || '';
-  return `${pre}${text}${suf}`;
+  const withPre = pre && !text.startsWith(pre) ? `${pre}${text}` : text;
+  return suf && !withPre.endsWith(suf) ? `${withPre}${suf}` : withPre;
 }
 
 export function formatNumberDisplay(
@@ -1477,13 +1500,45 @@ export type AutomationTriggerType =
   | 'status_reached'
   | 'manual_macro'
   | 'app_opened'
-  | 'scheduled_daily';
+  | 'scheduled_daily'
+  | 'scheduled_weekly'
+  | 'scheduled_interval';
+
+export type AutomationDataType =
+  | 'string'
+  | 'number'
+  | 'integer'
+  | 'boolean'
+  | 'date'
+  | 'json'
+  | 'list';
+
+export interface AutomationInputDef {
+  id: string;
+  name: string;
+  label: string;
+  dataType: AutomationDataType;
+  defaultValue?: string;
+  required?: boolean;
+}
+
+export interface AutomationOutputDef {
+  id: string;
+  name: string;
+  label: string;
+  dataType: AutomationDataType;
+}
 
 export type AutomationConditionOp =
   | 'eq'
   | 'neq'
   | 'contains'
   | 'not_contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'regex'
+  | 'in_list'
+  | 'not_in_list'
   | 'gt'
   | 'gte'
   | 'lt'
@@ -1508,19 +1563,58 @@ export type AutomationActionType =
   | 'favorite_record'
   | 'unfavorite_record'
   | 'show_notification'
+  | 'device_notification'
+  | 'send_email'
+  | 'send_sms'
   | 'copy_text'
-  | 'run_macro';
+  | 'run_macro'
+  | 'set_variable'
+  | 'compute_expr'
+  | 'if_branch'
+  | 'for_each_record'
+  | 'repeat_n'
+  | 'wait_delay'
+  | 'http_request'
+  | 'return_output'
+  | 'stop_flow';
 
 export interface AutomationAction {
   id: string;
   type: AutomationActionType;
   targetLibraryId?: string;
   fieldKey?: string;
-  valueMode?: 'set' | 'append' | 'increment' | 'clear' | 'today' | 'now';
+  valueMode?: 'set' | 'append' | 'increment' | 'decrement' | 'expression' | 'clear' | 'today' | 'now';
   value?: string;
   recordValues?: Record<string, string>;
   message?: string;
   macroId?: string;
+  // Variables / expressions / data types
+  varName?: string;
+  varType?: AutomationDataType;
+  expression?: string;
+  // Control flow / branching
+  condition?: AutomationCondition;
+  thenActions?: AutomationAction[];
+  elseActions?: AutomationAction[];
+  // Loops / iteration
+  repeatCount?: number;
+  loopActions?: AutomationAction[];
+  // Waits
+  waitAmount?: number;
+  waitUnit?: 'ms' | 'seconds' | 'minutes';
+  // Email / SMS / Device notification
+  toField?: string;
+  subject?: string;
+  body?: string;
+  // REST API / Webhook
+  httpMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  httpUrl?: string;
+  httpHeaders?: string;
+  httpBody?: string;
+  responseVar?: string;
+  // Outputs / Stop
+  outputKey?: string;
+  stopReason?: string;
 }
 
 export interface AutomationDef {
@@ -1534,6 +1628,10 @@ export interface AutomationDef {
   trigger: AutomationTriggerType;
   triggerValue?: string;
   dailyTime?: string;
+  weeklyDay?: number; // 0 (Sun) - 6 (Sat)
+  intervalMinutes?: number;
+  inputs?: AutomationInputDef[];
+  outputs?: AutomationOutputDef[];
   conditions: AutomationCondition[];
   actions: AutomationAction[];
   runCount: number;
@@ -1551,6 +1649,7 @@ export interface AutomationLogEntry {
   recordId?: string;
   status: 'success' | 'skipped' | 'error';
   summary: string;
+  outputs?: Record<string, unknown>;
   at: string;
 }
 

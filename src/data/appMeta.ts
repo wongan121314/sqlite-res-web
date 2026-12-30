@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.21';
+export const APP_VERSION = '3.22';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -15,29 +15,24 @@ export interface WhatsNewItem {
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
   {
+    title: 'Accordion, Wizard & Fork Layouts + OCR & Hold-to-Speak Voice',
+    description:
+      'Build exclusive Accordion groups, stepped Wizard forms with progress bars, and conditional Fork branches. Capture text from images with the OCR tile and switch Voice dictation between tap toggle and hold-to-speak.',
+  },
+  {
+    title: 'Timeline, Report PDF, Chart Zoom/Pan, Unified Quick Jump & Library Info',
+    description:
+      'Scroll the Timeline toolbar in one horizontal row, export multi-page Report PDFs cleanly without blank bottom space, zoom and pan any chart, search libraries from one unified Quick Jump box, inspect library size via the Info button, and confirm before leaving on Back.',
+  },
+  {
     title: 'Advanced Automation Control Flow, REST APIs & Expressions',
     description:
-      'Supercharge macros with If/Else branching, Loop/Iteration, Arithmetic operators, String/Number/Date methods, Custom Wait delays, Inputs/Outputs, Automated Email & SMS alerts, and REST API Webhooks.',
+      'Supercharge macros with If/Else branching, For-Each & Repeat loops, Arithmetic operators, String/Number/Date/List methods, Custom Wait delays, Weekly/Interval schedules, Inputs/Outputs, Device/Email/SMS alerts, and REST API Webhooks.',
   },
   {
-    title: 'Universal "Not Contain" Filter & List Item Direction',
+    title: 'Does Not Contain Filter, List Item Direction & Recorded Prefix/Suffix',
     description:
-      'Filter tables and boards with new "Does not contain" criteria and configure list, single, or multi-select fields to display items from Start to End or Top to Bottom.',
-  },
-  {
-    title: 'Workflow Automations & Macros',
-    description:
-      'Build Global, Library, or Field-level automations in Settings with a responsive step-by-step editor, conditions, chained actions, starter presets, execution logs, and full AI Assistant CRUD support.',
-  },
-  {
-    title: 'Universal Validation & Date/Time Min/Max',
-    description:
-      'Add validation rules across all editable fields plus min/max constraints for date, time, datetime, month, and week fields.',
-  },
-  {
-    title: 'Choice Defaults, Option Icons, Layouts & Hidden Form Fields',
-    description:
-      'Set optional default choices, pick icons next to list/status options, switch between Horizontal or Vertical option layouts, and hide internal fields from the entry form.',
+      'Filter tables, boards, and reports with "Does not contain", order list/single/multi-select items Start-to-End, End-to-Start, Top-to-Bottom, or Bottom-to-Top, optionally toggle the calculator tile on Range fields, and record prefix/suffix directly into saved entries.',
   },
 ];
 

@@ -139,6 +139,18 @@
 }
 
 @media print {
+  @page {
+    margin: 10mm;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
   body.fb-printing-report > #root {
     display: none !important;
   }
@@ -146,6 +158,10 @@
     display: block !important;
     position: static !important;
     width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
     background: #ffffff !important;
     color: #111827 !important;
     padding: 0 !important;
@@ -154,6 +170,18 @@
   }
   body.fb-printing-report #fb-report-print-root * {
     visibility: visible !important;
+  }
+  #fb-report-print-root table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    page-break-inside: auto;
+  }
+  #fb-report-print-root thead {
+    display: table-header-group;
+  }
+  #fb-report-print-root tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 
   body:not(.fb-printing-report) * {
@@ -165,13 +193,12 @@
   }
   body:not(.fb-printing-report) #fb-print-root {
     display: block !important;
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
     background: #ffffff !important;
     color: #111827 !important;
-    padding: 24px;
+    padding: 16px;
   }
 
   #fb-print-root a[href],

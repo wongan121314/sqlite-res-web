@@ -29,9 +29,22 @@ export interface StyledChoiceFieldLike {
     choiceItemStyles?: Record<string, FieldVisualStyle>;
     choiceDisplayAs?: string;
     choiceLayout?: 'vertical' | 'horizontal';
+    choiceDirection?: 'start_to_end' | 'top_to_bottom' | 'end_to_start' | 'bottom_to_top';
     allowCreateOption?: boolean;
     placeholder?: string;
   };
+}
+
+export function getChoiceContainerClass(field?: StyledChoiceFieldLike, defaultHorizontal = false): string {
+  const dir = field?.options?.choiceDirection;
+  if (dir === 'start_to_end') return 'flex flex-wrap flex-row gap-1.5';
+  if (dir === 'end_to_start') return 'flex flex-wrap flex-row-reverse justify-end gap-1.5';
+  if (dir === 'top_to_bottom') return 'flex flex-col items-stretch gap-1.5';
+  if (dir === 'bottom_to_top') return 'flex flex-col-reverse items-stretch gap-1.5';
+  const isHorizontal = field?.options?.choiceLayout
+    ? field.options.choiceLayout === 'horizontal'
+    : defaultHorizontal;
+  return isHorizontal ? 'flex flex-wrap gap-1.5' : 'flex flex-col items-stretch gap-1.5';
 }
 
 export function getChoiceItemInlineStyle(
@@ -127,13 +140,13 @@ export function RadioGroupField({
     );
   }
   const displayAs = field?.options?.choiceDisplayAs || 'default';
-  const isHorizontal = field?.options?.choiceLayout === 'horizontal';
+  const containerCls = getChoiceContainerClass(field, false);
 
   if (displayAs === 'pills') {
     return (
       <div className="space-y-1.5">
         <div
-          className={isHorizontal ? 'flex flex-wrap gap-1.5' : 'flex flex-col items-stretch gap-1.5'}
+          className={containerCls}
           role="radiogroup"
         >
           {allOptions.map((opt) => {
@@ -173,7 +186,7 @@ export function RadioGroupField({
 
   return (
     <div className="space-y-1.5" role="radiogroup">
-      <div className={isHorizontal ? 'flex flex-wrap gap-1.5' : 'space-y-1.5'}>
+      <div className={containerCls}>
         {allOptions.map((opt) => {
           const active = value === opt;
           const optColor = field?.options?.choiceColors?.[opt];
@@ -284,7 +297,7 @@ export function CheckboxGroupField({
   }
 
   const displayAs = field?.options?.choiceDisplayAs || 'default';
-  const isHorizontal = field?.options?.choiceLayout === 'horizontal';
+  const containerCls = getChoiceContainerClass(field, false);
 
   const toggle = (opt: string) => {
     const next = new Set(selected);
@@ -298,7 +311,7 @@ export function CheckboxGroupField({
     return (
       <div className="space-y-1.5">
         <div
-          className={isHorizontal ? 'flex flex-wrap gap-1.5' : 'flex flex-col items-stretch gap-1.5'}
+          className={containerCls}
           role="group"
         >
           {allOptions.map((opt) => {
@@ -338,7 +351,7 @@ export function CheckboxGroupField({
 
   return (
     <div className="space-y-1.5" role="group">
-      <div className={isHorizontal ? 'flex flex-wrap gap-1.5' : 'space-y-1.5'}>
+      <div className={containerCls}>
         {allOptions.map((opt) => {
           const checked = selected.has(opt);
           const optColor = field?.options?.choiceColors?.[opt];
@@ -502,7 +515,7 @@ export function ListItemsField({
       {items.length === 0 ? (
         <p className="text-[12px] text-[var(--text-faint)] px-1 py-0.5">No items yet.</p>
       ) : (
-        <ul className="space-y-1">
+        <ul className={getChoiceContainerClass(field, false)}>
           {items.map((item, idx) => {
             const done = isListItemDone(item);
             const label = stripListItemPrefix(item);

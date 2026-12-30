@@ -12,6 +12,7 @@ import {
   Columns3,
   FileText,
   GanttChart,
+  Info,
   KeyRound,
   LayoutGrid,
   Menu,
@@ -20,6 +21,7 @@ import {
   Table2,
   Users,
   Wrench,
+  X,
 } from 'lucide-react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase/config';
@@ -110,7 +112,7 @@ import { requestAssistant } from './services/aiClient';
 import {
   AutomationCallbacks,
   AutomationEvent,
-  executeAutomation,
+  executeAutomationAsync,
   runMatchingAutomations,
 } from './services/automationEngine';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
@@ -224,6 +226,8 @@ export default function App() {
   const [activeView, setActiveView] = useState<ViewMode>('table');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [libraryInfoOpen, setLibraryInfoOpen] = useState(false);
+  const [confirmExitOpen, setConfirmExitOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
 
   // Session-only unlocked password-protected library IDs
@@ -2564,6 +2568,7 @@ export default function App() {
     return {
       getLibraries: () => librariesRef.current,
       getAutomations: () => automationsRef.current,
+      getRecords: (libId) => recordsByLibraryRef.current[libId] || [],
       getRecord: (libId, recId) =>
         (recordsByLibraryRef.current[libId] || []).find((r) => r.__id === recId),
       updateRecordField: (libId, recId, fieldKey, value) => {
@@ -2669,37 +2674,97 @@ export default function App() {
     [buildAutomationCallbacks]
   );
 
-  // Fire global app_opened and once-per-day scheduled_daily automations after hydration
+  // Phone / browser Back button confirmation guard
   useEffect(() => {
-    if (!isIdbHydrated || sessionAutomationsFiredRef.current) return;
-    sessionAutomationsFiredRef.current = true;
-    const timer = window.setTimeout(() => {
-      fireAutomationEvent({ trigger: 'app_opened' });
+    try {
+      window.history.pushState({ fbGuard: true }, '', window.location.href);
+    } catch {
+      /* ignore */
+    }
+    const onPop = () => {
+      setConfirmExitOpen(true);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Fire global app_opened plus daily / weekly / interval scheduled automations
+  useEffect(() => {
+    if (!isIdbHydrated) return;
+    const runSchedules = () => {
       try {
-        const today = new Date().toISOString().slice(0, 10);
-        const nowHm = new Date().toTimeString().slice(0, 5);
+        const now = new Date();
+        const today = now.toISOString().slice(0, 10);
+        const nowDay = now.getDay();
+        const nowHm = now.toTimeString().slice(0, 5);
         const dailyKey = 'fb_v2_daily_auto_runs';
-        const ranMap = loadLocalJson<Record<string, string>>(dailyKey, {});
+        const weeklyKey = 'fb_v2_weekly_auto_runs';
+        const intervalKey = 'fb_v2_interval_auto_runs';
+        const dailyMap = loadLocalJson<Record<string, string>>(dailyKey, {});
+        const weeklyMap = loadLocalJson<Record<string, string>>(weeklyKey, {});
+        const intervalMap = loadLocalJson<Record<string, number>>(intervalKey, {});
         const cbs = buildAutomationCallbacks();
-        let changed = false;
+        const weekStamp = `${today.slice(0, 4)}-W${Math.ceil(
+          ((now.getTime() - new Date(now.getFullYear(), 0, 1).getTime()) / 86400000 + 1) / 7
+        )}`;
+        let dailyChanged = false;
+        let weeklyChanged = false;
+        let intervalChanged = false;
+
         automationsRef.current.forEach((a) => {
-          if (!a.enabled || a.trigger !== 'scheduled_daily') return;
-          if (ranMap[a.id] === today) return;
-          if (a.dailyTime && nowHm < a.dailyTime) return;
-          executeAutomation(
-            a,
-            { trigger: 'scheduled_daily', libraryId: a.libraryId || undefined },
-            cbs
-          );
-          ranMap[a.id] = today;
-          changed = true;
+          if (!a.enabled) return;
+          if (a.trigger === 'scheduled_daily') {
+            if (dailyMap[a.id] === today) return;
+            if (a.dailyTime && nowHm < a.dailyTime) return;
+            void executeAutomationAsync(
+              a,
+              { trigger: 'scheduled_daily', libraryId: a.libraryId || undefined },
+              cbs
+            );
+            dailyMap[a.id] = today;
+            dailyChanged = true;
+          } else if (a.trigger === 'scheduled_weekly') {
+            if (weeklyMap[a.id] === weekStamp) return;
+            if (typeof a.weeklyDay === 'number' && nowDay !== a.weeklyDay) return;
+            if (a.dailyTime && nowHm < a.dailyTime) return;
+            void executeAutomationAsync(
+              a,
+              { trigger: 'scheduled_weekly', libraryId: a.libraryId || undefined },
+              cbs
+            );
+            weeklyMap[a.id] = weekStamp;
+            weeklyChanged = true;
+          } else if (a.trigger === 'scheduled_interval') {
+            const mins = Math.max(1, Number(a.intervalMinutes || 60));
+            const lastMs = intervalMap[a.id] || 0;
+            if (now.getTime() - lastMs < mins * 60_000) return;
+            void executeAutomationAsync(
+              a,
+              { trigger: 'scheduled_interval', libraryId: a.libraryId || undefined },
+              cbs
+            );
+            intervalMap[a.id] = now.getTime();
+            intervalChanged = true;
+          }
         });
-        if (changed) saveLocalJson(dailyKey, ranMap);
+
+        if (dailyChanged) saveLocalJson(dailyKey, dailyMap);
+        if (weeklyChanged) saveLocalJson(weeklyKey, weeklyMap);
+        if (intervalChanged) saveLocalJson(intervalKey, intervalMap);
       } catch {
-        // ignore daily schedule errors
+        // ignore schedule errors
       }
-    }, 600);
-    return () => window.clearTimeout(timer);
+    };
+
+    if (!sessionAutomationsFiredRef.current) {
+      sessionAutomationsFiredRef.current = true;
+      window.setTimeout(() => {
+        fireAutomationEvent({ trigger: 'app_opened' });
+        runSchedules();
+      }, 600);
+    }
+    const intervalId = window.setInterval(runSchedules, 60_000);
+    return () => window.clearInterval(intervalId);
   }, [isIdbHydrated, fireAutomationEvent, buildAutomationCallbacks]);
 
   const handleCreateAutomation = useCallback(
@@ -2769,14 +2834,14 @@ export default function App() {
   );
 
   const handleRunAutomationNow = useCallback(
-    (id: string): { ok: boolean; error?: string } => {
+    (id: string, inputs?: Record<string, unknown>): { ok: boolean; error?: string } => {
       const target = automationsRef.current.find((a) => a.id === id);
       if (!target) return { ok: false, error: 'Automation not found.' };
       const libId = target.libraryId || undefined;
       const sampleRec = libId ? (recordsByLibraryRef.current[libId] || [])[0] : undefined;
-      executeAutomation(
+      void executeAutomationAsync(
         target,
-        { trigger: 'manual_macro', libraryId: libId, record: sampleRec },
+        { trigger: 'manual_macro', libraryId: libId, record: sampleRec, inputs },
         buildAutomationCallbacks()
       );
       showToast(`Ran "${target.name}"`);
@@ -3815,6 +3880,15 @@ export default function App() {
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => setLibraryInfoOpen(true)}
+                    title="Library info & storage size"
+                    aria-label="Library info"
+                    className="h-7 px-2 rounded-md text-[12.5px] font-medium inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]/70 transition-all cursor-pointer"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                  </button>
                 </nav>
 
                 <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3946,6 +4020,16 @@ export default function App() {
                     <span>{t.label}</span>
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setLibraryInfoOpen(true)}
+                  title="Library info & storage size"
+                  aria-label="Library info"
+                  className="h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-secondary)] shrink-0 cursor-pointer"
+                >
+                  <Info className="w-3.5 h-3.5" />
+                  <span>Info</span>
+                </button>
               </div>
 
               {/* Active view content */}
@@ -4272,7 +4356,7 @@ export default function App() {
             onUpdateAutomation={(a) => handleUpdateAutomation(a)}
             onDeleteAutomation={(id) => handleDeleteAutomation(id)}
             onToggleAutomation={(id) => handleToggleAutomation(id)}
-            onRunAutomationNow={(id) => handleRunAutomationNow(id)}
+            onRunAutomationNow={(id, inputs) => handleRunAutomationNow(id, inputs)}
             onClearAutomationLogs={handleClearAutomationLogs}
           />
         )}
@@ -4538,6 +4622,157 @@ export default function App() {
           handleJumpToRecord(libId, recId);
         }}
       />
+
+      {/* Library Info Modal */}
+      {libraryInfoOpen && activeLibrary && (() => {
+        const rows = effectiveRecordsByLibrary[activeLibrary.id] || [];
+        const dataFields = activeLibrary.fields.filter((f) => !isLayoutFieldType(f.type));
+        const layoutFields = activeLibrary.fields.length - dataFields.length;
+        const relationCount = dataFields.filter((f) => f.type === 'relation' || f.type === 'subform').length;
+        let attachmentCount = 0;
+        let attachmentBytes = 0;
+        rows.forEach((r) => {
+          Object.values(r).forEach((val) => {
+            if (isMediaAsset(val)) {
+              attachmentCount += 1;
+              attachmentBytes += val.size || (val.dataUrl ? Math.round(val.dataUrl.length * 0.75) : 0);
+            }
+          });
+        });
+        const estJsonBytes = (() => {
+          try {
+            return new Blob([JSON.stringify({ library: activeLibrary, records: rows })]).size;
+          } catch {
+            return 0;
+          }
+        })();
+        const fmtBytes = (b: number) =>
+          b >= 1024 * 1024
+            ? `${(b / (1024 * 1024)).toFixed(2)} MB`
+            : b >= 1024
+              ? `${(b / 1024).toFixed(1)} KB`
+              : `${b} B`;
+
+        return (
+          <div
+            className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/50"
+            onClick={() => setLibraryInfoOpen(false)}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-5 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-[16px] font-bold text-[var(--text-primary)] truncate">
+                    {activeLibrary.name}
+                  </h3>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    {activeLibrary.group || 'Ungrouped'} · Library details &amp; size
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLibraryInfoOpen(false)}
+                  className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  aria-label="Close library info"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {activeLibrary.description && (
+                <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {activeLibrary.description}
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                {[
+                  { label: 'Records', value: rows.length.toLocaleString() },
+                  { label: 'Estimated Size', value: fmtBytes(estJsonBytes) },
+                  { label: 'Data Fields', value: String(dataFields.length) },
+                  { label: 'Layout Blocks', value: String(layoutFields) },
+                  { label: 'Attachments', value: `${attachmentCount} (${fmtBytes(attachmentBytes)})` },
+                  { label: 'Links / Subforms', value: String(relationCount) },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
+                  >
+                    <div className="text-[11px] text-[var(--text-muted)]">{stat.label}</div>
+                    <div className="text-[14px] font-semibold font-mono text-[var(--text-primary)] tabular-nums">
+                      {stat.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setLibraryInfoOpen(false)}
+                  className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Back Button Confirmation Modal */}
+      {confirmExitOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/50"
+          onClick={() => {
+            setConfirmExitOpen(false);
+            try {
+              window.history.pushState({ fbGuard: true }, '', window.location.href);
+            } catch {
+              /* ignore */
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h3 className="text-[15.5px] font-bold text-[var(--text-primary)]">
+                Leave Fieldbase?
+              </h3>
+              <p className="text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+                Your libraries and entries are safely stored on this device. Do you want to go back?
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmExitOpen(false);
+                  try {
+                    window.history.pushState({ fbGuard: true }, '', window.location.href);
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+                className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold cursor-pointer"
+              >
+                Stay Here
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmExitOpen(false);
+                  window.history.back();
+                }}
+                className="h-9 px-3.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[13px] font-medium text-[var(--text-secondary)] cursor-pointer"
+              >
+                Leave
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

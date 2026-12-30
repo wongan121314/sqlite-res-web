@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Minus, Plus, RotateCcw } from 'lucide-react';
 
 export type ChartType =
   | 'bar'
@@ -100,6 +101,9 @@ export function SvgChart({
   svgId,
 }: SvgChartProps) {
   const [hoverInfo, setHoverInfo] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const colors = useMemo(() => {
     const base = COLOR_PALETTES[palette] || COLOR_PALETTES.fieldbase;
@@ -147,13 +151,91 @@ export function SvgChart({
     );
   }
 
+  const adjustZoom = (delta: number) => {
+    setZoom((z) => {
+      const next = Math.max(0.6, Math.min(4, Number((z + delta).toFixed(2))));
+      if (next === 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  };
+
   return (
-    <div className="w-full space-y-2 relative">
-      <div className="w-full overflow-x-auto">
+    <div className="w-full space-y-2 relative group">
+      {/* Zoom / Pan Toolbar */}
+      <div className="flex items-center justify-end gap-1 print:hidden">
+        <div className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden text-[11px]">
+          <button
+            type="button"
+            onClick={() => adjustZoom(-0.25)}
+            title="Zoom out"
+            aria-label="Zoom out chart"
+            className="h-6 w-6 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Minus className="w-3 h-3" />
+          </button>
+          <span className="px-1.5 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums min-w-[40px] text-center">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => adjustZoom(0.25)}
+            title="Zoom in"
+            aria-label="Zoom in chart"
+            className="h-6 w-6 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+          </button>
+          {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              title="Reset zoom and pan"
+              aria-label="Reset chart view"
+              className="h-6 w-6 flex items-center justify-center border-l border-[var(--border-default)] text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div
+        className={`w-full overflow-hidden rounded-lg ${zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            adjustZoom(e.deltaY < 0 ? 0.2 : -0.2);
+          }
+        }}
+        onPointerDown={(e) => {
+          if (zoom <= 1) return;
+          dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+        }}
+        onPointerMove={(e) => {
+          if (!dragRef.current) return;
+          const dx = e.clientX - dragRef.current.startX;
+          const dy = e.clientY - dragRef.current.startY;
+          setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+        }}
+        onPointerUp={() => {
+          dragRef.current = null;
+        }}
+        onPointerLeave={() => {
+          dragRef.current = null;
+          setHoverInfo(null);
+        }}
+      >
         <svg
           id={svgId}
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto block select-none"
+          className="w-full h-auto block select-none transition-transform duration-75"
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: 'center center',
+          }}
           role="img"
           aria-label={`${chartType} chart`}
           onMouseLeave={() => setHoverInfo(null)}

@@ -347,37 +347,39 @@ export function WorkspaceSidebar({
         </div>
       </div>
 
-      {/* Quick search */}
+      {/* Unified Find library & Quick jump */}
       <div className="px-3 pt-3 pb-2 shrink-0">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#667085] dark:text-[#64748b]" />
+        <div className="relative flex items-center">
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#667085] dark:text-[#64748b] pointer-events-none" />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Find library..."
-            aria-label="Find library"
-            className="w-full pl-8 pr-3 py-1.5 text-[12.5px] rounded-lg bg-[#f7f8fa] dark:bg-[#0b0f17] border border-[#e4e7ec] dark:border-[#232c3f] text-[#101828] dark:text-[#f1f5f9] placeholder:text-[#667085] focus:outline-none focus:border-[#1d5ce0] dark:focus:border-[#4f8bff]"
-          />
-        </div>
-        {onOpenQuickJump && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenQuickJump();
-              onCloseMobile();
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && onOpenQuickJump) {
+                e.preventDefault();
+                onOpenQuickJump();
+                onCloseMobile();
+              }
             }}
-            className="mt-1.5 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#f7f8fa] dark:bg-[#0b0f17] border border-[#e4e7ec] dark:border-[#232c3f] text-[12px] text-[#667085] dark:text-[#94a3b8] hover:border-[#1d5ce0] dark:hover:border-[#4f8bff] hover:text-[#101828] dark:hover:text-[#f1f5f9] transition-colors cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-1.5 truncate">
-              <Search className="w-3 h-3 shrink-0" />
-              <span>Quick jump…</span>
-            </span>
-            <kbd className="px-1.5 py-0.5 rounded bg-[#e4e7ec]/70 dark:bg-[#1e293b] text-[10px] font-mono text-[#475467] dark:text-[#94a3b8] shrink-0">
+            placeholder={onOpenQuickJump ? 'Search or quick jump…' : 'Find library...'}
+            aria-label="Search libraries or quick jump"
+            className={`w-full pl-8 ${onOpenQuickJump ? 'pr-16' : 'pr-3'} py-1.5 text-[12.5px] rounded-lg bg-[#f7f8fa] dark:bg-[#0b0f17] border border-[#e4e7ec] dark:border-[#232c3f] text-[#101828] dark:text-[#f1f5f9] placeholder:text-[#667085] focus:outline-none focus:border-[#1d5ce0] dark:focus:border-[#4f8bff]`}
+          />
+          {onOpenQuickJump && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenQuickJump();
+                onCloseMobile();
+              }}
+              title="Open global quick jump (Ctrl+K)"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[#e4e7ec]/80 dark:bg-[#1e293b] hover:bg-[#d0d5dd] dark:hover:bg-[#334155] text-[10px] font-mono text-[#475467] dark:text-[#94a3b8] shrink-0 cursor-pointer"
+            >
               Ctrl K
-            </kbd>
-          </button>
-        )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scrollable navigation */}

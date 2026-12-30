@@ -106,7 +106,7 @@ interface WorkspaceSettingsProps {
   onUpdateAutomation?: (auto: AutomationDef) => void;
   onDeleteAutomation?: (id: string) => void;
   onToggleAutomation?: (id: string) => void;
-  onRunAutomationNow?: (id: string) => void;
+  onRunAutomationNow?: (id: string, inputs?: Record<string, unknown>) => void;
   onClearAutomationLogs?: () => void;
 }
 
@@ -1072,7 +1072,7 @@ export function WorkspaceSettings({
             onUpdateAutomation={(a) => onUpdateAutomation?.(a)}
             onDeleteAutomation={(id) => onDeleteAutomation?.(id)}
             onToggleAutomation={(id) => onToggleAutomation?.(id)}
-            onRunAutomationNow={(id) => onRunAutomationNow?.(id)}
+            onRunAutomationNow={(id, inputs) => onRunAutomationNow?.(id, inputs)}
             onClearLogs={() => onClearAutomationLogs?.()}
           />
         )}

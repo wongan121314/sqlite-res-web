@@ -322,6 +322,8 @@ function matchesReportFilter(
   switch (cond.op) {
     case 'contains':
       return strVal.includes(target);
+    case 'not_contains':
+      return !strVal.includes(target);
     case 'eq': {
       const rn = Number(raw);
       const tn = Number(cond.value);
@@ -1548,6 +1550,7 @@ ${renderPlacementImgsHtml('footer')}
                     ) : (
                       <>
                         <option value="contains">Contains</option>
+                        <option value="not_contains">Does not contain</option>
                         <option value="eq">Equals</option>
                         <option value="neq">Not equal to</option>
                         <option value="gt">Greater than</option>
@@ -2574,7 +2577,7 @@ ${renderPlacementImgsHtml('footer')}
 
           {activeMode === 'custom' ? (
             <div
-              className="mx-auto w-full bg-white shadow-xl rounded-md border border-slate-200 overflow-hidden flex-1 min-h-[520px]"
+              className="mx-auto w-full bg-white shadow-xl rounded-md border border-slate-200 overflow-hidden"
               style={{
                 maxWidth: activeReport.orientation === 'landscape' ? '1060px' : '794px',
               }}
@@ -2583,15 +2586,14 @@ ${renderPlacementImgsHtml('footer')}
                 title="Custom report preview"
                 sandbox="allow-popups allow-popups-to-escape-sandbox"
                 srcDoc={customPreviewDoc}
-                className="w-full h-full min-h-[520px] border-0 bg-white block"
+                className="w-full min-h-[60vh] border-0 bg-white block"
               />
             </div>
           ) : (
             <div
-              className="mx-auto w-full bg-white shadow-xl rounded-md border border-slate-200 p-5 sm:p-8"
+              className="mx-auto w-full bg-white shadow-xl rounded-md border border-slate-200 p-4 sm:p-8 overflow-x-auto h-fit"
               style={{
                 maxWidth: activeReport.orientation === 'landscape' ? '1060px' : '794px',
-                minHeight: '520px',
               }}
             >
               {renderPaperContent()}

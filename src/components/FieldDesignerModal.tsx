@@ -844,6 +844,124 @@ export function FieldDesignerModal({
                           </label>
                         )}
 
+                        {selectedField.type === 'layout_accordion' && (
+                          <div className="space-y-2">
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Accordion title
+                              </label>
+                              <input
+                                type="text"
+                                value={selectedField.options?.accordionTitle || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    accordionTitle: e.target.value,
+                                  })
+                                }
+                                placeholder={selectedField.label}
+                                className={INPUT_SM}
+                              />
+                            </div>
+                            <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(selectedField.options?.defaultCollapsed)}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    defaultCollapsed: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              Start collapsed (opening one accordion closes siblings)
+                            </label>
+                          </div>
+                        )}
+
+                        {selectedField.type === 'layout_wizard' && (
+                          <div>
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                              Wizard step title
+                            </label>
+                            <input
+                              type="text"
+                              value={selectedField.options?.wizardStepTitle || ''}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  wizardStepTitle: e.target.value,
+                                })
+                              }
+                              placeholder={selectedField.label}
+                              className={INPUT_SM}
+                            />
+                          </div>
+                        )}
+
+                        {selectedField.type === 'layout_fork' && (
+                          <div className="space-y-2">
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              Show fields inside this branch only when the condition matches:
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <select
+                                value={selectedField.options?.forkFieldKey || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    forkFieldKey: e.target.value,
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="">Trigger field...</option>
+                                {draftLib.fields
+                                  .filter((f) => f.id !== selectedField.id && !isLayoutFieldType(f.type))
+                                  .map((f) => (
+                                    <option key={f.id} value={f.key}>
+                                      {f.label}
+                                    </option>
+                                  ))}
+                              </select>
+                              <select
+                                value={selectedField.options?.forkOp || 'eq'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    forkOp: e.target.value as
+                                      | 'eq'
+                                      | 'neq'
+                                      | 'contains'
+                                      | 'not_contains'
+                                      | 'is_not_empty'
+                                      | 'is_empty',
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="eq">equals</option>
+                                <option value="neq">does not equal</option>
+                                <option value="contains">contains</option>
+                                <option value="not_contains">does not contain</option>
+                                <option value="is_not_empty">is not empty</option>
+                                <option value="is_empty">is empty</option>
+                              </select>
+                            </div>
+                            {!['is_not_empty', 'is_empty'].includes(
+                              selectedField.options?.forkOp || 'eq'
+                            ) && (
+                              <input
+                                type="text"
+                                value={selectedField.options?.forkValue || ''}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    forkValue: e.target.value,
+                                  })
+                                }
+                                placeholder="Match value..."
+                                className={INPUT_SM}
+                              />
+                            )}
+                          </div>
+                        )}
+
                         {selectedField.type === 'layout_spacer' && (
                           <div className="space-y-2.5">
                             <div>
@@ -1154,6 +1272,19 @@ export function FieldDesignerModal({
                           />
                           Show paired number input
                         </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableCalculatorTile !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableCalculatorTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Show optional calculator tile
+                        </label>
                       </div>
                     </div>
                   )}
@@ -1200,25 +1331,39 @@ export function FieldDesignerModal({
                             <option value="list">List items</option>
                           </select>
                         </div>
-                        {selectedField.type !== 'list' && (
-                          <div>
-                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                              Options layout
-                            </label>
-                            <select
-                              value={selectedField.options?.choiceLayout || 'vertical'}
-                              onChange={(e) =>
-                                updateFieldOptions(selectedField.id, {
-                                  choiceLayout: e.target.value as 'vertical' | 'horizontal',
-                                })
-                              }
-                              className={INPUT_SM}
-                            >
-                              <option value="vertical">Vertical stack</option>
-                              <option value="horizontal">Horizontal wrap</option>
-                            </select>
-                          </div>
-                        )}
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Item direction
+                          </label>
+                          <select
+                            value={
+                              selectedField.options?.choiceDirection ||
+                              (selectedField.options?.choiceLayout === 'horizontal'
+                                ? 'start_to_end'
+                                : 'top_to_bottom')
+                            }
+                            onChange={(e) => {
+                              const dir = e.target.value as
+                                | 'start_to_end'
+                                | 'top_to_bottom'
+                                | 'end_to_start'
+                                | 'bottom_to_top';
+                              updateFieldOptions(selectedField.id, {
+                                choiceDirection: dir,
+                                choiceLayout:
+                                  dir === 'start_to_end' || dir === 'end_to_start'
+                                    ? 'horizontal'
+                                    : 'vertical',
+                              });
+                            }}
+                            className={INPUT_SM}
+                          >
+                            <option value="top_to_bottom">Top to Bottom</option>
+                            <option value="start_to_end">Start to End</option>
+                            <option value="bottom_to_top">Bottom to Top</option>
+                            <option value="end_to_start">End to Start</option>
+                          </select>
+                        </div>
                       </div>
                       <div>
                         <label className="block text-[11px] text-[var(--text-muted)] mb-1">
@@ -1910,19 +2055,35 @@ export function FieldDesignerModal({
                           </div>
                           <div>
                             <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                              Layout
+                              Item direction
                             </label>
                             <select
-                              value={selectedField.options?.choiceLayout || 'horizontal'}
-                              onChange={(e) =>
-                                updateFieldOptions(selectedField.id, {
-                                  choiceLayout: e.target.value as 'horizontal' | 'vertical',
-                                })
+                              value={
+                                selectedField.options?.choiceDirection ||
+                                (selectedField.options?.choiceLayout === 'vertical'
+                                  ? 'top_to_bottom'
+                                  : 'start_to_end')
                               }
+                              onChange={(e) => {
+                                const dir = e.target.value as
+                                  | 'start_to_end'
+                                  | 'top_to_bottom'
+                                  | 'end_to_start'
+                                  | 'bottom_to_top';
+                                updateFieldOptions(selectedField.id, {
+                                  choiceDirection: dir,
+                                  choiceLayout:
+                                    dir === 'start_to_end' || dir === 'end_to_start'
+                                      ? 'horizontal'
+                                      : 'vertical',
+                                });
+                              }}
                               className={INPUT_SM}
                             >
-                              <option value="horizontal">Horizontal wrap</option>
-                              <option value="vertical">Vertical stack</option>
+                              <option value="start_to_end">Start to End</option>
+                              <option value="top_to_bottom">Top to Bottom</option>
+                              <option value="end_to_start">End to Start</option>
+                              <option value="bottom_to_top">Bottom to Top</option>
                             </select>
                           </div>
                         </div>
@@ -3089,6 +3250,39 @@ export function FieldDesignerModal({
                             <span>Show voice-to-text microphone tile</span>
                             <InfoTooltip text="Adds a dictation microphone button inside the form field." />
                           </label>
+                          {selectedField.options?.enableVoiceInput !== false && (
+                            <div className="pl-6">
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Voice tile interaction mode
+                              </label>
+                              <select
+                                value={selectedField.options?.voiceMode || 'toggle'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    voiceMode: e.target.value as 'toggle' | 'hold',
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="toggle">Tap to start / tap to stop</option>
+                                <option value="hold">Hold to speak, release to save</option>
+                              </select>
+                            </div>
+                          )}
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.options?.enableOcrTile)}
+                              onChange={(e) =>
+                                updateFieldOptions(selectedField.id, {
+                                  enableOcrTile: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show image-to-text (OCR) tile</span>
+                            <InfoTooltip text="Extracts printed or handwritten text from a photo or camera image." />
+                          </label>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
@@ -3458,6 +3652,21 @@ export function FieldDesignerModal({
                           />
                         </div>
                       </div>
+                      {(selectedField.options?.prefix || selectedField.options?.suffix) && (
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.recordPrefixSuffix)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                recordPrefixSuffix: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Record prefix &amp; suffix into the saved entry value
+                        </label>
+                      )}
                       {['text', 'barcode', 'password'].includes(selectedField.type) && (
                         <div className="grid grid-cols-2 gap-2">
                           <div>

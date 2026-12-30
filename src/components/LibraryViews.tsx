@@ -246,6 +246,8 @@ function applyFiltersAndSort(
       const needle = flt.value.trim().toLowerCase();
       if (flt.op === 'contains') {
         if (!textVal.toLowerCase().includes(needle)) return false;
+      } else if (flt.op === 'not_contains') {
+        if (textVal.toLowerCase().includes(needle)) return false;
       } else if (flt.op === 'eq') {
         if (isDateLikeField(field)) {
           const target = parseFlexibleDate(flt.value);
@@ -2733,6 +2735,7 @@ function ViewToolbar({
                       ) : (
                         <>
                           <option value="contains">contains</option>
+                          <option value="not_contains">does not contain</option>
                           <option value="eq">equals</option>
                           <option value="neq">not equal</option>
                           <option value="gt">greater than</option>

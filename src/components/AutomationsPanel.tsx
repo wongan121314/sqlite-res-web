@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Copy,
   Edit3,
+  HelpCircle,
   History,
   Play,
   Plus,
@@ -24,10 +25,14 @@ import {
   AutomationActionType,
   AutomationCondition,
   AutomationConditionOp,
+  AutomationDataType,
   AutomationDef,
+  AutomationInputDef,
   AutomationLogEntry,
+  AutomationOutputDef,
   AutomationScope,
   AutomationTriggerType,
+  FieldDef,
   LibraryDef,
   isLayoutFieldType,
   uid,
@@ -35,8 +40,10 @@ import {
 import {
   AUTOMATION_ACTION_META,
   AUTOMATION_CONDITION_OPS,
+  AUTOMATION_DATA_TYPES,
   AUTOMATION_PRESETS,
   AUTOMATION_TRIGGER_META,
+  EXPRESSION_HELP_ITEMS,
 } from '../services/automationEngine';
 
 interface AutomationsPanelProps {
@@ -47,7 +54,7 @@ interface AutomationsPanelProps {
   onUpdateAutomation: (auto: AutomationDef) => void;
   onDeleteAutomation: (id: string) => void;
   onToggleAutomation: (id: string) => void;
-  onRunAutomationNow: (id: string) => void;
+  onRunAutomationNow: (id: string, inputs?: Record<string, unknown>) => void;
   onClearLogs: () => void;
 }
 
@@ -56,6 +63,15 @@ const INPUT_CLS =
 
 const SELECT_CLS =
   'w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] cursor-pointer';
+
+const TEXTAREA_CLS =
+  'w-full min-h-[68px] p-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] font-mono';
+
+const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+const ACTION_CATEGORIES: Array<
+  'Records' | 'Control Flow' | 'Data & Math' | 'Notifications' | 'Integrations'
+> = ['Records', 'Control Flow', 'Data & Math', 'Notifications', 'Integrations'];
 
 function createEmptyDraft(defaultLibId?: string): AutomationDef {
   const now = new Date().toISOString();
@@ -70,6 +86,10 @@ function createEmptyDraft(defaultLibId?: string): AutomationDef {
     trigger: 'record_created',
     triggerValue: '',
     dailyTime: '09:00',
+    weeklyDay: 1,
+    intervalMinutes: 60,
+    inputs: [],
+    outputs: [],
     conditions: [],
     actions: [
       {
@@ -82,6 +102,710 @@ function createEmptyDraft(defaultLibId?: string): AutomationDef {
     createdAt: now,
     updatedAt: now,
   };
+}
+
+function cloneActionDeep(a: AutomationAction): AutomationAction {
+  return {
+    ...a,
+    id: uid('act'),
+    recordValues: a.recordValues ? { ...a.recordValues } : undefined,
+    condition: a.condition ? { ...a.condition, id: uid('cond') } : undefined,
+    thenActions: a.thenActions ? a.thenActions.map(cloneActionDeep) : undefined,
+    elseActions: a.elseActions ? a.elseActions.map(cloneActionDeep) : undefined,
+    loopActions: a.loopActions ? a.loopActions.map(cloneActionDeep) : undefined,
+  };
+}
+
+interface ActionStepEditorProps {
+  act: AutomationAction;
+  idx: number;
+  canRemove: boolean;
+  onChange: (patch: Partial<AutomationAction>) => void;
+  onRemove: () => void;
+  activeLibFields: FieldDef[];
+  libraries: LibraryDef[];
+  automations: AutomationDef[];
+  editingId: string;
+  defaultLibraryId?: string;
+  depth?: number;
+}
+
+function ActionTypeSelect({
+  value,
+  onChange,
+  compact,
+}: {
+  value: AutomationActionType;
+  onChange: (next: AutomationActionType) => void;
+  compact?: boolean;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value as AutomationActionType)}
+      className={`${SELECT_CLS} flex-1 ${compact ? 'h-8 text-[12px]' : ''}`}
+    >
+      {ACTION_CATEGORIES.map((cat) => (
+        <optgroup key={cat} label={cat}>
+          {AUTOMATION_ACTION_META.filter((m) => m.category === cat).map((m) => (
+            <option key={m.type} value={m.type}>
+              {m.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+function ActionStepEditor({
+  act,
+  idx,
+  canRemove,
+  onChange,
+  onRemove,
+  activeLibFields,
+  libraries,
+  automations,
+  editingId,
+  defaultLibraryId,
+  depth = 0,
+}: ActionStepEditorProps) {
+  const meta = AUTOMATION_ACTION_META.find((m) => m.type === act.type);
+  const contactFields = activeLibFields.filter((f) =>
+    ['email', 'phone', 'text', 'contact'].includes(f.type)
+  );
+
+  const renderNestedList = (
+    label: string,
+    key: 'thenActions' | 'elseActions' | 'loopActions',
+    items: AutomationAction[]
+  ) => (
+    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+          {label} ({items.length})
+        </span>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              [key]: [
+                ...items,
+                { id: uid('act'), type: 'show_notification', message: 'Step done in {library_name}.' },
+              ],
+            })
+          }
+          className="h-6 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
+        >
+          <Plus className="w-3 h-3" /> Add Step
+        </button>
+      </div>
+      {items.length === 0 ? (
+        <div className="text-[11px] text-[var(--text-faint)] px-1">No nested actions yet.</div>
+      ) : (
+        <div className="space-y-2">
+          {items.map((sub, subIdx) => (
+            <ActionStepEditor
+              key={sub.id}
+              act={sub}
+              idx={subIdx}
+              canRemove={true}
+              depth={depth + 1}
+              activeLibFields={activeLibFields}
+              libraries={libraries}
+              automations={automations}
+              editingId={editingId}
+              defaultLibraryId={defaultLibraryId}
+              onChange={(patch) =>
+                onChange({
+                  [key]: items.map((x) => (x.id === sub.id ? { ...x, ...patch } : x)),
+                })
+              }
+              onRemove={() =>
+                onChange({
+                  [key]: items.filter((x) => x.id !== sub.id),
+                })
+              }
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className={`rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] space-y-2.5 ${
+        depth > 0 ? 'p-2.5' : 'p-3.5'
+      }`}
+    >
+      <div className="flex items-center gap-2">
+        <span className="text-[11px] font-mono font-bold text-[var(--text-faint)] w-5 shrink-0">
+          #{idx + 1}
+        </span>
+        <ActionTypeSelect
+          value={act.type}
+          compact={depth > 0}
+          onChange={(nextType) => {
+            const patch: Partial<AutomationAction> = { type: nextType };
+            if (nextType === 'if_branch' && !act.condition) {
+              patch.condition = {
+                id: uid('cond'),
+                fieldKey: activeLibFields[0]?.key || '',
+                op: 'eq',
+                value: '',
+              };
+              patch.thenActions = act.thenActions || [];
+              patch.elseActions = act.elseActions || [];
+            } else if (nextType === 'repeat_n' && !act.repeatCount) {
+              patch.repeatCount = 3;
+              patch.loopActions = act.loopActions || [];
+            } else if (nextType === 'for_each_record') {
+              patch.targetLibraryId = act.targetLibraryId || defaultLibraryId || '';
+              patch.loopActions = act.loopActions || [];
+            } else if (nextType === 'wait_delay' && !act.waitAmount) {
+              patch.waitAmount = 2;
+              patch.waitUnit = 'seconds';
+            } else if (nextType === 'http_request' && !act.httpMethod) {
+              patch.httpMethod = 'POST';
+              patch.responseVar = 'api_res';
+            } else if ((nextType === 'set_variable' || nextType === 'compute_expr') && !act.varName) {
+              patch.varName = 'result';
+              patch.varType = 'number';
+            } else if (nextType === 'return_output' && !act.outputKey) {
+              patch.outputKey = 'output';
+              patch.varType = 'string';
+            }
+            onChange(patch);
+          }}
+        />
+        {canRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+            aria-label="Remove action"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {meta?.description && depth === 0 && (
+        <p className="text-[11px] text-[var(--text-faint)] pl-7 -mt-1">{meta.description}</p>
+      )}
+
+      {act.type === 'set_field_value' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {activeLibFields.length > 0 ? (
+            <select
+              value={act.fieldKey || ''}
+              onChange={(e) => onChange({ fieldKey: e.target.value })}
+              className={SELECT_CLS}
+            >
+              <option value="">Target field...</option>
+              {activeLibFields.map((f) => (
+                <option key={f.id} value={f.key}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={act.fieldKey || ''}
+              onChange={(e) => onChange({ fieldKey: e.target.value })}
+              placeholder="Field key"
+              className={INPUT_CLS}
+            />
+          )}
+          <select
+            value={act.valueMode || 'set'}
+            onChange={(e) =>
+              onChange({ valueMode: e.target.value as AutomationAction['valueMode'] })
+            }
+            className={SELECT_CLS}
+          >
+            <option value="set">Set value</option>
+            <option value="append">Append text</option>
+            <option value="increment">Increment number (+)</option>
+            <option value="decrement">Decrement number (-)</option>
+            <option value="expression">Calculate expression</option>
+            <option value="today">Stamp today (date)</option>
+            <option value="now">Stamp now (datetime)</option>
+            <option value="clear">Clear field</option>
+          </select>
+          {act.valueMode === 'expression' ? (
+            <input
+              type="text"
+              value={act.expression || ''}
+              onChange={(e) => onChange({ expression: e.target.value })}
+              placeholder="e.g. ROUND({price} * {qty}, 2)"
+              className={`${INPUT_CLS} font-mono`}
+            />
+          ) : !['clear', 'today', 'now'].includes(act.valueMode || 'set') ? (
+            <input
+              type="text"
+              value={act.value || ''}
+              onChange={(e) => onChange({ value: e.target.value })}
+              placeholder={
+                act.valueMode === 'increment' || act.valueMode === 'decrement'
+                  ? '1'
+                  : 'New value or {token}'
+              }
+              className={INPUT_CLS}
+            />
+          ) : null}
+        </div>
+      )}
+
+      {act.type === 'create_record' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <select
+            value={act.targetLibraryId || defaultLibraryId || ''}
+            onChange={(e) => onChange({ targetLibraryId: e.target.value })}
+            className={SELECT_CLS}
+          >
+            <option value="">Target library...</option>
+            {libraries.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={act.message || ''}
+            onChange={(e) => onChange({ message: e.target.value })}
+            placeholder="Title for new record (supports {tokens})"
+            className={INPUT_CLS}
+          />
+        </div>
+      )}
+
+      {act.type === 'set_variable' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input
+            type="text"
+            value={act.varName || ''}
+            onChange={(e) => onChange({ varName: e.target.value.replace(/\s+/g, '_') })}
+            placeholder="Variable name (e.g. tax)"
+            className={`${INPUT_CLS} font-mono`}
+          />
+          <select
+            value={act.varType || 'string'}
+            onChange={(e) => onChange({ varType: e.target.value as AutomationDataType })}
+            className={SELECT_CLS}
+          >
+            {AUTOMATION_DATA_TYPES.map((dt) => (
+              <option key={dt.type} value={dt.type}>
+                {dt.label}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={act.value || ''}
+            onChange={(e) => onChange({ value: e.target.value })}
+            placeholder="Value or {token}"
+            className={INPUT_CLS}
+          />
+        </div>
+      )}
+
+      {act.type === 'compute_expr' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={act.varName || ''}
+              onChange={(e) => onChange({ varName: e.target.value.replace(/\s+/g, '_') })}
+              placeholder="Save to var (e.g. total)"
+              className={`${INPUT_CLS} font-mono`}
+            />
+            <select
+              value={act.varType || 'number'}
+              onChange={(e) => onChange({ varType: e.target.value as AutomationDataType })}
+              className={SELECT_CLS}
+            >
+              {AUTOMATION_DATA_TYPES.map((dt) => (
+                <option key={dt.type} value={dt.type}>
+                  {dt.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={act.fieldKey || ''}
+              onChange={(e) => onChange({ fieldKey: e.target.value })}
+              className={SELECT_CLS}
+            >
+              <option value="">Also write to field (optional)</option>
+              {activeLibFields.map((f) => (
+                <option key={f.id} value={f.key}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <input
+            type="text"
+            value={act.expression || ''}
+            onChange={(e) => onChange({ expression: e.target.value })}
+            placeholder='e.g. ROUND({price} * {qty} * 1.1, 2) or DATE_ADD({due_date}, 7, "days")'
+            className={`${INPUT_CLS} font-mono`}
+          />
+        </div>
+      )}
+
+      {act.type === 'return_output' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input
+            type="text"
+            value={act.outputKey || ''}
+            onChange={(e) => onChange({ outputKey: e.target.value.replace(/\s+/g, '_') })}
+            placeholder="Output key (e.g. total)"
+            className={`${INPUT_CLS} font-mono`}
+          />
+          <select
+            value={act.varType || 'string'}
+            onChange={(e) => onChange({ varType: e.target.value as AutomationDataType })}
+            className={SELECT_CLS}
+          >
+            {AUTOMATION_DATA_TYPES.map((dt) => (
+              <option key={dt.type} value={dt.type}>
+                {dt.label}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={act.expression || ''}
+            onChange={(e) => onChange({ expression: e.target.value })}
+            placeholder="Expression or {var_name}"
+            className={`${INPUT_CLS} font-mono`}
+          />
+        </div>
+      )}
+
+      {act.type === 'wait_delay' && (
+        <div className="grid grid-cols-2 gap-2 max-w-[320px]">
+          <input
+            type="number"
+            min={1}
+            max={3600}
+            value={act.waitAmount ?? 2}
+            onChange={(e) => onChange({ waitAmount: Math.max(1, Number(e.target.value) || 1) })}
+            className={INPUT_CLS}
+          />
+          <select
+            value={act.waitUnit || 'seconds'}
+            onChange={(e) =>
+              onChange({ waitUnit: e.target.value as AutomationAction['waitUnit'] })
+            }
+            className={SELECT_CLS}
+          >
+            <option value="ms">Milliseconds</option>
+            <option value="seconds">Seconds</option>
+            <option value="minutes">Minutes (capped 60s)</option>
+          </select>
+        </div>
+      )}
+
+      {act.type === 'stop_flow' && (
+        <input
+          type="text"
+          value={act.stopReason || ''}
+          onChange={(e) => onChange({ stopReason: e.target.value })}
+          placeholder="Optional stop reason for logs..."
+          className={INPUT_CLS}
+        />
+      )}
+
+      {act.type === 'if_branch' && depth < 3 && (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {activeLibFields.length > 0 ? (
+              <select
+                value={act.condition?.fieldKey || ''}
+                onChange={(e) =>
+                  onChange({
+                    condition: {
+                      ...(act.condition || { id: uid('cond'), op: 'eq', value: '' }),
+                      fieldKey: e.target.value,
+                    },
+                  })
+                }
+                className={SELECT_CLS}
+              >
+                <option value="">Field or variable...</option>
+                {activeLibFields.map((f) => (
+                  <option key={f.id} value={f.key}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={act.condition?.fieldKey || ''}
+                onChange={(e) =>
+                  onChange({
+                    condition: {
+                      ...(act.condition || { id: uid('cond'), op: 'eq', value: '' }),
+                      fieldKey: e.target.value,
+                    },
+                  })
+                }
+                placeholder="Field or var name"
+                className={INPUT_CLS}
+              />
+            )}
+            <select
+              value={act.condition?.op || 'eq'}
+              onChange={(e) =>
+                onChange({
+                  condition: {
+                    ...(act.condition || { id: uid('cond'), fieldKey: '', value: '' }),
+                    op: e.target.value as AutomationConditionOp,
+                  },
+                })
+              }
+              className={SELECT_CLS}
+            >
+              {AUTOMATION_CONDITION_OPS.map((o) => (
+                <option key={o.op} value={o.op}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={act.condition?.value || ''}
+              onChange={(e) =>
+                onChange({
+                  condition: {
+                    ...(act.condition || { id: uid('cond'), fieldKey: '', op: 'eq' }),
+                    value: e.target.value,
+                  },
+                })
+              }
+              placeholder="Compare value..."
+              className={INPUT_CLS}
+            />
+          </div>
+          {renderNestedList('THEN (when true)', 'thenActions', act.thenActions || [])}
+          {renderNestedList('ELSE (when false)', 'elseActions', act.elseActions || [])}
+        </div>
+      )}
+
+      {act.type === 'for_each_record' && depth < 3 && (
+        <div className="space-y-2">
+          <select
+            value={act.targetLibraryId || defaultLibraryId || ''}
+            onChange={(e) => onChange({ targetLibraryId: e.target.value })}
+            className={SELECT_CLS}
+          >
+            <option value="">Library to loop through...</option>
+            {libraries.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+          {renderNestedList('Loop body (per record)', 'loopActions', act.loopActions || [])}
+        </div>
+      )}
+
+      {act.type === 'repeat_n' && depth < 3 && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 max-w-[260px]">
+            <label className="text-[12px] text-[var(--text-secondary)] shrink-0">Repeat</label>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={act.repeatCount ?? 3}
+              onChange={(e) =>
+                onChange({ repeatCount: Math.max(1, Math.min(50, Number(e.target.value) || 1)) })
+              }
+              className={INPUT_CLS}
+            />
+            <span className="text-[12px] text-[var(--text-muted)] shrink-0">times</span>
+          </div>
+          {renderNestedList(
+            'Loop body ({loop_index}, {loop_number})',
+            'loopActions',
+            act.loopActions || []
+          )}
+        </div>
+      )}
+
+      {(act.type === 'show_notification' || act.type === 'copy_text') && (
+        <input
+          type="text"
+          value={act.type === 'show_notification' ? act.message || '' : act.value || ''}
+          onChange={(e) =>
+            onChange(
+              act.type === 'show_notification'
+                ? { message: e.target.value }
+                : { value: e.target.value }
+            )
+          }
+          placeholder={
+            act.type === 'show_notification'
+              ? 'Toast message, e.g. Task updated on {today}'
+              : 'Text to copy, e.g. {library_name}: {total}'
+          }
+          className={INPUT_CLS}
+        />
+      )}
+
+      {act.type === 'device_notification' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <input
+            type="text"
+            value={act.subject || ''}
+            onChange={(e) => onChange({ subject: e.target.value })}
+            placeholder="Notification title"
+            className={INPUT_CLS}
+          />
+          <input
+            type="text"
+            value={act.body || ''}
+            onChange={(e) => onChange({ body: e.target.value })}
+            placeholder="Body message (supports {tokens})"
+            className={INPUT_CLS}
+          />
+        </div>
+      )}
+
+      {(act.type === 'send_email' || act.type === 'send_sms') && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              list={`to-fields-${act.id}`}
+              type="text"
+              value={act.toField || ''}
+              onChange={(e) => onChange({ toField: e.target.value })}
+              placeholder={
+                act.type === 'send_email'
+                  ? 'Email field key or address'
+                  : 'Phone field key or number'
+              }
+              className={INPUT_CLS}
+            />
+            <datalist id={`to-fields-${act.id}`}>
+              {contactFields.map((f) => (
+                <option key={f.id} value={`{${f.key}}`}>
+                  {f.label}
+                </option>
+              ))}
+            </datalist>
+            {act.type === 'send_email' && (
+              <input
+                type="text"
+                value={act.subject || ''}
+                onChange={(e) => onChange({ subject: e.target.value })}
+                placeholder="Email subject (supports {tokens})"
+                className={INPUT_CLS}
+              />
+            )}
+          </div>
+          <textarea
+            value={act.body || ''}
+            onChange={(e) => onChange({ body: e.target.value })}
+            placeholder={
+              act.type === 'send_email'
+                ? 'Email body (supports {field}, {var}, {today})'
+                : 'SMS text message (supports {field}, {var})'
+            }
+            className={TEXTAREA_CLS}
+          />
+        </div>
+      )}
+
+      {act.type === 'http_request' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <select
+              value={act.httpMethod || 'POST'}
+              onChange={(e) =>
+                onChange({ httpMethod: e.target.value as AutomationAction['httpMethod'] })
+              }
+              className={`${SELECT_CLS} sm:col-span-3 font-mono`}
+            >
+              {(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const).map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={act.httpUrl || ''}
+              onChange={(e) => onChange({ httpUrl: e.target.value })}
+              placeholder="https://api.example.com/webhook"
+              className={`${INPUT_CLS} sm:col-span-9 font-mono`}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={act.responseVar || ''}
+              onChange={(e) => onChange({ responseVar: e.target.value.replace(/\s+/g, '_') })}
+              placeholder="Save response to var (e.g. api_res)"
+              className={`${INPUT_CLS} font-mono`}
+            />
+            <select
+              value={act.fieldKey || ''}
+              onChange={(e) => onChange({ fieldKey: e.target.value })}
+              className={SELECT_CLS}
+            >
+              <option value="">Also save response to field (optional)</option>
+              {activeLibFields.map((f) => (
+                <option key={f.id} value={f.key}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <input
+            type="text"
+            value={act.httpHeaders || ''}
+            onChange={(e) => onChange({ httpHeaders: e.target.value })}
+            placeholder='Headers JSON (optional), e.g. {"Authorization":"Bearer ..."}'
+            className={`${INPUT_CLS} font-mono text-[12px]`}
+          />
+          {act.httpMethod !== 'GET' && act.httpMethod !== 'DELETE' && (
+            <textarea
+              value={act.httpBody || ''}
+              onChange={(e) => onChange({ httpBody: e.target.value })}
+              placeholder='Request body JSON, e.g. {"title":"{title}","date":"{today}"}'
+              className={TEXTAREA_CLS}
+            />
+          )}
+        </div>
+      )}
+
+      {act.type === 'run_macro' && (
+        <select
+          value={act.macroId || ''}
+          onChange={(e) => onChange({ macroId: e.target.value })}
+          className={SELECT_CLS}
+        >
+          <option value="">Choose another macro...</option>
+          {automations
+            .filter((a) => a.id !== editingId)
+            .map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+        </select>
+      )}
+    </div>
+  );
 }
 
 export function AutomationsPanel({
@@ -101,7 +825,10 @@ export function AutomationsPanel({
   const [isNew, setIsNew] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [showLogs, setShowLogs] = useState(false);
+  const [showExprHelp, setShowExprHelp] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [runModalAuto, setRunModalAuto] = useState<AutomationDef | null>(null);
+  const [runInputValues, setRunInputValues] = useState<Record<string, string>>({});
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -137,8 +864,12 @@ export function AutomationsPanel({
       trigger: preset.trigger,
       triggerValue: '',
       dailyTime: '09:00',
+      weeklyDay: 1,
+      intervalMinutes: 60,
+      inputs: [],
+      outputs: [],
       conditions: [],
-      actions: preset.actions.map((a) => ({ ...a, id: uid('act') })),
+      actions: preset.actions.map(cloneActionDeep),
       runCount: 0,
       createdAt: now,
       updatedAt: now,
@@ -150,8 +881,10 @@ export function AutomationsPanel({
   const startEdit = (auto: AutomationDef) => {
     setEditing({
       ...auto,
+      inputs: (auto.inputs || []).map((i) => ({ ...i })),
+      outputs: (auto.outputs || []).map((o) => ({ ...o })),
       conditions: auto.conditions.map((c) => ({ ...c })),
-      actions: auto.actions.map((a) => ({ ...a, recordValues: a.recordValues ? { ...a.recordValues } : undefined })),
+      actions: auto.actions.map(cloneActionDeep),
     });
     setIsNew(false);
     setStep(1);
@@ -165,11 +898,26 @@ export function AutomationsPanel({
       name: `${auto.name} (Copy)`,
       runCount: 0,
       lastRunAt: undefined,
+      inputs: (auto.inputs || []).map((i) => ({ ...i, id: uid('in') })),
+      outputs: (auto.outputs || []).map((o) => ({ ...o, id: uid('out') })),
       conditions: auto.conditions.map((c) => ({ ...c, id: uid('cond') })),
-      actions: auto.actions.map((a) => ({ ...a, id: uid('act') })),
+      actions: auto.actions.map(cloneActionDeep),
       createdAt: now,
       updatedAt: now,
     });
+  };
+
+  const triggerRun = (auto: AutomationDef) => {
+    if (auto.inputs && auto.inputs.length > 0) {
+      const defaults: Record<string, string> = {};
+      auto.inputs.forEach((inp) => {
+        defaults[inp.name] = inp.defaultValue || '';
+      });
+      setRunInputValues(defaults);
+      setRunModalAuto(auto);
+      return;
+    }
+    onRunAutomationNow(auto.id);
   };
 
   const saveDraft = () => {
@@ -241,20 +989,46 @@ export function AutomationsPanel({
     });
   };
 
+  const addInputDef = () => {
+    if (!editing) return;
+    const next: AutomationInputDef = {
+      id: uid('in'),
+      name: `param_${(editing.inputs?.length || 0) + 1}`,
+      label: `Input ${(editing.inputs?.length || 0) + 1}`,
+      dataType: 'string',
+      defaultValue: '',
+    };
+    updateDraft({ inputs: [...(editing.inputs || []), next] });
+  };
+
+  const addOutputDef = () => {
+    if (!editing) return;
+    const next: AutomationOutputDef = {
+      id: uid('out'),
+      name: `out_${(editing.outputs?.length || 0) + 1}`,
+      label: `Output ${(editing.outputs?.length || 0) + 1}`,
+      dataType: 'string',
+    };
+    updateDraft({ outputs: [...(editing.outputs || []), next] });
+  };
+
   /* ---------------------------------------------------------------------- */
   /* Responsive Vertical Step-by-Step Editor                                */
   /* ---------------------------------------------------------------------- */
   if (editing) {
     const STEPS: Array<{ num: 1 | 2 | 3 | 4; title: string; subtitle: string }> = [
-      { num: 1, title: 'Scope & Trigger', subtitle: 'Choose where & when this runs' },
+      { num: 1, title: 'Scope, Trigger & Inputs', subtitle: 'Where, when & parameters' },
       { num: 2, title: 'Conditions', subtitle: `${editing.conditions.length} optional filter(s)` },
-      { num: 3, title: 'Actions', subtitle: `${editing.actions.length} step(s) to execute` },
-      { num: 4, title: 'Review & Save', subtitle: 'Name, enable & test' },
+      {
+        num: 3,
+        title: 'Actions & Control Flow',
+        subtitle: `${editing.actions.length} step(s) — branching, loops, math, APIs`,
+      },
+      { num: 4, title: 'Review & Save', subtitle: 'Name, enable & inspect summary' },
     ];
 
     return (
       <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] overflow-hidden">
-        {/* Editor Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-[15.5px] font-bold text-[var(--text-primary)] flex items-center gap-2">
@@ -264,7 +1038,7 @@ export function AutomationsPanel({
               </span>
             </h3>
             <p className="text-[12px] text-[var(--text-muted)]">
-              Step-by-step builder — works smoothly on desktop &amp; mobile.
+              Step-by-step builder with branching, loops, expressions, waits, notifications &amp; REST APIs.
             </p>
           </div>
           <button
@@ -276,13 +1050,15 @@ export function AutomationsPanel({
           </button>
         </div>
 
-        {/* Vertical Steps Accordion / Flow */}
         <div className="divide-y divide-[var(--border-subtle)]">
           {STEPS.map((s) => {
             const active = step === s.num;
             const completed = step > s.num;
             return (
-              <div key={s.num} className={active ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-canvas)]/45'}>
+              <div
+                key={s.num}
+                className={active ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-canvas)]/45'}
+              >
                 <button
                   type="button"
                   onClick={() => setStep(s.num)}
@@ -316,7 +1092,7 @@ export function AutomationsPanel({
 
                 {active && (
                   <div className="px-4 sm:px-6 pb-5 pt-1 space-y-4">
-                    {/* STEP 1: SCOPE & TRIGGER */}
+                    {/* STEP 1: SCOPE, TRIGGER, INPUTS & OUTPUTS */}
                     {s.num === 1 && (
                       <>
                         <div className="space-y-1.5">
@@ -340,7 +1116,9 @@ export function AutomationsPanel({
                                     const compatible = AUTOMATION_TRIGGER_META.filter((t) =>
                                       t.scopes.includes(sc.id)
                                     );
-                                    const nextTrigger = compatible.some((t) => t.type === editing.trigger)
+                                    const nextTrigger = compatible.some(
+                                      (t) => t.type === editing.trigger
+                                    )
                                       ? editing.trigger
                                       : compatible[0].type;
                                     updateDraft({
@@ -452,19 +1230,242 @@ export function AutomationsPanel({
                           </div>
                         )}
 
-                        {selectedTriggerMeta?.needsTime && (
-                          <div>
-                            <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
-                              Daily check time
-                            </label>
-                            <input
-                              type="time"
-                              value={editing.dailyTime || '09:00'}
-                              onChange={(e) => updateDraft({ dailyTime: e.target.value })}
-                              className={`${INPUT_CLS} max-w-[180px] font-mono`}
-                            />
+                        <div className="flex flex-wrap gap-3">
+                          {selectedTriggerMeta?.needsWeeklyDay && (
+                            <div>
+                              <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                                Day of week
+                              </label>
+                              <select
+                                value={editing.weeklyDay ?? 1}
+                                onChange={(e) =>
+                                  updateDraft({ weeklyDay: Number(e.target.value) })
+                                }
+                                className={`${SELECT_CLS} min-w-[150px]`}
+                              >
+                                {DAYS_OF_WEEK.map((d, i) => (
+                                  <option key={d} value={i}>
+                                    {d}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+
+                          {selectedTriggerMeta?.needsTime && (
+                            <div>
+                              <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                                Check time
+                              </label>
+                              <input
+                                type="time"
+                                value={editing.dailyTime || '09:00'}
+                                onChange={(e) => updateDraft({ dailyTime: e.target.value })}
+                                className={`${INPUT_CLS} max-w-[160px] font-mono`}
+                              />
+                            </div>
+                          )}
+
+                          {selectedTriggerMeta?.needsInterval && (
+                            <div>
+                              <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                                Interval (minutes)
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={10080}
+                                value={editing.intervalMinutes ?? 60}
+                                onChange={(e) =>
+                                  updateDraft({
+                                    intervalMinutes: Math.max(1, Number(e.target.value) || 1),
+                                  })
+                                }
+                                className={`${INPUT_CLS} max-w-[160px] font-mono`}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Macro Inputs / Outputs */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                Inputs (optional parameters)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={addInputDef}
+                                className="h-7 px-2 rounded-md border border-[var(--border-default)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
+                              >
+                                <Plus className="w-3 h-3" /> Add
+                              </button>
+                            </div>
+                            {(editing.inputs || []).length === 0 ? (
+                              <p className="text-[11px] text-[var(--text-faint)]">
+                                Define inputs to prompt users when running manually.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {(editing.inputs || []).map((inp) => (
+                                  <div key={inp.id} className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={inp.name}
+                                      onChange={(e) =>
+                                        updateDraft({
+                                          inputs: (editing.inputs || []).map((x) =>
+                                            x.id === inp.id
+                                              ? {
+                                                  ...x,
+                                                  name: e.target.value.replace(/\s+/g, '_'),
+                                                  label: e.target.value,
+                                                }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      placeholder="name"
+                                      className="h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px] font-mono w-24"
+                                    />
+                                    <select
+                                      value={inp.dataType}
+                                      onChange={(e) =>
+                                        updateDraft({
+                                          inputs: (editing.inputs || []).map((x) =>
+                                            x.id === inp.id
+                                              ? {
+                                                  ...x,
+                                                  dataType: e.target.value as AutomationDataType,
+                                                }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px]"
+                                    >
+                                      {AUTOMATION_DATA_TYPES.map((dt) => (
+                                        <option key={dt.type} value={dt.type}>
+                                          {dt.type}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={inp.defaultValue || ''}
+                                      onChange={(e) =>
+                                        updateDraft({
+                                          inputs: (editing.inputs || []).map((x) =>
+                                            x.id === inp.id
+                                              ? { ...x, defaultValue: e.target.value }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      placeholder="default"
+                                      className="h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px] flex-1 min-w-0"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateDraft({
+                                          inputs: (editing.inputs || []).filter(
+                                            (x) => x.id !== inp.id
+                                          ),
+                                        })
+                                      }
+                                      className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        )}
+
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                                Outputs (reusable return values)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={addOutputDef}
+                                className="h-7 px-2 rounded-md border border-[var(--border-default)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
+                              >
+                                <Plus className="w-3 h-3" /> Add
+                              </button>
+                            </div>
+                            {(editing.outputs || []).length === 0 ? (
+                              <p className="text-[11px] text-[var(--text-faint)]">
+                                Declare outputs returned by Return Output steps.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {(editing.outputs || []).map((out) => (
+                                  <div key={out.id} className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={out.name}
+                                      onChange={(e) =>
+                                        updateDraft({
+                                          outputs: (editing.outputs || []).map((x) =>
+                                            x.id === out.id
+                                              ? {
+                                                  ...x,
+                                                  name: e.target.value.replace(/\s+/g, '_'),
+                                                  label: e.target.value,
+                                                }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      placeholder="output_key"
+                                      className="h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px] font-mono flex-1 min-w-0"
+                                    />
+                                    <select
+                                      value={out.dataType}
+                                      onChange={(e) =>
+                                        updateDraft({
+                                          outputs: (editing.outputs || []).map((x) =>
+                                            x.id === out.id
+                                              ? {
+                                                  ...x,
+                                                  dataType: e.target.value as AutomationDataType,
+                                                }
+                                              : x
+                                          ),
+                                        })
+                                      }
+                                      className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px]"
+                                    >
+                                      {AUTOMATION_DATA_TYPES.map((dt) => (
+                                        <option key={dt.type} value={dt.type}>
+                                          {dt.type}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateDraft({
+                                          outputs: (editing.outputs || []).filter(
+                                            (x) => x.id !== out.id
+                                          ),
+                                        })
+                                      }
+                                      className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
 
                         <div className="flex justify-end">
                           <button
@@ -611,188 +1612,53 @@ export function AutomationsPanel({
                     {/* STEP 3: ACTIONS */}
                     {s.num === 3 && (
                       <>
-                        <p className="text-[12.5px] text-[var(--text-muted)]">
-                          Chain actions to run in order. Supports placeholders like{' '}
-                          <code className="font-mono text-[11.5px]">{'{today}'}</code>,{' '}
-                          <code className="font-mono text-[11.5px]">{'{now}'}</code>,{' '}
-                          <code className="font-mono text-[11.5px]">{'{library_name}'}</code>, or{' '}
-                          <code className="font-mono text-[11.5px]">{'{field_key}'}</code>.
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[12.5px] text-[var(--text-muted)]">
+                            Chain steps with <code className="font-mono text-[11.5px]">{'{field}'}</code>,{' '}
+                            <code className="font-mono text-[11.5px]">{'{var}'}</code>,{' '}
+                            <code className="font-mono text-[11.5px]">{'{today}'}</code>,{' '}
+                            <code className="font-mono text-[11.5px]">{'{now}'}</code>, and safe expressions.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setShowExprHelp((v) => !v)}
+                            className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11.5px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
+                          >
+                            <HelpCircle className="w-3.5 h-3.5" />
+                            Methods &amp; Syntax
+                          </button>
+                        </div>
+
+                        {showExprHelp && (
+                          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-1 text-[11.5px] font-mono text-[var(--text-secondary)]">
+                            {EXPRESSION_HELP_ITEMS.map((line) => (
+                              <div key={line}>{line}</div>
+                            ))}
+                          </div>
+                        )}
+
                         <div className="space-y-3">
                           {editing.actions.map((act, idx) => (
-                            <div
+                            <ActionStepEditor
                               key={act.id}
-                              className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5 space-y-2.5"
-                            >
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] font-mono font-bold text-[var(--text-faint)] w-5 shrink-0">
-                                  #{idx + 1}
-                                </span>
-                                <select
-                                  value={act.type}
-                                  onChange={(e) =>
-                                    updateAction(act.id, {
-                                      type: e.target.value as AutomationActionType,
-                                    })
-                                  }
-                                  className={`${SELECT_CLS} flex-1`}
-                                >
-                                  {AUTOMATION_ACTION_META.map((m) => (
-                                    <option key={m.type} value={m.type}>
-                                      {m.label}
-                                    </option>
-                                  ))}
-                                </select>
-                                {editing.actions.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateDraft({
-                                        actions: editing.actions.filter((a) => a.id !== act.id),
-                                      })
-                                    }
-                                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
-                                    aria-label="Remove action"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </div>
-
-                              {act.type === 'set_field_value' && (
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                  {activeLibFields.length > 0 ? (
-                                    <select
-                                      value={act.fieldKey || ''}
-                                      onChange={(e) =>
-                                        updateAction(act.id, { fieldKey: e.target.value })
-                                      }
-                                      className={SELECT_CLS}
-                                    >
-                                      <option value="">Target field...</option>
-                                      {activeLibFields.map((f) => (
-                                        <option key={f.id} value={f.key}>
-                                          {f.label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    <input
-                                      type="text"
-                                      value={act.fieldKey || ''}
-                                      onChange={(e) =>
-                                        updateAction(act.id, { fieldKey: e.target.value })
-                                      }
-                                      placeholder="Field key"
-                                      className={INPUT_CLS}
-                                    />
-                                  )}
-                                  <select
-                                    value={act.valueMode || 'set'}
-                                    onChange={(e) =>
-                                      updateAction(act.id, {
-                                        valueMode: e.target.value as AutomationAction['valueMode'],
-                                      })
-                                    }
-                                    className={SELECT_CLS}
-                                  >
-                                    <option value="set">Set value</option>
-                                    <option value="append">Append text</option>
-                                    <option value="increment">Increment number</option>
-                                    <option value="today">Stamp today (date)</option>
-                                    <option value="now">Stamp now (datetime)</option>
-                                    <option value="clear">Clear field</option>
-                                  </select>
-                                  {!['clear', 'today', 'now'].includes(act.valueMode || 'set') && (
-                                    <input
-                                      type="text"
-                                      value={act.value || ''}
-                                      onChange={(e) =>
-                                        updateAction(act.id, { value: e.target.value })
-                                      }
-                                      placeholder={
-                                        act.valueMode === 'increment' ? '1' : 'New value or {token}'
-                                      }
-                                      className={INPUT_CLS}
-                                    />
-                                  )}
-                                </div>
-                              )}
-
-                              {act.type === 'create_record' && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                  <select
-                                    value={act.targetLibraryId || editing.libraryId || ''}
-                                    onChange={(e) =>
-                                      updateAction(act.id, { targetLibraryId: e.target.value })
-                                    }
-                                    className={SELECT_CLS}
-                                  >
-                                    <option value="">Target library...</option>
-                                    {libraries.map((l) => (
-                                      <option key={l.id} value={l.id}>
-                                        {l.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <input
-                                    type="text"
-                                    value={act.message || ''}
-                                    onChange={(e) =>
-                                      updateAction(act.id, { message: e.target.value })
-                                    }
-                                    placeholder="Title for new record (supports {tokens})"
-                                    className={INPUT_CLS}
-                                  />
-                                </div>
-                              )}
-
-                              {(act.type === 'show_notification' || act.type === 'copy_text') && (
-                                <input
-                                  type="text"
-                                  value={
-                                    act.type === 'show_notification'
-                                      ? act.message || ''
-                                      : act.value || ''
-                                  }
-                                  onChange={(e) =>
-                                    updateAction(
-                                      act.id,
-                                      act.type === 'show_notification'
-                                        ? { message: e.target.value }
-                                        : { value: e.target.value }
-                                    )
-                                  }
-                                  placeholder={
-                                    act.type === 'show_notification'
-                                      ? 'Toast message, e.g. Task updated on {today}'
-                                      : 'Text to copy, e.g. {library_name}: {today}'
-                                  }
-                                  className={INPUT_CLS}
-                                />
-                              )}
-
-                              {act.type === 'run_macro' && (
-                                <select
-                                  value={act.macroId || ''}
-                                  onChange={(e) =>
-                                    updateAction(act.id, { macroId: e.target.value })
-                                  }
-                                  className={SELECT_CLS}
-                                >
-                                  <option value="">Choose another macro...</option>
-                                  {automations
-                                    .filter((a) => a.id !== editing.id)
-                                    .map((a) => (
-                                      <option key={a.id} value={a.id}>
-                                        {a.name}
-                                      </option>
-                                    ))}
-                                </select>
-                              )}
-                            </div>
+                              act={act}
+                              idx={idx}
+                              canRemove={editing.actions.length > 1}
+                              onChange={(patch) => updateAction(act.id, patch)}
+                              onRemove={() =>
+                                updateDraft({
+                                  actions: editing.actions.filter((a) => a.id !== act.id),
+                                })
+                              }
+                              activeLibFields={activeLibFields}
+                              libraries={libraries}
+                              automations={automations}
+                              editingId={editing.id}
+                              defaultLibraryId={editing.libraryId}
+                            />
                           ))}
                         </div>
+
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
                             type="button"
@@ -870,9 +1736,19 @@ export function AutomationsPanel({
                           <div>
                             <strong>Trigger:</strong> {selectedTriggerMeta?.label || editing.trigger}
                             {editing.triggerValue ? ` = "${editing.triggerValue}"` : ''}
+                            {selectedTriggerMeta?.needsWeeklyDay
+                              ? ` on ${DAYS_OF_WEEK[editing.weeklyDay ?? 1]}`
+                              : ''}
                             {selectedTriggerMeta?.needsTime && editing.dailyTime
                               ? ` at ${editing.dailyTime}`
                               : ''}
+                            {selectedTriggerMeta?.needsInterval && editing.intervalMinutes
+                              ? ` every ${editing.intervalMinutes} min`
+                              : ''}
+                          </div>
+                          <div>
+                            <strong>Inputs / Outputs:</strong> {(editing.inputs || []).length} in ·{' '}
+                            {(editing.outputs || []).length} out
                           </div>
                           <div>
                             <strong>Conditions:</strong> {editing.conditions.length}
@@ -930,7 +1806,7 @@ export function AutomationsPanel({
               Workflow Automations &amp; Macros
             </h3>
             <p className="text-[12.5px] text-[var(--text-muted)] mt-0.5">
-              Automate actions globally, per library, or on individual fields. You can also ask the AI Assistant to create, edit, toggle, run, or delete macros.
+              Automate branching, loops, math/date expressions, waits, Email/SMS alerts, device notifications &amp; REST APIs.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1048,6 +1924,7 @@ export function AutomationsPanel({
                       {triggerLabel}
                       {auto.triggerValue ? ` = "${auto.triggerValue}"` : ''} · {auto.actions.length}{' '}
                       action{auto.actions.length === 1 ? '' : 's'}
+                      {(auto.inputs || []).length > 0 ? ` · ${(auto.inputs || []).length} input(s)` : ''}
                       {auto.runCount > 0 ? ` · ran ${auto.runCount}×` : ''}
                     </div>
                   </div>
@@ -1066,7 +1943,7 @@ export function AutomationsPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onRunAutomationNow(auto.id)}
+                      onClick={() => triggerRun(auto)}
                       title="Run this macro now"
                       className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
                     >
@@ -1148,38 +2025,109 @@ export function AutomationsPanel({
               No automation runs recorded yet.
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-subtle)] max-h-[280px] overflow-y-auto">
+            <div className="divide-y divide-[var(--border-subtle)] max-h-[320px] overflow-y-auto">
               {logs.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]"
-                >
-                  <div className="min-w-0">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {entry.automationName}
-                    </span>{' '}
-                    <span
-                      className={`font-semibold uppercase text-[10px] ${
-                        entry.status === 'success'
-                          ? 'text-[var(--success)]'
-                          : entry.status === 'error'
-                            ? 'text-[var(--danger)]'
-                            : 'text-[var(--text-faint)]'
-                      }`}
-                    >
-                      [{entry.status}]
-                    </span>
-                    <div className="text-[11.5px] text-[var(--text-muted)] truncate">
-                      {entry.summary}
+                <div key={entry.id} className="px-4 py-2.5 space-y-1 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {entry.automationName}
+                      </span>{' '}
+                      <span
+                        className={`font-semibold uppercase text-[10px] ${
+                          entry.status === 'success'
+                            ? 'text-[var(--success)]'
+                            : entry.status === 'error'
+                              ? 'text-[var(--danger)]'
+                              : 'text-[var(--text-faint)]'
+                        }`}
+                      >
+                        [{entry.status}]
+                      </span>
                     </div>
+                    <span className="font-mono text-[10.5px] text-[var(--text-faint)] shrink-0">
+                      {new Date(entry.at).toLocaleString()}
+                    </span>
                   </div>
-                  <span className="font-mono text-[10.5px] text-[var(--text-faint)] shrink-0">
-                    {new Date(entry.at).toLocaleString()}
-                  </span>
+                  <div className="text-[11.5px] text-[var(--text-muted)] break-words">
+                    {entry.summary}
+                  </div>
+                  {entry.outputs && Object.keys(entry.outputs).length > 0 && (
+                    <pre className="p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)] overflow-x-auto">
+                      {JSON.stringify(entry.outputs, null, 2)}
+                    </pre>
+                  )}
                 </div>
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Run Inputs Modal */}
+      {runModalAuto && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => setRunModalAuto(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-[15px] font-bold text-[var(--text-primary)]">
+                Run: {runModalAuto.name}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setRunModalAuto(null)}
+                className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              {(runModalAuto.inputs || []).map((inp) => (
+                <div key={inp.id}>
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                    {inp.label || inp.name}{' '}
+                    <span className="font-mono text-[10.5px] text-[var(--text-faint)]">
+                      ({inp.dataType})
+                    </span>
+                  </label>
+                  <input
+                    type={inp.dataType === 'number' || inp.dataType === 'integer' ? 'number' : inp.dataType === 'date' ? 'date' : 'text'}
+                    value={runInputValues[inp.name] ?? ''}
+                    onChange={(e) =>
+                      setRunInputValues((prev) => ({ ...prev, [inp.name]: e.target.value }))
+                    }
+                    className={INPUT_CLS}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRunModalAuto(null)}
+                className="h-9 px-3 rounded-lg border border-[var(--border-default)] text-[13px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = runModalAuto.id;
+                  const payload = { ...runInputValues };
+                  setRunModalAuto(null);
+                  onRunAutomationNow(id, payload);
+                }}
+                className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" /> Run Macro
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -313,9 +313,9 @@ export function TimelineGanttView({
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-canvas)] min-w-0">
-      {/* Toolbar */}
-      <div className="px-3 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center gap-2 shrink-0 min-w-0">
-        <div className="relative flex-1 min-w-[140px] max-w-[220px]">
+      {/* Toolbar — single horizontal row (scrolls horizontally on small screens) */}
+      <div className="px-3 sm:px-6 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap overflow-x-auto items-center gap-2 shrink-0 min-w-0">
+        <div className="relative shrink-0 w-[160px] sm:w-[200px]">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)] pointer-events-none" />
           <input
             type="search"
@@ -329,7 +329,7 @@ export function TimelineGanttView({
         <select
           value={activeStartKey}
           onChange={(e) => setStartKey(e.target.value)}
-          className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)]"
+          className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shrink-0 whitespace-nowrap"
           aria-label="Start date field"
         >
           <option value={CREATED_AT_KEY}>Start: Created date</option>
@@ -343,7 +343,7 @@ export function TimelineGanttView({
         <select
           value={activeEndField?.key || ''}
           onChange={(e) => setEndKey(e.target.value)}
-          className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)]"
+          className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shrink-0 whitespace-nowrap"
           aria-label="End date field"
         >
           <option value="">End: None (milestone)</option>
@@ -360,7 +360,7 @@ export function TimelineGanttView({
           <select
             value={activeGroupField?.key || ''}
             onChange={(e) => setGroupKey(e.target.value)}
-            className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)]"
+            className="h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shrink-0 whitespace-nowrap"
             aria-label="Color by field"
           >
             <option value="">Color: Library accent</option>
@@ -378,7 +378,7 @@ export function TimelineGanttView({
               key={z}
               type="button"
               onClick={() => setZoom(z)}
-              className={`h-7 px-2 rounded-md text-[11.5px] font-medium capitalize transition-colors ${
+              className={`h-7 px-2 rounded-md text-[11.5px] font-medium capitalize transition-colors shrink-0 whitespace-nowrap ${
                 zoom === z
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -392,7 +392,7 @@ export function TimelineGanttView({
         <button
           type="button"
           onClick={scrollToToday}
-          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)]"
+          className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] shrink-0 whitespace-nowrap"
         >
           Today
         </button>
@@ -401,7 +401,7 @@ export function TimelineGanttView({
           <button
             type="button"
             onClick={onOpenComments}
-            className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+            className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
               (commentCount ?? 0) > 0
                 ? 'border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] hover:opacity-90'
                 : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -421,7 +421,7 @@ export function TimelineGanttView({
           onClick={() =>
             onNewRecord(activeStartField ? { [activeStartField.key]: toLocalDateKey(today) } : undefined)
           }
-          className="ml-auto h-8 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1"
+          className="ml-auto h-8 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
         >
           <Plus className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">New</span>
