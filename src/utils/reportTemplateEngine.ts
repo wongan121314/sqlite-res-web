@@ -22,6 +22,7 @@ export interface CustomReportRenderContext {
   reportSubtitle: string;
   accentColor: string;
   orientation: 'portrait' | 'landscape';
+  pageSize?: string;
   scopeLabel: string;
   selectedCount: number;
   images: TemplateImageEntry[];
@@ -377,7 +378,7 @@ export function buildCustomReportDocument(
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data: blob:; style-src 'unsafe-inline'; font-src data:;" />
 <title>${safeTitle}</title>
 <style>
-  @page { size: ${ctx.orientation}; margin: 12mm; }
+  @page { size: ${ctx.pageSize || 'A4'} ${ctx.orientation}; margin: 12mm; }
   *, *::before, *::after { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.45; }
   body { padding: 24px; }

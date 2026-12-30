@@ -5,15 +5,20 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   Edit3,
+  FlaskConical,
+  GitBranch,
   HelpCircle,
   History,
+  ListChecks,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -34,7 +39,9 @@ import {
   AutomationTriggerType,
   FieldDef,
   LibraryDef,
+  RecordRow,
   isLayoutFieldType,
+  summarizeRecordTitle,
   uid,
 } from '../types/database';
 import {
@@ -44,12 +51,14 @@ import {
   AUTOMATION_PRESETS,
   AUTOMATION_TRIGGER_META,
   EXPRESSION_HELP_ITEMS,
+  executeAutomationAsync,
 } from '../services/automationEngine';
 
 interface AutomationsPanelProps {
   automations: AutomationDef[];
   logs: AutomationLogEntry[];
   libraries: LibraryDef[];
+  recordsByLibrary?: Record<string, RecordRow[]>;
   onCreateAutomation: (auto: AutomationDef) => void;
   onUpdateAutomation: (auto: AutomationDef) => void;
   onDeleteAutomation: (id: string) => void;
@@ -804,6 +813,72 @@ function ActionStepEditor({
             ))}
         </select>
       )}
+
+      {depth === 0 && (
+        <details className="pt-1 border-t border-[var(--border-subtle)]/70">
+          <summary className="text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer select-none inline-flex items-center gap-1.5">
+            <AlertTriangle className="w-3 h-3" />
+            Error handling &amp; retry
+            {(act.retryCount || 0) > 0 || (act.onErrorMode && act.onErrorMode !== 'stop') ? (
+              <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-mono">
+                {act.onErrorMode || 'stop'}
+                {(act.retryCount || 0) > 0 ? ` · ${act.retryCount}×` : ''}
+              </span>
+            ) : null}
+          </summary>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
+            <div>
+              <label className="block text-[10.5px] text-[var(--text-faint)] mb-0.5">
+                On error
+              </label>
+              <select
+                value={act.onErrorMode || 'stop'}
+                onChange={(e) =>
+                  onChange({ onErrorMode: e.target.value as AutomationAction['onErrorMode'] })
+                }
+                className={`${SELECT_CLS} h-8 text-[12px]`}
+              >
+                <option value="stop">Stop workflow</option>
+                <option value="continue">Continue next step</option>
+                <option value="notify">Notify &amp; continue</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10.5px] text-[var(--text-faint)] mb-0.5">
+                Retries (0–3)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={3}
+                value={act.retryCount ?? 0}
+                onChange={(e) =>
+                  onChange({ retryCount: Math.max(0, Math.min(3, Number(e.target.value) || 0)) })
+                }
+                className={`${INPUT_CLS} h-8 text-[12px] font-mono`}
+              />
+            </div>
+            <div>
+              <label className="block text-[10.5px] text-[var(--text-faint)] mb-0.5">
+                Retry delay (ms)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                step={100}
+                value={act.retryDelayMs ?? 500}
+                onChange={(e) =>
+                  onChange({
+                    retryDelayMs: Math.max(0, Math.min(10000, Number(e.target.value) || 0)),
+                  })
+                }
+                className={`${INPUT_CLS} h-8 text-[12px] font-mono`}
+              />
+            </div>
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -812,6 +887,7 @@ export function AutomationsPanel({
   automations,
   logs,
   libraries,
+  recordsByLibrary,
   onCreateAutomation,
   onUpdateAutomation,
   onDeleteAutomation,
@@ -824,11 +900,67 @@ export function AutomationsPanel({
   const [editing, setEditing] = useState<AutomationDef | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [editorMode, setEditorMode] = useState<'steps' | 'flow'>('steps');
   const [showLogs, setShowLogs] = useState(false);
+  const [showRecipes, setShowRecipes] = useState(false);
+  const [expandedLogIds, setExpandedLogIds] = useState<Set<string>>(() => new Set());
   const [showExprHelp, setShowExprHelp] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [runModalAuto, setRunModalAuto] = useState<AutomationDef | null>(null);
   const [runInputValues, setRunInputValues] = useState<Record<string, string>>({});
+  const [dryRunAuto, setDryRunAuto] = useState<AutomationDef | null>(null);
+  const [dryRunRecordId, setDryRunRecordId] = useState<string>('');
+  const [dryRunResult, setDryRunResult] = useState<AutomationLogEntry | null>(null);
+  const [dryRunning, setDryRunning] = useState(false);
+
+  const toggleLogExpanded = (id: string) => {
+    setExpandedLogIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openDryRun = (auto: AutomationDef) => {
+    const libRecs = auto.libraryId ? recordsByLibrary?.[auto.libraryId] || [] : [];
+    setDryRunAuto(auto);
+    setDryRunRecordId(libRecs[0]?.__id || '');
+    setDryRunResult(null);
+  };
+
+  const executeDryRun = async () => {
+    if (!dryRunAuto) return;
+    setDryRunning(true);
+    try {
+      const libId = dryRunAuto.libraryId || undefined;
+      const libRecs = libId ? recordsByLibrary?.[libId] || [] : [];
+      const sampleRec = dryRunRecordId
+        ? libRecs.find((r) => r.__id === dryRunRecordId)
+        : libRecs[0];
+      const result = await executeAutomationAsync(
+        dryRunAuto,
+        { trigger: dryRunAuto.trigger, libraryId: libId, record: sampleRec },
+        {
+          getLibraries: () => libraries,
+          getAutomations: () => automations,
+          getRecords: (id) => recordsByLibrary?.[id] || [],
+          getRecord: (id, recId) => (recordsByLibrary?.[id] || []).find((r) => r.__id === recId),
+          updateRecordField: () => undefined,
+          createRecord: () => undefined,
+          deleteRecord: () => undefined,
+          setFavorite: () => undefined,
+          notify: () => undefined,
+          recordRun: () => undefined,
+        },
+        0,
+        { dryRun: true, skipLog: true }
+      );
+      setDryRunResult(result);
+    } finally {
+      setDryRunning(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1012,6 +1144,200 @@ export function AutomationsPanel({
     updateDraft({ outputs: [...(editing.outputs || []), next] });
   };
 
+  const renderFlowActions = (actions: AutomationAction[], depth = 0): React.ReactNode => (
+    <div className={depth > 0 ? 'space-y-1.5 pl-3 border-l-2 border-[var(--border-default)]' : 'space-y-2'}>
+      {actions.map((act, i) => {
+        const meta = AUTOMATION_ACTION_META.find((m) => m.type === act.type);
+        return (
+          <div key={act.id} className="space-y-1.5">
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2.5 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5 flex-wrap">
+                  <span className="font-mono text-[10px] text-[var(--text-faint)]">#{i + 1}</span>
+                  <span>{meta?.label || act.type}</span>
+                  {meta && (
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
+                      {meta.category}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                  {act.type === 'if_branch' &&
+                    `IF ${act.condition?.fieldKey || '?'} ${act.condition?.op || 'eq'} ${act.condition?.value || ''}`}
+                  {act.type === 'set_field_value' &&
+                    `${act.fieldKey || '?'} (${act.valueMode || 'set'}) → ${act.expression || act.value || ''}`}
+                  {act.type === 'show_notification' && (act.message || act.value || 'Toast alert')}
+                  {act.type === 'http_request' && `${act.httpMethod || 'POST'} ${act.httpUrl || '(URL)'}`}
+                  {act.type === 'wait_delay' && `Wait ${act.waitAmount ?? 1} ${act.waitUnit || 'seconds'}`}
+                  {act.type === 'repeat_n' && `Repeat ×${act.repeatCount ?? 1}`}
+                  {act.type === 'for_each_record' && `For each record in library`}
+                  {act.type === 'compute_expr' && `${act.varName || 'result'} = ${act.expression || ''}`}
+                  {act.type === 'return_output' && `Return {${act.outputKey || 'output'}}`}
+                  {(act.type === 'send_email' || act.type === 'send_sms') && `To: ${act.toField || '?'}`}
+                  {(act.retryCount || 0) > 0 && ` · Retry ${act.retryCount}×`}
+                  {act.onErrorMode && act.onErrorMode !== 'stop' && ` · On error: ${act.onErrorMode}`}
+                </div>
+              </div>
+            </div>
+            {act.type === 'if_branch' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-3">
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold uppercase text-[var(--success)]">Then ({act.thenActions?.length || 0})</div>
+                  {act.thenActions?.length ? renderFlowActions(act.thenActions, depth + 1) : <div className="text-[11px] text-[var(--text-faint)] pl-3">No actions</div>}
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold uppercase text-[var(--text-faint)]">Else ({act.elseActions?.length || 0})</div>
+                  {act.elseActions?.length ? renderFlowActions(act.elseActions, depth + 1) : <div className="text-[11px] text-[var(--text-faint)] pl-3">No actions</div>}
+                </div>
+              </div>
+            )}
+            {(act.type === 'for_each_record' || act.type === 'repeat_n') && act.loopActions?.length ? (
+              <div className="pl-3 space-y-1">
+                <div className="text-[10px] font-bold uppercase text-[var(--accent)]">Loop body</div>
+                {renderFlowActions(act.loopActions, depth + 1)}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderDryRunModal = () => {
+    if (!dryRunAuto) return null;
+    const libRecs = dryRunAuto.libraryId ? recordsByLibrary?.[dryRunAuto.libraryId] || [] : [];
+    const libDef = dryRunAuto.libraryId ? libraries.find((l) => l.id === dryRunAuto.libraryId) : undefined;
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+        onClick={() => setDryRunAuto(null)}
+      >
+        <div
+          className="w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h4 className="text-[15px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                <FlaskConical className="w-4 h-4 text-[var(--accent)]" />
+                Dry Run: {dryRunAuto.name || 'Draft Automation'}
+              </h4>
+              <p className="text-[11.5px] text-[var(--text-muted)]">
+                Simulates trigger, conditions, expressions &amp; steps with zero database writes or webhooks.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDryRunAuto(null)}
+              className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {libDef && (
+            <div>
+              <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                Sample record ({libDef.name})
+              </label>
+              <select
+                value={dryRunRecordId}
+                onChange={(e) => setDryRunRecordId(e.target.value)}
+                className={SELECT_CLS}
+              >
+                <option value="">No record (empty context)</option>
+                {libRecs.slice(0, 50).map((r) => (
+                  <option key={r.__id} value={r.__id}>
+                    {summarizeRecordTitle(libDef, r) || r.__id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void executeDryRun()}
+              disabled={dryRunning}
+              className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {dryRunning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+              {dryRunning ? 'Simulating…' : 'Run Simulation'}
+            </button>
+          </div>
+
+          {dryRunResult && (
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                  Trace Result
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                    dryRunResult.status === 'error'
+                      ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                      : dryRunResult.status === 'skipped'
+                        ? 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                        : 'bg-[var(--success-soft)] text-[var(--success)]'
+                  }`}
+                >
+                  {dryRunResult.status}
+                </span>
+              </div>
+              <div className="text-[11.5px] text-[var(--text-muted)]">{dryRunResult.summary}</div>
+              {dryRunResult.steps && dryRunResult.steps.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {dryRunResult.steps.map((st, idx) => (
+                    <div
+                      key={st.id || idx}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 flex items-start justify-between gap-2 text-[11.5px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-[var(--text-primary)] flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono text-[10px] text-[var(--text-faint)] uppercase">
+                            [{st.phase}]
+                          </span>
+                          <span>{st.label}</span>
+                          {st.attempts && st.attempts > 1 && (
+                            <span className="text-[10px] text-[var(--text-faint)] font-mono">
+                              ({st.attempts} tries)
+                            </span>
+                          )}
+                        </div>
+                        {st.detail && (
+                          <div className="text-[11px] text-[var(--text-muted)] break-words mt-0.5">
+                            {st.detail}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold uppercase shrink-0 ${
+                          st.status === 'error'
+                            ? 'text-[var(--danger)]'
+                            : st.status === 'skipped'
+                              ? 'text-[var(--text-faint)]'
+                              : 'text-[var(--success)]'
+                        }`}
+                      >
+                        {st.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {dryRunResult.outputs && Object.keys(dryRunResult.outputs).length > 0 && (
+                <pre className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)] overflow-x-auto">
+                  {JSON.stringify(dryRunResult.outputs, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   /* ---------------------------------------------------------------------- */
   /* Responsive Vertical Step-by-Step Editor                                */
   /* ---------------------------------------------------------------------- */
@@ -1029,7 +1355,7 @@ export function AutomationsPanel({
 
     return (
       <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] overflow-hidden">
-        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-[15.5px] font-bold text-[var(--text-primary)] flex items-center gap-2">
               <Zap className="w-4 h-4 text-[var(--accent)] shrink-0" />
@@ -1041,15 +1367,105 @@ export function AutomationsPanel({
               Step-by-step builder with branching, loops, expressions, waits, notifications &amp; REST APIs.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setEditing(null)}
-            className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" /> Close
-          </button>
+          <div className="flex items-center gap-1.5 overflow-x-auto shrink-0">
+            <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setEditorMode('steps')}
+                className={`h-7 px-2 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  editorMode === 'steps'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <ListChecks className="w-3.5 h-3.5" /> Steps
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorMode('flow')}
+                className={`h-7 px-2 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  editorMode === 'flow'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <GitBranch className="w-3.5 h-3.5" /> Visual Flow
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => openDryRun(editing)}
+              className="h-8 px-2.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <FlaskConical className="w-3.5 h-3.5" /> Test
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" /> Close
+            </button>
+          </div>
         </div>
 
+        {editorMode === 'flow' ? (
+          <div className="p-4 sm:p-6 space-y-3">
+            <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-3.5 py-2.5">
+              <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--accent)]">
+                Trigger ({editing.scope})
+              </div>
+              <div className="text-[13px] font-semibold text-[var(--text-primary)] mt-0.5">
+                {selectedTriggerMeta?.label || editing.trigger}
+                {activeLib ? ` · ${activeLib.name}` : ''}
+                {editing.fieldKey ? `.${editing.fieldKey}` : ''}
+                {editing.triggerValue ? ` = "${editing.triggerValue}"` : ''}
+              </div>
+            </div>
+            <div className="flex justify-center text-[var(--text-faint)] text-[12px]">↓</div>
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+              <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                Conditions ({editing.conditions.length})
+              </div>
+              {editing.conditions.length === 0 ? (
+                <div className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                  Always run when trigger fires.
+                </div>
+              ) : (
+                <div className="mt-1 space-y-1">
+                  {editing.conditions.map((c) => (
+                    <div key={c.id} className="text-[12px] font-mono text-[var(--text-primary)]">
+                      {c.fieldKey || '?'} {c.op} {c.value || ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-center text-[var(--text-faint)] text-[12px]">↓</div>
+            <div className="space-y-2">
+              <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                Action Pipeline ({editing.actions.length})
+              </div>
+              {renderFlowActions(editing.actions)}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => openDryRun(editing)}
+                className="h-9 px-3 rounded-lg border border-[var(--border-default)] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FlaskConical className="w-3.5 h-3.5" /> Test / Dry Run
+              </button>
+              <button
+                type="button"
+                onClick={saveDraft}
+                className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13px] font-semibold cursor-pointer"
+              >
+                {isNew ? 'Create Automation' : 'Save Changes'}
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="divide-y divide-[var(--border-subtle)]">
           {STEPS.map((s) => {
             const active = step === s.num;
@@ -1789,6 +2205,8 @@ export function AutomationsPanel({
             );
           })}
         </div>
+        )}
+        {renderDryRunModal()}
       </div>
     );
   }
@@ -1809,11 +2227,23 @@ export function AutomationsPanel({
               Automate branching, loops, math/date expressions, waits, Email/SMS alerts, device notifications &amp; REST APIs.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setShowRecipes((v) => !v)}
+              className={`h-9 px-3 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                showRecipes
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Recipes
+            </button>
             <button
               type="button"
               onClick={() => setShowLogs((v) => !v)}
-              className={`h-9 px-3 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              className={`h-9 px-3 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 showLogs
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                   : 'border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -1825,12 +2255,41 @@ export function AutomationsPanel({
             <button
               type="button"
               onClick={startCreate}
-              className="h-9 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-9 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" /> New Automation
             </button>
           </div>
         </div>
+
+        {showRecipes && (
+          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-3.5 space-y-2.5">
+            <div className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              One-Click Starter Recipes
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {AUTOMATION_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setShowRecipes(false);
+                    startFromPreset(p.id);
+                  }}
+                  className="p-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    <span className="truncate">{p.name}</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1 line-clamp-2">
+                    {p.description}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Filter bar */}
         <div className="flex flex-wrap items-center gap-2">
@@ -1943,6 +2402,14 @@ export function AutomationsPanel({
                     </button>
                     <button
                       type="button"
+                      onClick={() => openDryRun(auto)}
+                      title="Test / Dry run (no changes saved)"
+                      className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <FlaskConical className="w-3 h-3" /> Test
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => triggerRun(auto)}
                       title="Run this macro now"
                       className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
@@ -2026,39 +2493,94 @@ export function AutomationsPanel({
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)] max-h-[320px] overflow-y-auto">
-              {logs.map((entry) => (
-                <div key={entry.id} className="px-4 py-2.5 space-y-1 text-[12px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {entry.automationName}
-                      </span>{' '}
-                      <span
-                        className={`font-semibold uppercase text-[10px] ${
-                          entry.status === 'success'
-                            ? 'text-[var(--success)]'
-                            : entry.status === 'error'
-                              ? 'text-[var(--danger)]'
-                              : 'text-[var(--text-faint)]'
-                        }`}
-                      >
-                        [{entry.status}]
+              {logs.map((entry) => {
+                const expanded = expandedLogIds.has(entry.id);
+                const hasTrace = Boolean(entry.steps && entry.steps.length > 0);
+                return (
+                  <div key={entry.id} className="px-4 py-2.5 space-y-1.5 text-[12px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {entry.automationName}
+                        </span>
+                        <span
+                          className={`font-semibold uppercase text-[10px] ${
+                            entry.status === 'success'
+                              ? 'text-[var(--success)]'
+                              : entry.status === 'error'
+                                ? 'text-[var(--danger)]'
+                                : 'text-[var(--text-faint)]'
+                          }`}
+                        >
+                          [{entry.status}]
+                        </span>
+                        {entry.dryRun && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[9.5px] font-bold uppercase">
+                            Dry run
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-[10.5px] text-[var(--text-faint)] shrink-0">
+                        {new Date(entry.at).toLocaleString()}
                       </span>
                     </div>
-                    <span className="font-mono text-[10.5px] text-[var(--text-faint)] shrink-0">
-                      {new Date(entry.at).toLocaleString()}
-                    </span>
+                    <div className="text-[11.5px] text-[var(--text-muted)] break-words">
+                      {entry.summary}
+                    </div>
+                    {hasTrace && (
+                      <button
+                        type="button"
+                        onClick={() => toggleLogExpanded(entry.id)}
+                        className="text-[11px] font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        {expanded ? 'Hide' : 'Show'} step trace ({entry.steps!.length})
+                      </button>
+                    )}
+                    {expanded && hasTrace && (
+                      <div className="space-y-1 pl-2 border-l-2 border-[var(--border-default)]">
+                        {entry.steps!.map((st, idx) => (
+                          <div
+                            key={st.id || idx}
+                            className="text-[11px] flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-mono text-[10px] uppercase text-[var(--text-faint)] mr-1">
+                                [{st.phase}]
+                              </span>
+                              <span className="font-medium text-[var(--text-primary)]">{st.label}</span>
+                              {st.attempts && st.attempts > 1 && (
+                                <span className="text-[10px] text-[var(--text-faint)] font-mono ml-1">
+                                  ({st.attempts}×)
+                                </span>
+                              )}
+                              {st.detail && (
+                                <div className="text-[10.5px] text-[var(--text-muted)]">{st.detail}</div>
+                              )}
+                            </div>
+                            <span
+                              className={`text-[9.5px] font-bold uppercase shrink-0 ${
+                                st.status === 'error'
+                                  ? 'text-[var(--danger)]'
+                                  : st.status === 'skipped'
+                                    ? 'text-[var(--text-faint)]'
+                                    : 'text-[var(--success)]'
+                              }`}
+                            >
+                              {st.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {entry.outputs && Object.keys(entry.outputs).length > 0 && (
+                      <pre className="p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)] overflow-x-auto">
+                        {JSON.stringify(entry.outputs, null, 2)}
+                      </pre>
+                    )}
                   </div>
-                  <div className="text-[11.5px] text-[var(--text-muted)] break-words">
-                    {entry.summary}
-                  </div>
-                  {entry.outputs && Object.keys(entry.outputs).length > 0 && (
-                    <pre className="p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)] overflow-x-auto">
-                      {JSON.stringify(entry.outputs, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2130,6 +2652,7 @@ export function AutomationsPanel({
           </div>
         </div>
       )}
+      {renderDryRunModal()}
     </div>
   );
 }

@@ -10,15 +10,18 @@ import {
   CheckCircle2,
   Cloud,
   Columns3,
+  FileSpreadsheet,
   FileText,
   GanttChart,
   Info,
   KeyRound,
   LayoutGrid,
+  Lock,
   Menu,
   Plus,
   RefreshCw,
   Table2,
+  Unlock,
   Users,
   Wrench,
   X,
@@ -92,6 +95,7 @@ import { renderFieldValueForPdf } from './utils/pdfLinks';
 import { FieldDesignerModal } from './components/FieldDesignerModal';
 import { NewLibraryModal } from './components/NewLibraryModal';
 import { LibraryChartsPanel, SavedChartDef } from './components/LibraryChartsPanel';
+import { ExcelWorkspaceView } from './components/ExcelWorkspaceView';
 import { DashboardView } from './components/DashboardView';
 import {
   ActivityEntry,
@@ -188,6 +192,7 @@ const VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> =
   { id: 'timeline', label: 'Timeline', icon: <GanttChart className="w-3.5 h-3.5" /> },
   { id: 'reports', label: 'Reports', icon: <FileText className="w-3.5 h-3.5" /> },
   { id: 'charts', label: 'Charts', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+  { id: 'excel', label: 'Excel', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
 ];
 
 export default function App() {
@@ -319,6 +324,8 @@ export default function App() {
   });
   const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getCachedDriveToken()));
   const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveSyncingLibraryId, setDriveSyncingLibraryId] = useState<string | null>(null);
+  const [viewLocked, setViewLocked] = useState(false);
   const [driveSyncStatus, setDriveSyncStatus] = useState<
     'idle' | 'syncing' | 'synced' | 'expired' | 'error'
   >('idle');
@@ -734,6 +741,32 @@ export default function App() {
       unsubRecords();
     };
   }, [fbAuthReady, fbUser, activeSharedId]);
+
+  // Live subscribe to active owned shared library so owner sees collaborator edits/adds/deletes in real time
+  useEffect(() => {
+    if (!fbAuthReady || !fbUser || activeSharedId || !activeLibraryId) return;
+    const safeId = toSafeFirestoreId(activeLibraryId);
+    if (!ownedSharedIds.has(safeId)) return;
+    const unsubOwnerRecords = subscribeSharedLibraryRecords(safeId, (rows) => {
+      setRecordsByLibrary((prev) => {
+        const current = prev[activeLibraryId] || [];
+        const unchanged =
+          current.length === rows.length &&
+          current.every((c, i) => {
+            const r = rows[i];
+            return r && c.__id === r.__id && JSON.stringify(c) === JSON.stringify(r);
+          });
+        if (unchanged) return prev;
+        const next = { ...prev, [activeLibraryId]: rows };
+        recordsByLibraryRef.current = next;
+        saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(next));
+        return next;
+      });
+    });
+    return () => {
+      unsubOwnerRecords();
+    };
+  }, [fbAuthReady, fbUser, activeSharedId, activeLibraryId, ownedSharedIds]);
 
   const sharedLibMeta = activeSharedId ? sharedMetaMap[activeSharedId] || null : null;
   const sharedLibRecords = useMemo(
@@ -1466,6 +1499,7 @@ export default function App() {
       return;
     }
     setDriveSyncing(true);
+    setDriveSyncingLibraryId(targetLibraryId || null);
     setDriveSyncStatus('syncing');
     setDriveError(null);
     try {
@@ -1505,6 +1539,7 @@ export default function App() {
       }
     } finally {
       setDriveSyncing(false);
+      setDriveSyncingLibraryId(null);
     }
   }, [isOnline, driveUserEmail, mergeAndPushWorkspace, persistPendingSync, showToast]);
 
@@ -3728,6 +3763,7 @@ export default function App() {
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           driveConnected={driveConnected}
           driveSyncing={driveSyncing}
+          driveSyncingLibraryId={driveSyncingLibraryId}
           driveSyncStatus={driveSyncStatus}
           driveLastSynced={driveLastSynced}
           pendingSync={pendingSync}
@@ -3937,6 +3973,19 @@ export default function App() {
                   })}
                   <button
                     type="button"
+                    onClick={() => setViewLocked((v) => !v)}
+                    title={viewLocked ? 'Unlock view interactions' : 'Lock view (scroll only — prevent accidental clicks/edits)'}
+                    aria-label={viewLocked ? 'Unlock view' : 'Lock view'}
+                    className={`h-7 px-2 rounded-md text-[12.5px] font-medium inline-flex items-center justify-center transition-all cursor-pointer ${
+                      viewLocked
+                        ? 'bg-[var(--warning-soft)] text-[var(--warning)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]/70'
+                    }`}
+                  >
+                    {viewLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setLibraryInfoOpen(true)}
                     title="Library info & storage size"
                     aria-label="Library info"
@@ -4077,6 +4126,20 @@ export default function App() {
                 ))}
                 <button
                   type="button"
+                  onClick={() => setViewLocked((v) => !v)}
+                  title={viewLocked ? 'Unlock view interactions' : 'Lock view (scroll only)'}
+                  aria-label={viewLocked ? 'Unlock view' : 'Lock view'}
+                  className={`h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                    viewLocked
+                      ? 'bg-[var(--warning-soft)] text-[var(--warning)]'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {viewLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  <span>{viewLocked ? 'Locked' : 'Lock'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setLibraryInfoOpen(true)}
                   title="Library info & storage size"
                   aria-label="Library info"
@@ -4087,8 +4150,69 @@ export default function App() {
                 </button>
               </div>
 
+              {viewLocked && activeView !== 'excel' && (
+                <div className="px-3 py-1.5 bg-[var(--warning-soft)] border-b border-[var(--warning)]/25 flex items-center justify-between gap-2 text-[11.5px] text-[var(--warning)] shrink-0">
+                  <span className="inline-flex items-center gap-1.5 font-medium truncate">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    View locked — scroll only, taps &amp; edits disabled
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setViewLocked(false)}
+                    className="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--warning)]/35 text-[var(--text-primary)] font-semibold text-[11px] shrink-0 cursor-pointer hover:bg-[var(--bg-hover)]"
+                  >
+                    Unlock
+                  </button>
+                </div>
+              )}
+
               {/* Active view content */}
-              <div className="flex-1 min-h-0 flex flex-col">
+              <div
+                className={`flex-1 min-h-0 flex flex-col ${viewLocked && activeView !== 'excel' ? 'select-none' : ''}`}
+                onClickCapture={
+                  viewLocked && activeView !== 'excel'
+                    ? (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                      }
+                    : undefined
+                }
+                onDoubleClickCapture={
+                  viewLocked && activeView !== 'excel'
+                    ? (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                      }
+                    : undefined
+                }
+                onSubmitCapture={
+                  viewLocked && activeView !== 'excel'
+                    ? (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                      }
+                    : undefined
+                }
+                onChangeCapture={
+                  viewLocked && activeView !== 'excel'
+                    ? (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                      }
+                    : undefined
+                }
+                onKeyDownCapture={
+                  viewLocked && activeView !== 'excel'
+                    ? (e) => {
+                        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) {
+                          return;
+                        }
+                        e.stopPropagation();
+                        e.preventDefault();
+                      }
+                    : undefined
+                }
+              >
                 {activeView === 'table' && (
                   <LibraryTableView
                     library={activeLibrary}
@@ -4314,6 +4438,14 @@ export default function App() {
                     }}
                     onOpenComments={() => setCommentsModalOpen(true)}
                     commentCount={activeLibraryCommentCount}
+                  />
+                )}
+
+                {activeView === 'excel' && (
+                  <ExcelWorkspaceView
+                    library={activeLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    onNotify={showToast}
                   />
                 )}
               </div>

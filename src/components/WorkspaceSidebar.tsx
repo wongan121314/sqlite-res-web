@@ -57,6 +57,7 @@ interface WorkspaceSidebarProps {
   onToggleDarkMode: () => void;
   driveConnected?: boolean;
   driveSyncing?: boolean;
+  driveSyncingLibraryId?: string | null;
   driveSyncStatus?: 'idle' | 'syncing' | 'synced' | 'expired' | 'error';
   driveLastSynced?: string | null;
   pendingSync?: PendingSyncState | null;
@@ -92,6 +93,7 @@ export function WorkspaceSidebar({
   onToggleDarkMode,
   driveConnected = false,
   driveSyncing = false,
+  driveSyncingLibraryId = null,
   driveSyncStatus = 'idle',
   driveLastSynced = null,
   pendingSync = null,
@@ -191,7 +193,13 @@ export function WorkspaceSidebar({
     return 'Local only (sync inactive)';
   }, [isOnline, pendingSync, driveConnected, driveSyncing, driveSyncStatus, driveLastSynced]);
 
-  const renderSyncIndicator = () => {
+  const isGlobalSyncing = (driveSyncing || driveSyncStatus === 'syncing') && !driveSyncingLibraryId;
+
+  const renderSyncIndicator = (forLibraryId?: string) => {
+    const isThisSyncing = forLibraryId
+      ? (driveSyncing || driveSyncStatus === 'syncing') &&
+        (!driveSyncingLibraryId || driveSyncingLibraryId === forLibraryId)
+      : isGlobalSyncing;
     if (!isOnline) {
       return (
         <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
@@ -200,15 +208,19 @@ export function WorkspaceSidebar({
       );
     }
     if (pendingSync) {
-      return (
-        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
-          <Cloud className="w-3 h-3 text-amber-500" />
-        </span>
-      );
+      const matchesTarget =
+        !forLibraryId || !pendingSync.targetLibraryId || pendingSync.targetLibraryId === forLibraryId;
+      if (matchesTarget) {
+        return (
+          <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+            <Cloud className="w-3 h-3 text-amber-500" />
+          </span>
+        );
+      }
     }
-    if (driveSyncing || driveSyncStatus === 'syncing') {
+    if (isThisSyncing) {
       return (
-        <span title={syncTooltip} aria-label={syncTooltip} className="shrink-0 inline-flex">
+        <span title={forLibraryId ? 'Syncing this library…' : syncTooltip} aria-label="Syncing" className="shrink-0 inline-flex">
           <Loader2 className="w-3 h-3 animate-spin text-[#1d5ce0] dark:text-[#4f8bff]" />
         </span>
       );
@@ -292,7 +304,7 @@ export function WorkspaceSidebar({
             aria-label="Shared with collaborators"
           />
         )}
-        {renderSyncIndicator()}
+        {renderSyncIndicator(lib.id)}
         <span className="text-[11px] font-mono tabular-nums text-[#667085] dark:text-[#64748b] shrink-0">
           {count}
         </span>

@@ -12,6 +12,7 @@ import {
   AutomationDef,
   AutomationLogEntry,
   AutomationScope,
+  AutomationStepTrace,
   AutomationTriggerType,
   CellValue,
   LibraryDef,
@@ -846,8 +847,20 @@ interface RunContext {
   outputs: Record<string, unknown>;
   stopped: boolean;
   notes: string[];
+  steps: AutomationStepTrace[];
   callbacks: AutomationCallbacks;
   depth: number;
+  dryRun?: boolean;
+  hasError?: boolean;
+}
+
+export interface ExecuteAutomationOptions {
+  dryRun?: boolean;
+  skipLog?: boolean;
+}
+
+function getActionLabel(type: AutomationActionType): string {
+  return AUTOMATION_ACTION_META.find((m) => m.type === type)?.label || type;
 }
 
 async function runActionList(
@@ -858,7 +871,67 @@ async function runActionList(
 ) {
   for (const action of actions) {
     if (ctx.stopped) return;
-    await executeSingleAction(action, lib, record, ctx);
+    await executeSingleActionWithRetry(action, lib, record, ctx);
+  }
+}
+
+async function executeSingleActionWithRetry(
+  action: AutomationAction,
+  lib: LibraryDef | undefined,
+  record: RecordRow | undefined,
+  ctx: RunContext
+) {
+  const maxRetries = Math.max(0, Math.min(3, Number(action.retryCount ?? 0)));
+  const retryDelayMs = Math.max(0, Math.min(10_000, Number(action.retryDelayMs ?? 500)));
+  const onErrorMode = action.onErrorMode || 'stop';
+  let attempts = 0;
+
+  while (attempts <= maxRetries) {
+    attempts += 1;
+    const beforeNotesLen = ctx.notes.length;
+    try {
+      await executeSingleAction(action, lib, record, ctx);
+      const lastNote = ctx.notes.slice(beforeNotesLen).join(' · ');
+      const wasSkipped = /^skipped/i.test(lastNote);
+      ctx.steps.push({
+        id: uid('st'),
+        phase: 'action',
+        label: getActionLabel(action.type),
+        status: ctx.dryRun ? (wasSkipped ? 'skipped' : 'simulated') : wasSkipped ? 'skipped' : 'passed',
+        detail: lastNote || 'Completed',
+        attempts,
+      });
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Action failed';
+      if (attempts <= maxRetries) {
+        if (!ctx.dryRun && retryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, retryDelayMs));
+        }
+        continue;
+      }
+      ctx.hasError = true;
+      ctx.notes.push(`${getActionLabel(action.type)} failed: ${msg}`);
+      ctx.steps.push({
+        id: uid('st'),
+        phase: 'action',
+        label: getActionLabel(action.type),
+        status: 'error',
+        detail: `${msg}${maxRetries > 0 ? ` (after ${attempts} attempt(s))` : ''}`,
+        attempts,
+      });
+      if (onErrorMode === 'notify') {
+        if (!ctx.dryRun) {
+          ctx.callbacks.notify(`Workflow step "${getActionLabel(action.type)}" failed: ${msg}`, 'warning');
+        }
+        return;
+      }
+      if (onErrorMode === 'continue') {
+        return;
+      }
+      ctx.stopped = true;
+      throw err;
+    }
   }
 }
 
@@ -868,7 +941,7 @@ async function executeSingleAction(
   record: RecordRow | undefined,
   ctx: RunContext
 ) {
-  const { callbacks, vars, outputs, notes } = ctx;
+  const { callbacks, vars, outputs, notes, dryRun } = ctx;
   switch (action.type) {
     case 'set_field_value': {
       const targetLibId = action.targetLibraryId || lib?.id;
@@ -901,8 +974,12 @@ async function executeSingleAction(
       } else {
         nextVal = interpolateTemplate(action.value || '', lib, fresh, vars);
       }
-      callbacks.updateRecordField(targetLibId, record.__id, action.fieldKey, nextVal);
-      notes.push(`Set ${action.fieldKey} → "${String(nextVal).slice(0, 32)}"`);
+      if (!dryRun) {
+        callbacks.updateRecordField(targetLibId, record.__id, action.fieldKey, nextVal);
+        notes.push(`Set ${action.fieldKey} → "${String(nextVal).slice(0, 32)}"`);
+      } else {
+        notes.push(`[Dry run] Would set ${action.fieldKey} → "${String(nextVal).slice(0, 32)}"`);
+      }
       break;
     }
     case 'set_variable': {
@@ -922,14 +999,23 @@ async function executeSingleAction(
           typeof vars[name] === 'object' && vars[name] !== null
             ? JSON.stringify(vars[name])
             : (vars[name] as CellValue);
-        callbacks.updateRecordField(action.targetLibraryId || lib!.id, record.__id, action.fieldKey, finalVal);
+        if (!dryRun) {
+          callbacks.updateRecordField(action.targetLibraryId || lib!.id, record.__id, action.fieldKey, finalVal);
+        }
       }
-      notes.push(`Computed {${name}} = ${String(vars[name]).slice(0, 28)}`);
+      notes.push(`${dryRun ? '[Dry run] ' : ''}Computed {${name}} = ${String(vars[name]).slice(0, 28)}`);
       break;
     }
     case 'if_branch': {
       const matched = action.condition ? evalCondition(action.condition, record, lib, vars) : false;
       notes.push(`IF → ${matched ? 'THEN' : 'ELSE'}`);
+      ctx.steps.push({
+        id: uid('st'),
+        phase: 'condition',
+        label: `IF ${action.condition?.fieldKey || '?'} ${action.condition?.op || 'eq'} ${action.condition?.value || ''}`.trim(),
+        status: matched ? 'passed' : 'skipped',
+        detail: matched ? 'Evaluated true — running THEN branch' : 'Evaluated false — running ELSE branch',
+      });
       if (matched && action.thenActions?.length) {
         await runActionList(action.thenActions, lib, record, ctx);
       } else if (!matched && action.elseActions?.length) {
@@ -941,8 +1027,9 @@ async function executeSingleAction(
       const loopLibId = action.targetLibraryId || lib?.id;
       if (!loopLibId || !action.loopActions?.length) return;
       const loopLib = callbacks.getLibraries().find((l) => l.id === loopLibId);
-      const rows = (callbacks.getRecords?.(loopLibId) || []).slice(0, 200);
-      notes.push(`Looping ${rows.length} record(s) in ${loopLib?.name || loopLibId}`);
+      const allRows = callbacks.getRecords?.(loopLibId) || [];
+      const rows = (dryRun ? allRows.slice(0, 3) : allRows.slice(0, 200));
+      notes.push(`${dryRun ? '[Dry run] ' : ''}Looping ${rows.length} of ${allRows.length} record(s) in ${loopLib?.name || loopLibId}`);
       for (let i = 0; i < rows.length; i++) {
         if (ctx.stopped) break;
         vars.loop_index = i;
@@ -952,9 +1039,9 @@ async function executeSingleAction(
       break;
     }
     case 'repeat_n': {
-      const count = Math.max(1, Math.min(100, Number(action.repeatCount || 1)));
+      const count = Math.max(1, Math.min(dryRun ? 3 : 100, Number(action.repeatCount || 1)));
       if (!action.loopActions?.length) return;
-      notes.push(`Repeat ×${count}`);
+      notes.push(`${dryRun ? '[Dry run] ' : ''}Repeat ×${count}${dryRun && (action.repeatCount || 1) > 3 ? ` (previewing 3 of ${action.repeatCount})` : ''}`);
       for (let i = 0; i < count; i++) {
         if (ctx.stopped) break;
         vars.loop_index = i;
@@ -968,8 +1055,12 @@ async function executeSingleAction(
       const unit = action.waitUnit || 'seconds';
       const rawMs = unit === 'minutes' ? amt * 60_000 : unit === 'seconds' ? amt * 1000 : amt;
       const ms = Math.min(60_000, rawMs);
-      notes.push(`Waited ${ms}ms`);
-      if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+      if (dryRun) {
+        notes.push(`[Dry run] Would wait ${ms}ms`);
+      } else {
+        notes.push(`Waited ${ms}ms`);
+        if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+      }
       break;
     }
     case 'stop_flow': {
@@ -1008,47 +1099,87 @@ async function executeSingleAction(
           );
         }
       }
-      callbacks.createRecord(targetLibId, vals);
-      notes.push(`Created record in ${targetLib?.name || targetLibId}`);
+      if (!dryRun) {
+        callbacks.createRecord(targetLibId, vals);
+        notes.push(`Created record in ${targetLib?.name || targetLibId}`);
+      } else {
+        notes.push(`[Dry run] Would create record in ${targetLib?.name || targetLibId}: ${JSON.stringify(vals).slice(0, 60)}`);
+      }
       break;
     }
     case 'duplicate_record': {
-      if (!lib || !record) return;
+      if (!lib || !record) {
+        notes.push('Skipped duplicate (no record)');
+        return;
+      }
       const copy: Record<string, CellValue> = {};
       Object.entries(record).forEach(([k, v]) => {
         if (!k.startsWith('__') && v !== undefined) copy[k] = v;
       });
-      callbacks.createRecord(lib.id, copy);
-      notes.push(`Duplicated record in ${lib.name}`);
+      if (!dryRun) {
+        callbacks.createRecord(lib.id, copy);
+        notes.push(`Duplicated record in ${lib.name}`);
+      } else {
+        notes.push(`[Dry run] Would duplicate record in ${lib.name}`);
+      }
       break;
     }
     case 'delete_record': {
-      if (!lib || !record?.__id) return;
-      callbacks.deleteRecord(lib.id, record.__id);
-      notes.push(`Deleted record from ${lib.name}`);
+      if (!lib || !record?.__id) {
+        notes.push('Skipped delete (no record)');
+        return;
+      }
+      if (!dryRun) {
+        callbacks.deleteRecord(lib.id, record.__id);
+        notes.push(`Deleted record from ${lib.name}`);
+      } else {
+        notes.push(`[Dry run] Would delete record from ${lib.name}`);
+      }
       break;
     }
     case 'favorite_record': {
-      if (!lib || !record?.__id) return;
-      callbacks.setFavorite(lib.id, record.__id, true);
-      notes.push('Added to Favorites');
+      if (!lib || !record?.__id) {
+        notes.push('Skipped favorite (no record)');
+        return;
+      }
+      if (!dryRun) {
+        callbacks.setFavorite(lib.id, record.__id, true);
+        notes.push('Added to Favorites');
+      } else {
+        notes.push('[Dry run] Would add record to Favorites');
+      }
       break;
     }
     case 'unfavorite_record': {
-      if (!lib || !record?.__id) return;
-      callbacks.setFavorite(lib.id, record.__id, false);
-      notes.push('Removed from Favorites');
+      if (!lib || !record?.__id) {
+        notes.push('Skipped unfavorite (no record)');
+        return;
+      }
+      if (!dryRun) {
+        callbacks.setFavorite(lib.id, record.__id, false);
+        notes.push('Removed from Favorites');
+      } else {
+        notes.push('[Dry run] Would remove record from Favorites');
+      }
       break;
     }
     case 'show_notification': {
       const msg = interpolateTemplate(action.message || action.value || 'Automation executed.', lib, record, vars);
-      callbacks.notify(msg, 'success');
-      notes.push(`Notified: "${msg.slice(0, 40)}"`);
+      if (!dryRun) {
+        callbacks.notify(msg, 'success');
+        notes.push(`Notified: "${msg.slice(0, 40)}"`);
+      } else {
+        notes.push(`[Dry run] Toast: "${msg.slice(0, 60)}"`);
+      }
       break;
     }
     case 'device_notification': {
       const title = interpolateTemplate(action.subject || 'Fieldbase Alert', lib, record, vars);
       const body = interpolateTemplate(action.body || action.message || action.value || '', lib, record, vars);
+      if (dryRun) {
+        notes.push(`[Dry run] Device alert: "${title}" — "${body.slice(0, 40)}"`);
+        break;
+      }
       try {
         if (typeof window !== 'undefined' && 'Notification' in window) {
           if (Notification.permission === 'granted') {
@@ -1080,6 +1211,10 @@ async function executeSingleAction(
         notes.push('Skipped Email (no recipient)');
         return;
       }
+      if (dryRun) {
+        notes.push(`[Dry run] Email → ${to} | Subject: "${subject.slice(0, 32)}"`);
+        break;
+      }
       const mailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
       if (typeof document !== 'undefined') {
         const a = document.createElement('a');
@@ -1103,6 +1238,10 @@ async function executeSingleAction(
         notes.push('Skipped SMS (no phone number)');
         return;
       }
+      if (dryRun) {
+        notes.push(`[Dry run] SMS → ${to}: "${body.slice(0, 40)}"`);
+        break;
+      }
       const smsUrl = `sms:${to}?body=${encodeURIComponent(body)}`;
       if (typeof document !== 'undefined') {
         const a = document.createElement('a');
@@ -1118,10 +1257,10 @@ async function executeSingleAction(
     }
     case 'copy_text': {
       const text = interpolateTemplate(action.value || action.message || '', lib, record, vars);
-      if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      if (!dryRun && text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(text).catch(() => undefined);
       }
-      notes.push(`Copied ${text.length} chars`);
+      notes.push(`${dryRun ? '[Dry run] Would copy' : 'Copied'} ${text.length} chars`);
       break;
     }
     case 'http_request': {
@@ -1130,6 +1269,13 @@ async function executeSingleAction(
       if (!url) {
         notes.push('Skipped REST API (missing URL)');
         return;
+      }
+      const varName = (action.responseVar || 'api_response').trim();
+      if (dryRun) {
+        vars[varName] = { simulated: true, url, method };
+        vars[`${varName}_status`] = 200;
+        notes.push(`[Dry run] Would call ${method} ${url}`);
+        break;
       }
       let headers: Record<string, string> = {};
       if (action.httpHeaders?.trim()) {
@@ -1145,8 +1291,13 @@ async function executeSingleAction(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url, method, headers, body }),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const json = (await res.json()) as { ok?: boolean; status?: number; data?: unknown; error?: string };
-      const varName = (action.responseVar || 'api_response').trim();
+      if (json.ok === false && json.error) {
+        throw new Error(json.error);
+      }
       vars[varName] = json.data ?? json;
       vars[`${varName}_status`] = json.status ?? res.status;
       if (action.fieldKey && record?.__id && (action.targetLibraryId || lib?.id)) {
@@ -1167,12 +1318,13 @@ async function executeSingleAction(
         target,
         { trigger: 'manual_macro', libraryId: lib?.id, record, inputs: { ...vars } },
         callbacks,
-        ctx.depth + 1
+        ctx.depth + 1,
+        { dryRun, skipLog: dryRun }
       );
       if (childLog.outputs) {
         Object.assign(vars, childLog.outputs);
       }
-      notes.push(`Ran macro "${target.name}"`);
+      notes.push(`${dryRun ? '[Dry run] ' : ''}Ran macro "${target.name}"`);
       break;
     }
   }
@@ -1182,9 +1334,12 @@ export async function executeAutomationAsync(
   automation: AutomationDef,
   event: AutomationEvent,
   callbacks: AutomationCallbacks,
-  depth = 0
+  depth = 0,
+  options?: ExecuteAutomationOptions
 ): Promise<AutomationLogEntry> {
   const at = new Date().toISOString();
+  const dryRun = Boolean(options?.dryRun);
+  const skipLog = Boolean(options?.skipLog);
   if (depth > 4) {
     const log: AutomationLogEntry = {
       id: uid('alog'),
@@ -1195,9 +1350,10 @@ export async function executeAutomationAsync(
       recordId: event.record?.__id,
       status: 'error',
       summary: 'Stopped to prevent nested macro loop (depth > 4).',
+      dryRun,
       at,
     };
-    callbacks.recordRun(automation.id, log);
+    if (!skipLog) callbacks.recordRun(automation.id, log);
     return log;
   }
 
@@ -1217,7 +1373,31 @@ export async function executeAutomationAsync(
     });
   }
 
-  if (!evaluateAutomationConditions(automation, record, lib, vars)) {
+  const steps: AutomationStepTrace[] = [
+    {
+      id: uid('st'),
+      phase: 'trigger',
+      label: AUTOMATION_TRIGGER_META.find((t) => t.type === event.trigger)?.label || event.trigger,
+      status: dryRun ? 'simulated' : 'passed',
+      detail: record ? `Record ${record.__id} in ${lib?.name || event.libraryId || 'workspace'}` : `Scope: ${automation.scope}`,
+    },
+  ];
+
+  const condMatched = evaluateAutomationConditions(automation, record, lib, vars);
+  if (automation.conditions?.length) {
+    automation.conditions.forEach((c) => {
+      const ok = evalCondition(c, record, lib, vars);
+      steps.push({
+        id: uid('st'),
+        phase: 'condition',
+        label: `${c.fieldKey} ${c.op} ${c.value ?? ''}`.trim(),
+        status: ok ? 'passed' : 'skipped',
+        detail: ok ? 'Matched' : 'Did not match',
+      });
+    });
+  }
+
+  if (!condMatched) {
     const log: AutomationLogEntry = {
       id: uid('alog'),
       automationId: automation.id,
@@ -1226,10 +1406,12 @@ export async function executeAutomationAsync(
       libraryId: lib?.id,
       recordId: record?.__id,
       status: 'skipped',
-      summary: 'Conditions did not match.',
+      summary: `${dryRun ? '[Dry run] ' : ''}Conditions did not match.`,
+      steps,
+      dryRun,
       at,
     };
-    callbacks.recordRun(automation.id, log);
+    if (!skipLog) callbacks.recordRun(automation.id, log);
     return log;
   }
 
@@ -1238,13 +1420,16 @@ export async function executeAutomationAsync(
     outputs: {},
     stopped: false,
     notes: [],
+    steps,
     callbacks,
     depth,
+    dryRun,
   };
   let status: AutomationLogEntry['status'] = 'success';
 
   try {
     await runActionList(automation.actions, lib, record, ctx);
+    if (ctx.hasError) status = 'error';
   } catch (err) {
     status = 'error';
     ctx.notes.push(err instanceof Error ? err.message : 'Action failed');
@@ -1258,11 +1443,16 @@ export async function executeAutomationAsync(
     libraryId: lib?.id,
     recordId: record?.__id,
     status,
-    summary: ctx.notes.length > 0 ? ctx.notes.join(' · ') : `Completed ${automation.actions.length} action(s).`,
+    summary:
+      ctx.notes.length > 0
+        ? ctx.notes.join(' · ')
+        : `${dryRun ? '[Dry run] ' : ''}Completed ${automation.actions.length} action(s).`,
     outputs: Object.keys(ctx.outputs).length > 0 ? ctx.outputs : undefined,
+    steps: ctx.steps,
+    dryRun,
     at,
   };
-  callbacks.recordRun(automation.id, log);
+  if (!skipLog) callbacks.recordRun(automation.id, log);
   return log;
 }
 
@@ -1372,12 +1562,81 @@ export const AUTOMATION_PRESETS: AutomationPreset[] = [
   },
   {
     id: 'stamp_date_macro',
-    name: 'Daily Workspace Check-in',
-    description: 'Runs once per day when you open Fieldbase to display a daily status reminder.',
+    name: 'Daily Digest',
+    description: 'Runs once per day when you open Fieldbase to display a daily status digest.',
     scope: 'global',
     trigger: 'scheduled_daily',
     actions: [
-      { id: 'act_1', type: 'show_notification', message: 'Good day! Check your overdue reminders for {today}.' },
+      { id: 'act_1', type: 'device_notification', subject: 'Daily Digest ({today})', body: 'Review your active items and overdue reminders for {today}.' },
+      { id: 'act_2', type: 'show_notification', message: 'Daily digest ready for {today}.' },
+    ],
+  },
+  {
+    id: 'overdue_reminder',
+    name: 'Overdue Reminder',
+    description: 'Loops through library records daily and alerts you when an item due date is past today.',
+    scope: 'library',
+    trigger: 'scheduled_daily',
+    actions: [
+      {
+        id: 'act_1',
+        type: 'for_each_record',
+        loopActions: [
+          {
+            id: 'if_overdue',
+            type: 'if_branch',
+            condition: { id: 'c_od', fieldKey: 'due_date', op: 'lt', value: '{today}' },
+            thenActions: [
+              { id: 'n_od', type: 'show_notification', message: 'Overdue item in {library_name} (due {due_date})' },
+            ],
+            elseActions: [],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'auto_status_advance',
+    name: 'Auto-Status Advance',
+    description: 'When a record is updated, automatically stamps the updated date and notifies on completion.',
+    scope: 'library',
+    trigger: 'record_updated',
+    actions: [
+      {
+        id: 'if_done',
+        type: 'if_branch',
+        condition: { id: 'c_st', fieldKey: 'status', op: 'eq', value: 'Done' },
+        thenActions: [
+          { id: 'fav_1', type: 'favorite_record' },
+          { id: 'toast_1', type: 'show_notification', message: 'Marked complete in {library_name} on {today}!' },
+        ],
+        elseActions: [
+          { id: 'toast_2', type: 'show_notification', message: 'Updated record in {library_name}.' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'webhook_summary',
+    name: 'Webhook Summary',
+    description: 'Sends a summary JSON payload to an external REST webhook with automatic retry on failure.',
+    scope: 'library',
+    trigger: 'manual_macro',
+    actions: [
+      {
+        id: 'act_wh',
+        type: 'http_request',
+        httpMethod: 'POST',
+        httpUrl: 'https://httpbin.org/post',
+        httpHeaders: '{"Content-Type":"application/json"}',
+        httpBody: '{"library":"{library_name}","recordId":"{record_id}","date":"{today}"}',
+        responseVar: 'api_res',
+        retryCount: 2,
+        retryDelayMs: 600,
+        onErrorMode: 'notify',
+      },
+      { id: 'act_out', type: 'return_output', outputKey: 'status', expression: '{api_res_status}' },
+      { id: 'act_n', type: 'show_notification', message: 'Webhook summary sent (HTTP {api_res_status})' },
     ],
   },
 ];

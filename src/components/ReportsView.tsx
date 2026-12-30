@@ -80,6 +80,22 @@ export interface ReportImageAsset {
   placement: 'header' | 'footer';
 }
 
+export type ReportPageSize = 'A4' | 'A3' | 'A5' | 'Letter' | 'Legal' | 'Tabloid';
+
+export const REPORT_PAGE_SIZES: Array<{ id: ReportPageSize; label: string; portraitPx: number; landscapePx: number }> = [
+  { id: 'A4', label: 'A4 (210 × 297 mm)', portraitPx: 794, landscapePx: 1123 },
+  { id: 'A3', label: 'A3 (297 × 420 mm)', portraitPx: 1123, landscapePx: 1587 },
+  { id: 'A5', label: 'A5 (148 × 210 mm)', portraitPx: 559, landscapePx: 794 },
+  { id: 'Letter', label: 'Letter (8.5 × 11 in)', portraitPx: 816, landscapePx: 1056 },
+  { id: 'Legal', label: 'Legal (8.5 × 14 in)', portraitPx: 816, landscapePx: 1344 },
+  { id: 'Tabloid', label: 'Tabloid (11 × 17 in)', portraitPx: 1056, landscapePx: 1632 },
+];
+
+function getPageMaxWidth(pageSize: ReportPageSize | undefined, orientation: 'portrait' | 'landscape'): string {
+  const def = REPORT_PAGE_SIZES.find((p) => p.id === (pageSize || 'A4')) || REPORT_PAGE_SIZES[0];
+  return `${orientation === 'landscape' ? def.landscapePx : def.portraitPx}px`;
+}
+
 export interface ReportTemplate {
   id: string;
   name: string;
@@ -88,6 +104,7 @@ export interface ReportTemplate {
   mode?: ReportDesignMode;
   layout: ReportLayoutMode;
   orientation: 'portrait' | 'landscape';
+  pageSize?: ReportPageSize;
   density: 'compact' | 'normal' | 'spacious';
   accentColor: string;
   selectedFieldKeys: string[];
@@ -168,6 +185,7 @@ function createDefaultReport(library: LibraryDef): ReportTemplate {
     mode: 'visual',
     layout: 'tabular',
     orientation: initialKeys.length > 5 ? 'landscape' : 'portrait',
+    pageSize: 'A4',
     density: 'normal',
     accentColor: library.color || '#1d5ce0',
     selectedFieldKeys: initialKeys.length > 0 ? initialKeys : dataFields.slice(0, 6).map((f) => f.key),
@@ -765,6 +783,7 @@ export function ReportsView({
         reportSubtitle: activeReport.subtitle || '',
         accentColor: activeReport.accentColor,
         orientation: activeReport.orientation,
+        pageSize: activeReport.pageSize || 'A4',
         scopeLabel:
           scopeMode === 'selected' && hasIncomingSelection
             ? `Selected (${scopedRecords.length})`
@@ -846,7 +865,8 @@ export function ReportsView({
       styleEl.id = styleId;
       document.head.appendChild(styleEl);
     }
-    styleEl.textContent = `@page { size: ${activeReport.orientation}; margin: 12mm; }`;
+    const pageSize = activeReport.pageSize || 'A4';
+    styleEl.textContent = `@page { size: ${pageSize} ${activeReport.orientation}; margin: 12mm; }`;
     document.body.classList.add('fb-printing-report');
     setIsPrinting(true);
 
@@ -880,6 +900,7 @@ export function ReportsView({
           reportSubtitle: activeReport.subtitle || '',
           accentColor: activeReport.accentColor,
           orientation: activeReport.orientation,
+          pageSize: activeReport.pageSize || 'A4',
           scopeLabel:
             scopeMode === 'selected' && hasIncomingSelection
               ? `Selected (${scopedRecords.length})`
@@ -1007,7 +1028,7 @@ export function ReportsView({
           : '';
 
       html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeReport.title)}</title>
-<style>@page{size:${activeReport.orientation};margin:12mm;}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;margin:0;padding:24px;line-height:1.4;}a{color:#1d5ce0;text-decoration:underline;}</style>
+<style>@page{size:${activeReport.pageSize || 'A4'} ${activeReport.orientation};margin:12mm;}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;margin:0;padding:24px;line-height:1.4;}a{color:#1d5ce0;text-decoration:underline;}</style>
 </head><body>
 ${renderPlacementImgsHtml('header')}
 <header style="border-bottom:3px solid ${escapeHtml(activeReport.accentColor)};padding-bottom:10px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:flex-end;gap:16px;">
@@ -2075,6 +2096,27 @@ ${renderPlacementImgsHtml('footer')}
                         </div>
                       </div>
 
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
+                          Page size (PDF / Print)
+                        </label>
+                        <select
+                          value={activeReport.pageSize || 'A4'}
+                          onChange={(e) =>
+                            updateReport({
+                              pageSize: e.target.value as ReportPageSize,
+                            })
+                          }
+                          className={inputCls}
+                        >
+                          {REPORT_PAGE_SIZES.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="block text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
@@ -2457,6 +2499,26 @@ ${renderPlacementImgsHtml('footer')}
                           </select>
                         </div>
                       </div>
+                      <div className="flex items-center gap-2">
+                        <label className="text-[10px] font-medium text-[var(--text-muted)] shrink-0">
+                          Page size
+                        </label>
+                        <select
+                          value={activeReport.pageSize || 'A4'}
+                          onChange={(e) =>
+                            updateReport({
+                              pageSize: e.target.value as ReportPageSize,
+                            })
+                          }
+                          className="flex-1 min-w-0 h-7 px-1.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px]"
+                        >
+                          {REPORT_PAGE_SIZES.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
                       <textarea
                         ref={htmlTextareaRef}
@@ -2570,6 +2632,7 @@ ${renderPlacementImgsHtml('footer')}
             <FileText className="w-3.5 h-3.5" />
             <span>
               {activeMode === 'custom' ? 'Sandboxed Custom HTML/CSS Preview' : 'Print Preview'} ·{' '}
+              {activeReport.pageSize || 'A4'} ·{' '}
               {activeReport.orientation === 'landscape' ? 'Landscape' : 'Portrait'} ·{' '}
               {filteredSortedRows.length} record{filteredSortedRows.length === 1 ? '' : 's'} · Clickable links enabled
             </span>
@@ -2579,7 +2642,7 @@ ${renderPlacementImgsHtml('footer')}
             <div
               className="mx-auto w-full bg-white shadow-xl rounded-md border border-slate-200 overflow-hidden"
               style={{
-                maxWidth: activeReport.orientation === 'landscape' ? '1060px' : '794px',
+                maxWidth: getPageMaxWidth(activeReport.pageSize, activeReport.orientation),
               }}
             >
               <iframe
@@ -2593,7 +2656,7 @@ ${renderPlacementImgsHtml('footer')}
             <div
               className="mx-auto w-full bg-white shadow-xl rounded-md border border-slate-200 p-4 sm:p-8 overflow-x-auto h-fit"
               style={{
-                maxWidth: activeReport.orientation === 'landscape' ? '1060px' : '794px',
+                maxWidth: getPageMaxWidth(activeReport.pageSize, activeReport.orientation),
               }}
             >
               {renderPaperContent()}

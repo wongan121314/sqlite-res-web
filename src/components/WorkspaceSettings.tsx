@@ -1068,6 +1068,7 @@ export function WorkspaceSettings({
             automations={automations}
             logs={automationLogs}
             libraries={libraries}
+            recordsByLibrary={records}
             onCreateAutomation={(a) => onCreateAutomation?.(a)}
             onUpdateAutomation={(a) => onUpdateAutomation?.(a)}
             onDeleteAutomation={(id) => onDeleteAutomation?.(id)}

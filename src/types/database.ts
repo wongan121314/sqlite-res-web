@@ -132,7 +132,7 @@ export type LibraryIconName =
   | 'leaf'
   | 'database';
 
-export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'reports' | 'charts';
+export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'reports' | 'charts' | 'excel';
 
 export interface LayoutContainerStyle {
   bgColor?: string;
@@ -1608,6 +1608,10 @@ export interface AutomationAction {
   // Waits
   waitAmount?: number;
   waitUnit?: 'ms' | 'seconds' | 'minutes';
+  // Error handling / retry
+  onErrorMode?: 'stop' | 'continue' | 'notify';
+  retryCount?: number;
+  retryDelayMs?: number;
   // Email / SMS / Device notification
   toField?: string;
   subject?: string;
@@ -1646,6 +1650,15 @@ export interface AutomationDef {
   updatedAt: string;
 }
 
+export interface AutomationStepTrace {
+  id: string;
+  phase: 'trigger' | 'condition' | 'action';
+  label: string;
+  status: 'passed' | 'skipped' | 'error' | 'simulated';
+  detail?: string;
+  attempts?: number;
+}
+
 export interface AutomationLogEntry {
   id: string;
   automationId: string;
@@ -1656,6 +1669,8 @@ export interface AutomationLogEntry {
   status: 'success' | 'skipped' | 'error';
   summary: string;
   outputs?: Record<string, unknown>;
+  steps?: AutomationStepTrace[];
+  dryRun?: boolean;
   at: string;
 }
 
