@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -12,9 +12,12 @@ import {
   ArrowUpZA,
   Bold,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
   Columns3,
+  Copy,
   Download,
   Eraser,
   Eye,
@@ -34,6 +37,7 @@ import {
   Rows3,
   Scissors,
   Search,
+  Share2,
   Sigma,
   Sparkles,
   Strikethrough,
@@ -42,6 +46,8 @@ import {
   Undo2,
   WrapText,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   CellValue,
@@ -333,6 +339,103 @@ function shouldInsertRefOnClick(draft: string, caret: number): boolean {
   if (!before) return false;
   const last = before[before.length - 1];
   return ['=', '(', ',', ';', '+', '-', '*', '/', '^', '&', ':', '<', '>'].includes(last);
+}
+
+type FillDirection = 'down' | 'up' | 'right' | 'left' | null;
+
+function getFillDirection(src: CellRange, targetR: number, targetC: number): FillDirection {
+  const down = Math.max(0, targetR - src.r2);
+  const up = Math.max(0, src.r1 - targetR);
+  const right = Math.max(0, targetC - src.c2);
+  const left = Math.max(0, src.c1 - targetC);
+  const max = Math.max(down, up, right, left);
+  if (max === 0) return null;
+  if (down === max) return 'down';
+  if (right === max) return 'right';
+  if (up === max) return 'up';
+  return 'left';
+}
+
+const WEEKDAYS_SHORT = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const WEEKDAYS_LONG = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTHS_SHORT = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTHS_LONG = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+
+function matchCase(source: string, target: string): string {
+  if (source === source.toUpperCase()) return target.toUpperCase();
+  if (source[0] && source[0] === source[0].toUpperCase()) {
+    return target[0].toUpperCase() + target.slice(1);
+  }
+  return target;
+}
+
+function generateSeriesValue(
+  srcVals: string[],
+  stepOffset: number,
+  sign: 1 | -1
+): string | null {
+  const len = srcVals.length;
+  if (!len) return null;
+  const edgeVal = sign === 1 ? srcVals[len - 1] : srcVals[0];
+  const trimmed = edgeVal.trim();
+  if (!trimmed || trimmed.startsWith('=')) return null;
+
+  // Linear numeric sequence (2+ numeric source cells)
+  if (len >= 2) {
+    const nums = srcVals.map((v) => (v.startsWith('=') ? null : parseNumeric(v)));
+    if (nums.every((n) => n !== null)) {
+      const nList = nums as number[];
+      const step = nList[nList.length - 1] - nList[nList.length - 2];
+      const base = sign === 1 ? nList[nList.length - 1] : nList[0];
+      return String(Number((base + sign * step * stepOffset).toFixed(6)));
+    }
+  }
+
+  // ISO Date sequence (YYYY-MM-DD)
+  const isoRe = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const isoMatch = isoRe.exec(trimmed);
+  if (isoMatch) {
+    let dayStep = 1;
+    if (len >= 2) {
+      const dA = Date.parse(srcVals[len - 2].trim());
+      const dB = Date.parse(srcVals[len - 1].trim());
+      if (Number.isFinite(dA) && Number.isFinite(dB)) {
+        const diffDays = Math.round((dB - dA) / 86400000);
+        if (diffDays !== 0) dayStep = diffDays;
+      }
+    }
+    const baseDate = new Date(Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])));
+    baseDate.setUTCDate(baseDate.getUTCDate() + sign * dayStep * stepOffset);
+    const y = baseDate.getUTCFullYear();
+    const m = String(baseDate.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(baseDate.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // Weekday / Month names (single cell or sequence)
+  const lower = trimmed.toLowerCase();
+  const lists = [WEEKDAYS_SHORT, WEEKDAYS_LONG, MONTHS_SHORT, MONTHS_LONG];
+  for (const list of lists) {
+    const idx = list.indexOf(lower);
+    if (idx !== -1) {
+      const nextIdx = ((idx + sign * stepOffset) % list.length + list.length) % list.length;
+      return matchCase(trimmed, list[nextIdx]);
+    }
+  }
+
+  // Text ending in a number (e.g. "Item 1" -> "Item 2", "INV-001" -> "INV-002")
+  const textNumMatch = /^(.*?)(\d+)$/.exec(edgeVal);
+  if (textNumMatch && len === 1) {
+    const [, prefix, digits] = textNumMatch;
+    const nextNum = Math.max(0, parseInt(digits, 10) + sign * stepOffset);
+    const padded = String(nextNum).padStart(digits.length, '0');
+    return `${prefix}${padded}`;
+  }
+
+  return null;
 }
 
 function buildInitialSheet(library: LibraryDef, records: RecordRow[]): SheetState {
@@ -978,8 +1081,11 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
 
   const [anchor, setAnchor] = useState<CellCoord>({ r: 0, c: 0 });
   const [focus, setFocus] = useState<CellCoord>({ r: 0, c: 0 });
-  const [rangeSelectMode, setRangeSelectMode] = useState(false); // mobile-friendly multi-select toggle
+  const [extraCells, setExtraCells] = useState<Set<string>>(() => new Set());
+  const [rangeSelectMode, setRangeSelectMode] = useState(false); // mobile-friendly range toggle
+  const [multiSelectMode, setMultiSelectMode] = useState(false); // mobile-friendly Ctrl+Click toggle
   const [draggingSel, setDraggingSel] = useState(false);
+  const [zoom, setZoom] = useState(1);
 
   const [editing, setEditing] = useState<{ r: number; c: number; draft: string } | null>(null);
   const [editCaret, setEditCaret] = useState(0);
@@ -995,10 +1101,14 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
   const [replaceQuery, setReplaceQuery] = useState('');
   const [findIdx, setFindIdx] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareFormat, setShareFormat] = useState<'tsv' | 'csv' | 'markdown'>('tsv');
+  const [shareScope, setShareScope] = useState<'selection' | 'sheet'>('selection');
+  const [shareCopied, setShareCopied] = useState(false);
   const [copiedText, setCopiedText] = useState('');
   const [renamingColId, setRenamingColId] = useState<string | null>(null);
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; anchorY?: number } | null>(null);
   const [fillDragging, setFillDragging] = useState<{ targetR: number; targetC: number } | null>(null);
   const [resizingCol, setResizingCol] = useState<{
     colId: string;
@@ -1015,6 +1125,16 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
   const cellInputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const fillDraggingRef = useRef<{ targetR: number; targetC: number } | null>(null);
+
+  const adjustZoom = useCallback((next: number) => {
+    setZoom(Math.round(Math.max(0.5, Math.min(2, next)) * 100) / 100);
+  }, []);
+
+  const scrollGridBy = useCallback((dx: number, dy = 0) => {
+    gridContainerRef.current?.scrollBy({ left: dx, top: dy, behavior: 'smooth' });
+  }, []);
 
   // Reset if user switches to a completely different library
   const prevLibIdRef = useRef(library.id);
@@ -1027,6 +1147,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       setRedoStack([]);
       setAnchor({ r: 0, c: 0 });
       setFocus({ r: 0, c: 0 });
+      setExtraCells(new Set());
       setEditing(null);
       setFilterText('');
       setSortState(null);
@@ -1034,12 +1155,49 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     }
   }, [library, records]);
 
+  // Ctrl/Cmd + Wheel zoom inside grid
+  useEffect(() => {
+    const el = gridContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        setZoom((z) => {
+          const delta = e.deltaY < 0 ? 0.1 : -0.1;
+          return Math.round(Math.max(0.5, Math.min(2, z + delta)) * 100) / 100;
+        });
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
   // Close context menu on outside click
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
+  }, [contextMenu]);
+
+  // Smart clamp & upward auto-flip for context menu so bottom items are never cut off
+  useLayoutEffect(() => {
+    if (!contextMenu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const pad = 8;
+    let nextX = contextMenu.x;
+    let nextY = contextMenu.y;
+    if (nextX + rect.width > window.innerWidth - pad) {
+      nextX = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (nextY + rect.height > window.innerHeight - pad) {
+      const anchorY = contextMenu.anchorY ?? contextMenu.y;
+      const flipped = anchorY - rect.height;
+      nextY = flipped >= pad ? flipped : Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    if (Math.abs(nextX - contextMenu.x) > 1 || Math.abs(nextY - contextMenu.y) > 1) {
+      setContextMenu((prev) => (prev ? { ...prev, x: nextX, y: nextY } : null));
+    }
   }, [contextMenu]);
 
   // Pointer listeners for column & row resizing
@@ -1310,27 +1468,56 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     return hits;
   }, [findOpen, findQuery, rows, cols, evalCache]);
 
-  // Live selection statistics (SUM, AVG, MIN, MAX, COUNT)
+  // Resolve all currently selected coordinates (supports Ctrl/Cmd non-contiguous selection)
+  const getSelectedCoords = useCallback((): CellCoord[] => {
+    if (extraCells.size > 0) {
+      const coords: CellCoord[] = [];
+      extraCells.forEach((key) => {
+        const [rs, cs] = key.split(':');
+        const r = parseInt(rs, 10);
+        const c = parseInt(cs, 10);
+        if (r >= 0 && r < rows.length && c >= 0 && c < cols.length) {
+          coords.push({ r, c });
+        }
+      });
+      coords.sort((a, b) => a.r - b.r || a.c - b.c);
+      return coords;
+    }
+    const coords: CellCoord[] = [];
+    for (let r = selRange.r1; r <= selRange.r2; r += 1) {
+      for (let c = selRange.c1; c <= selRange.c2; c += 1) {
+        if (r >= 0 && r < rows.length && c >= 0 && c < cols.length) {
+          coords.push({ r, c });
+        }
+      }
+    }
+    return coords;
+  }, [extraCells, selRange, rows.length, cols.length]);
+
+  const isCellSelected = useCallback(
+    (r: number, c: number) =>
+      extraCells.size > 0 ? extraCells.has(`${r}:${c}`) : isInRange(r, c, selRange),
+    [extraCells, selRange]
+  );
+
+  // Live selection statistics (SUM, AVG, MIN, MAX, COUNT) across contiguous or Ctrl multi-select
   const selectionStats = useMemo(() => {
-    const cellCount = (selRange.r2 - selRange.r1 + 1) * (selRange.c2 - selRange.c1 + 1);
-    if (cellCount <= 1) return null;
+    const coords = getSelectedCoords();
+    if (coords.length <= 1) return null;
     const nums: number[] = [];
     let nonEmpty = 0;
-    for (let r = selRange.r1; r <= selRange.r2; r += 1) {
+    for (const { r, c } of coords) {
       const row = rows[r];
-      if (!row) continue;
-      for (let c = selRange.c1; c <= selRange.c2; c += 1) {
-        const col = cols[c];
-        if (!col) continue;
-        const v = evalCache.get(cellKey(row.id, col.id)) ?? row.cells[col.id] ?? '';
-        if (String(v).trim() !== '') nonEmpty += 1;
-        const n = parseNumeric(v);
-        if (n !== null) nums.push(n);
-      }
+      const col = cols[c];
+      if (!row || !col) continue;
+      const v = evalCache.get(cellKey(row.id, col.id)) ?? row.cells[col.id] ?? '';
+      if (String(v).trim() !== '') nonEmpty += 1;
+      const n = parseNumeric(v);
+      if (n !== null) nums.push(n);
     }
     const sum = nums.reduce((a, b) => a + b, 0);
     return {
-      cellCount,
+      cellCount: coords.length,
       nonEmpty,
       numCount: nums.length,
       sum,
@@ -1338,14 +1525,24 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       min: nums.length ? Math.min(...nums) : 0,
       max: nums.length ? Math.max(...nums) : 0,
     };
-  }, [selRange, rows, cols, evalCache]);
+  }, [getSelectedCoords, rows, cols, evalCache]);
 
   const activeRow = rows[anchor.r];
   const activeCol = cols[anchor.c];
   const activeKey = activeRow && activeCol ? cellKey(activeRow.id, activeCol.id) : '';
   const activeFmt = activeKey ? formats[activeKey] || {} : {};
   const activeRawValue = activeRow && activeCol ? activeRow.cells[activeCol.id] ?? '' : '';
-  const activeRefLabel = formatRangeLabel(selRange);
+  const activeRefLabel = useMemo(() => {
+    if (extraCells.size > 1) {
+      const coords = getSelectedCoords();
+      const firstTwo = coords
+        .slice(0, 2)
+        .map((pt) => `${colIndexToLetter(pt.c)}${pt.r + 1}`)
+        .join(', ');
+      return coords.length > 2 ? `${firstTwo} (+${coords.length - 2})` : firstTwo;
+    }
+    return formatRangeLabel(selRange);
+  }, [extraCells.size, getSelectedCoords, selRange]);
 
   const setCellRaw = useCallback(
     (rIdx: number, cIdx: number, value: string) => {
@@ -1412,50 +1609,54 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
 
   const applyFormatToSelection = useCallback(
     (patch: Partial<CellFormat> | 'clear') => {
+      const coords = getSelectedCoords();
       updateActiveSheet((s) => {
         const nextFormats = { ...s.formats };
-        for (let r = selRange.r1; r <= selRange.r2; r += 1) {
+        for (const { r, c } of coords) {
           const row = s.rows[r];
-          if (!row) continue;
-          for (let c = selRange.c1; c <= selRange.c2; c += 1) {
-            const col = s.cols[c];
-            if (!col) continue;
-            const k = cellKey(row.id, col.id);
-            if (patch === 'clear') {
-              delete nextFormats[k];
-            } else {
-              nextFormats[k] = { ...(nextFormats[k] || {}), ...patch };
-            }
+          const col = s.cols[c];
+          if (!row || !col) continue;
+          const k = cellKey(row.id, col.id);
+          if (patch === 'clear') {
+            delete nextFormats[k];
+          } else {
+            nextFormats[k] = { ...(nextFormats[k] || {}), ...patch };
           }
         }
         return { ...s, formats: nextFormats };
       });
     },
-    [selRange, updateActiveSheet]
+    [getSelectedCoords, updateActiveSheet]
   );
 
   const clearSelectionContents = useCallback(() => {
+    const coords = getSelectedCoords();
     updateActiveSheet((s) => {
       const nextRows = [...s.rows];
-      for (let r = selRange.r1; r <= selRange.r2; r += 1) {
-        if (!nextRows[r]) continue;
+      const byRow = new Map<number, number[]>();
+      for (const pt of coords) {
+        const list = byRow.get(pt.r) || [];
+        list.push(pt.c);
+        byRow.set(pt.r, list);
+      }
+      byRow.forEach((colIdxs, r) => {
+        if (!nextRows[r]) return;
         const cells = { ...nextRows[r].cells };
-        for (let c = selRange.c1; c <= selRange.c2; c += 1) {
+        colIdxs.forEach((c) => {
           const col = s.cols[c];
           if (col) cells[col.id] = '';
-        }
+        });
         nextRows[r] = { ...nextRows[r], cells };
-      }
+      });
       return { ...s, rows: nextRows };
     });
-  }, [selRange, updateActiveSheet]);
+  }, [getSelectedCoords, updateActiveSheet]);
 
   const applyFillHandle = useCallback(
     (targetR: number, targetC: number) => {
       const srcRange = selRange;
-      const fillDown = targetR > srcRange.r2;
-      const fillRight = !fillDown && targetC > srcRange.c2;
-      if (!fillDown && !fillRight) return;
+      const dir = getFillDirection(srcRange, targetR, targetC);
+      if (!dir) return;
 
       updateActiveSheet((s) => {
         const nextRows = [...s.rows];
@@ -1463,21 +1664,14 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
         const srcH = srcRange.r2 - srcRange.r1 + 1;
         const srcW = srcRange.c2 - srcRange.c1 + 1;
 
-        if (fillDown) {
+        if (dir === 'down') {
           for (let c = srcRange.c1; c <= srcRange.c2; c += 1) {
             const colId = nextCols[c]?.id;
             if (!colId) continue;
-            const srcVals = [];
+            const srcVals: string[] = [];
             for (let r = srcRange.r1; r <= srcRange.r2; r += 1) {
               srcVals.push(nextRows[r]?.cells[colId] ?? '');
             }
-            const srcNums = srcVals.map((v) => (v.startsWith('=') ? null : parseNumeric(v)));
-            const isLinearSeries =
-              srcVals.length >= 2 && srcNums.every((n) => n !== null);
-            const step = isLinearSeries
-              ? (srcNums[srcNums.length - 1] as number) - (srcNums[srcNums.length - 2] as number)
-              : 0;
-
             for (let r = srcRange.r2 + 1; r <= targetR; r += 1) {
               if (!nextRows[r]) continue;
               const offset = r - srcRange.r2;
@@ -1486,9 +1680,9 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
               let nextVal = baseVal;
               if (baseVal.startsWith('=')) {
                 nextVal = shiftFormulaRefs(baseVal, r - (srcRange.r1 + srcIdx), 0);
-              } else if (isLinearSeries) {
-                const lastNum = srcNums[srcNums.length - 1] as number;
-                nextVal = String(Number((lastNum + step * offset).toFixed(6)));
+              } else {
+                const seriesVal = generateSeriesValue(srcVals, offset, 1);
+                if (seriesVal !== null) nextVal = seriesVal;
               }
               nextRows[r] = {
                 ...nextRows[r],
@@ -1497,10 +1691,37 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
             }
           }
           setFocus({ r: targetR, c: srcRange.c2 });
-        } else if (fillRight) {
+        } else if (dir === 'up') {
+          for (let c = srcRange.c1; c <= srcRange.c2; c += 1) {
+            const colId = nextCols[c]?.id;
+            if (!colId) continue;
+            const srcVals: string[] = [];
+            for (let r = srcRange.r1; r <= srcRange.r2; r += 1) {
+              srcVals.push(nextRows[r]?.cells[colId] ?? '');
+            }
+            for (let r = srcRange.r1 - 1; r >= targetR; r -= 1) {
+              if (!nextRows[r]) continue;
+              const offset = srcRange.r1 - r;
+              const srcIdx = (srcH - (offset % srcH)) % srcH;
+              const baseVal = srcVals[srcIdx];
+              let nextVal = baseVal;
+              if (baseVal.startsWith('=')) {
+                nextVal = shiftFormulaRefs(baseVal, r - (srcRange.r1 + srcIdx), 0);
+              } else {
+                const seriesVal = generateSeriesValue(srcVals, offset, -1);
+                if (seriesVal !== null) nextVal = seriesVal;
+              }
+              nextRows[r] = {
+                ...nextRows[r],
+                cells: { ...nextRows[r].cells, [colId]: nextVal },
+              };
+            }
+          }
+          setAnchor({ r: targetR, c: srcRange.c1 });
+        } else if (dir === 'right') {
           for (let r = srcRange.r1; r <= srcRange.r2; r += 1) {
             if (!nextRows[r]) continue;
-            const srcVals = [];
+            const srcVals: string[] = [];
             for (let c = srcRange.c1; c <= srcRange.c2; c += 1) {
               srcVals.push(nextRows[r].cells[nextCols[c].id] ?? '');
             }
@@ -1508,33 +1729,111 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
             for (let c = srcRange.c2 + 1; c <= targetC; c += 1) {
               const colId = nextCols[c]?.id;
               if (!colId) continue;
-              const srcIdx = (c - srcRange.c2 - 1) % srcW;
+              const offset = c - srcRange.c2;
+              const srcIdx = (offset - 1) % srcW;
               const baseVal = srcVals[srcIdx];
-              updatedCells[colId] = baseVal.startsWith('=')
-                ? shiftFormulaRefs(baseVal, 0, c - (srcRange.c1 + srcIdx))
-                : baseVal;
+              if (baseVal.startsWith('=')) {
+                updatedCells[colId] = shiftFormulaRefs(baseVal, 0, c - (srcRange.c1 + srcIdx));
+              } else {
+                const seriesVal = generateSeriesValue(srcVals, offset, 1);
+                updatedCells[colId] = seriesVal !== null ? seriesVal : baseVal;
+              }
             }
             nextRows[r] = { ...nextRows[r], cells: updatedCells };
           }
           setFocus({ r: srcRange.r2, c: targetC });
+        } else if (dir === 'left') {
+          for (let r = srcRange.r1; r <= srcRange.r2; r += 1) {
+            if (!nextRows[r]) continue;
+            const srcVals: string[] = [];
+            for (let c = srcRange.c1; c <= srcRange.c2; c += 1) {
+              srcVals.push(nextRows[r].cells[nextCols[c].id] ?? '');
+            }
+            const updatedCells = { ...nextRows[r].cells };
+            for (let c = srcRange.c1 - 1; c >= targetC; c -= 1) {
+              const colId = nextCols[c]?.id;
+              if (!colId) continue;
+              const offset = srcRange.c1 - c;
+              const srcIdx = (srcW - (offset % srcW)) % srcW;
+              const baseVal = srcVals[srcIdx];
+              if (baseVal.startsWith('=')) {
+                updatedCells[colId] = shiftFormulaRefs(baseVal, 0, c - (srcRange.c1 + srcIdx));
+              } else {
+                const seriesVal = generateSeriesValue(srcVals, offset, -1);
+                updatedCells[colId] = seriesVal !== null ? seriesVal : baseVal;
+              }
+            }
+            nextRows[r] = { ...nextRows[r], cells: updatedCells };
+          }
+          setAnchor({ r: srcRange.r1, c: targetC });
         }
         return { ...s, rows: nextRows, cols: nextCols };
       });
+      setExtraCells(new Set());
       onNotify?.('Auto-filled selection');
     },
     [selRange, updateActiveSheet, onNotify]
   );
 
-  // Stop fill-handle dragging cleanly
+  // Double-click fill handle to auto-fill down to match contiguous adjacent column
+  const handleFillDoubleClick = useCallback(() => {
+    const checkCol = selRange.c1 > 0 ? selRange.c1 - 1 : selRange.c2 + 1 < cols.length ? selRange.c2 + 1 : -1;
+    if (checkCol < 0) return;
+    const colId = cols[checkCol]?.id;
+    if (!colId) return;
+    let endR = selRange.r2;
+    while (endR + 1 < rows.length && String(rows[endR + 1]?.cells[colId] ?? '').trim() !== '') {
+      endR += 1;
+    }
+    if (endR > selRange.r2) {
+      applyFillHandle(endR, selRange.c2);
+    }
+  }, [selRange, cols, rows, applyFillHandle]);
+
+  // Track fill-handle dragging via window pointermove + elementFromPoint (no setPointerCapture trap!)
+  const isFillDragging = fillDragging !== null;
   useEffect(() => {
-    if (!fillDragging) return;
-    const up = () => {
-      applyFillHandle(fillDragging.targetR, fillDragging.targetC);
-      setFillDragging(null);
+    if (!isFillDragging) return;
+    const onMove = (e: PointerEvent) => {
+      const container = gridContainerRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        if (e.clientY > rect.bottom - 28) container.scrollTop += 18;
+        else if (e.clientY < rect.top + 36) container.scrollTop -= 18;
+        if (e.clientX > rect.right - 28) container.scrollLeft += 24;
+        else if (e.clientX < rect.left + 44) container.scrollLeft -= 24;
+      }
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('td[data-cell-r]') as HTMLElement | null;
+      if (el) {
+        const nr = Number(el.dataset.cellR);
+        const nc = Number(el.dataset.cellC);
+        if (Number.isFinite(nr) && Number.isFinite(nc)) {
+          const prev = fillDraggingRef.current;
+          if (!prev || prev.targetR !== nr || prev.targetC !== nc) {
+            const next = { targetR: nr, targetC: nc };
+            fillDraggingRef.current = next;
+            setFillDragging(next);
+          }
+        }
+      }
     };
-    window.addEventListener('pointerup', up);
-    return () => window.removeEventListener('pointerup', up);
-  }, [fillDragging, applyFillHandle]);
+    const onUp = () => {
+      const finalTarget = fillDraggingRef.current;
+      fillDraggingRef.current = null;
+      setFillDragging(null);
+      if (finalTarget) {
+        applyFillHandle(finalTarget.targetR, finalTarget.targetC);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isFillDragging, applyFillHandle]);
 
   const handleAutoFitCol = useCallback(
     (colId: string) => {
@@ -1554,23 +1853,67 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     [cols, rows, evalCache, updateActiveSheet]
   );
 
-  const handleCopy = useCallback(
-    async (cut = false) => {
-      const lines: string[] = [];
-      for (let r = selRange.r1; r <= selRange.r2; r += 1) {
+  // Build formatted matrix for copy or sharing (supports contiguous & non-contiguous Ctrl selection)
+  const buildFormattedExport = useCallback(
+    (format: 'tsv' | 'csv' | 'markdown', scope: 'selection' | 'sheet', rawFormulas = false) => {
+      const coords =
+        scope === 'sheet'
+          ? rows.flatMap((_, r) => cols.map((__, c) => ({ r, c })))
+          : getSelectedCoords();
+      if (!coords.length) return '';
+
+      const selectedSet = new Set(coords.map((pt) => `${pt.r}:${pt.c}`));
+      const uniqueRows = Array.from(new Set(coords.map((pt) => pt.r))).sort((a, b) => a - b);
+      const uniqueCols = Array.from(new Set(coords.map((pt) => pt.c))).sort((a, b) => a - b);
+
+      const matrix: string[][] = [];
+      if (scope === 'sheet') {
+        matrix.push(uniqueCols.map((c) => cols[c]?.header ?? ''));
+      }
+      for (const r of uniqueRows) {
         const row = rows[r];
         if (!row) continue;
-        const vals: string[] = [];
-        for (let c = selRange.c1; c <= selRange.c2; c += 1) {
-          const col = cols[c];
-          if (!col) continue;
-          const raw = row.cells[col.id] ?? '';
-          const computed = evalCache.get(cellKey(row.id, col.id)) ?? raw;
-          vals.push(String(raw.startsWith('=') ? raw : computed));
-        }
-        lines.push(vals.join('\t'));
+        matrix.push(
+          uniqueCols.map((c) => {
+            if (!selectedSet.has(`${r}:${c}`)) return '';
+            const col = cols[c];
+            if (!col) return '';
+            const raw = row.cells[col.id] ?? '';
+            const computed = evalCache.get(cellKey(row.id, col.id)) ?? raw;
+            return String(rawFormulas && raw.startsWith('=') ? raw : formatComputed(computed, formats[cellKey(row.id, col.id)]?.numFormat));
+          })
+        );
       }
-      const txt = lines.join('\n');
+
+      if (format === 'tsv') {
+        return matrix.map((line) => line.join('\t')).join('\n');
+      }
+      if (format === 'csv') {
+        const esc = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+        return matrix.map((line) => line.map(esc).join(',')).join('\n');
+      }
+      // Markdown table
+      if (!matrix.length) return '';
+      const escMd = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+      const header = scope === 'sheet' ? matrix[0] : uniqueCols.map((c) => cols[c]?.header ?? colIndexToLetter(c));
+      const body = scope === 'sheet' ? matrix.slice(1) : matrix;
+      return [
+        `| ${header.map(escMd).join(' | ')} |`,
+        `| ${header.map(() => '---').join(' | ')} |`,
+        ...body.map((line) => `| ${line.map(escMd).join(' | ')} |`),
+      ].join('\n');
+    },
+    [rows, cols, getSelectedCoords, evalCache, formats]
+  );
+
+  const sharePayload = useMemo(
+    () => (shareOpen ? buildFormattedExport(shareFormat, shareScope, false) : ''),
+    [shareOpen, shareFormat, shareScope, buildFormattedExport]
+  );
+
+  const handleCopy = useCallback(
+    async (cut = false) => {
+      const txt = buildFormattedExport('tsv', 'selection', true);
       setCopiedText(txt);
       try {
         await navigator.clipboard.writeText(txt);
@@ -1580,7 +1923,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       if (cut) clearSelectionContents();
       onNotify?.(`${cut ? 'Cut' : 'Copied'} ${activeRefLabel}`);
     },
-    [selRange, rows, cols, evalCache, activeRefLabel, clearSelectionContents, onNotify]
+    [buildFormattedExport, activeRefLabel, clearSelectionContents, onNotify]
   );
 
   const handlePaste = useCallback(async () => {
@@ -1747,6 +2090,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     setRedoStack([]);
     setAnchor({ r: 0, c: 0 });
     setFocus({ r: 0, c: 0 });
+    setExtraCells(new Set());
     setEditing(null);
     setFilterText('');
     setSortState(null);
@@ -1785,6 +2129,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
     setActiveSheetIdx(sheets.length);
     setAnchor({ r: 0, c: 0 });
     setFocus({ r: 0, c: 0 });
+    setExtraCells(new Set());
     setEditing(null);
     setDirty(true);
   };
@@ -1895,6 +2240,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       const base = e.shiftKey ? focus : anchor;
       const nr = Math.max(0, Math.min(rows.length - 1, base.r + dr));
       const nc = Math.max(0, Math.min(cols.length - 1, base.c + dc));
+      setExtraCells(new Set());
       if (e.shiftKey) setFocus({ r: nr, c: nc });
       else {
         setAnchor({ r: nr, c: nc });
@@ -1962,9 +2308,36 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       commitEdit();
     }
 
-    if (e.shiftKey || rangeSelectMode) {
+    if (e.ctrlKey || e.metaKey || multiSelectMode) {
+      // Non-contiguous multi-select (Ctrl/Cmd + Click, or mobile Multi toggle)
+      const nextSet = new Set<string>(extraCells);
+      if (nextSet.size === 0) {
+        for (let r = selRange.r1; r <= selRange.r2; r += 1) {
+          for (let c = selRange.c1; c <= selRange.c2; c += 1) {
+            nextSet.add(`${r}:${c}`);
+          }
+        }
+      }
+      const key = `${rIdx}:${cIdx}`;
+      if (nextSet.has(key) && nextSet.size > 1) {
+        nextSet.delete(key);
+        const first = Array.from(nextSet)[0];
+        if (first) {
+          const [fr, fc] = first.split(':').map(Number);
+          setAnchor({ r: fr, c: fc });
+          setFocus({ r: fr, c: fc });
+        }
+      } else {
+        nextSet.add(key);
+        setAnchor({ r: rIdx, c: cIdx });
+        setFocus({ r: rIdx, c: cIdx });
+      }
+      setExtraCells(nextSet);
+    } else if (e.shiftKey || rangeSelectMode) {
+      setExtraCells(new Set());
       setFocus({ r: rIdx, c: cIdx });
     } else {
+      setExtraCells(new Set());
       setAnchor({ r: rIdx, c: cIdx });
       setFocus({ r: rIdx, c: cIdx });
       if (e.pointerType === 'mouse') {
@@ -2006,6 +2379,18 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           <span>Temporary Excel Workspace — stays local (never saves to DB)</span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShareScope(getSelectedCoords().length > 1 ? 'selection' : 'sheet');
+              setShareCopied(false);
+              setShareOpen(true);
+            }}
+            className="h-6 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Share selected cells or full sheet"
+          >
+            <Share2 className="w-3 h-3" /> Share
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
@@ -2066,10 +2451,13 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           </button>
         </div>
 
-        {/* Mobile Multi-Select Toggle */}
+        {/* Mobile Range & Ctrl Multi-Select Toggles */}
         <button
           type="button"
-          onClick={() => setRangeSelectMode((v) => !v)}
+          onClick={() => {
+            setRangeSelectMode((v) => !v);
+            setMultiSelectMode(false);
+          }}
           className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
             rangeSelectMode
               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2078,6 +2466,21 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           title="Select Range mode (tap start cell, toggle, tap end cell)"
         >
           <MousePointer2 className="w-3 h-3" /> Select
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMultiSelectMode((v) => !v);
+            setRangeSelectMode(false);
+          }}
+          className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
+            multiSelectMode || extraCells.size > 1
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+          }`}
+          title="Multi-select cells (same as Ctrl+Click on desktop)"
+        >
+          <Plus className="w-3 h-3" /> Multi
         </button>
 
         {/* Format toggles */}
@@ -2331,10 +2734,12 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           <button
             type="button"
             onClick={(e) => {
+              e.stopPropagation();
               const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
               setContextMenu({
-                x: Math.max(8, Math.min(window.innerWidth - 200, rect.left)),
-                y: Math.min(window.innerHeight - 280, rect.bottom + 4),
+                x: Math.max(8, Math.min(window.innerWidth - 208, rect.left)),
+                y: rect.bottom + 4,
+                anchorY: rect.top,
               });
             }}
             className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
@@ -2683,9 +3088,12 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
       <div
         ref={gridContainerRef}
         tabIndex={0}
-        className="flex-1 min-h-0 overflow-auto overscroll-contain outline-none bg-[var(--bg-canvas)]"
+        className="w-full min-w-0 flex-1 min-h-0 overflow-x-auto overflow-y-auto overscroll-contain outline-none bg-[var(--bg-canvas)]"
       >
-        <table className="border-collapse table-fixed w-max min-w-full text-[12.5px]">
+        <table
+          style={{ zoom }}
+          className="border-collapse table-fixed w-max min-w-full text-[12.5px]"
+        >
           <thead className="sticky top-0 z-20">
             <tr className="bg-[var(--bg-subtle)]">
               {/* Top-left Select All corner */}
@@ -2854,24 +3262,39 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                     const fmt = formats[k] || {};
                     const isEditingHere = editing?.r === rIdx && editing?.c === cIdx;
                     const isAnchor = anchor.r === rIdx && anchor.c === cIdx;
-                    const isSelected = isInRange(rIdx, cIdx, selRange);
-                    const isBottomRight = rIdx === selRange.r2 && cIdx === selRange.c2;
+                    const isSelected = isCellSelected(rIdx, cIdx);
+                    const isBottomRight =
+                      extraCells.size === 0 && rIdx === selRange.r2 && cIdx === selRange.c2;
                     const isFrozen = freezeFirstCol && cIdx === 0;
                     const refColor = getHighlightForCell(rIdx, cIdx);
                     const isFindHit =
                       findOpen &&
                       findQuery &&
                       findMatches.some((h) => h.r === rIdx && h.c === cIdx);
+                    const fillDir = fillDragging
+                      ? getFillDirection(selRange, fillDragging.targetR, fillDragging.targetC)
+                      : null;
                     const isFillPreview =
                       fillDragging &&
-                      ((fillDragging.targetR > selRange.r2 &&
+                      fillDir &&
+                      ((fillDir === 'down' &&
                         rIdx > selRange.r2 &&
                         rIdx <= fillDragging.targetR &&
                         cIdx >= selRange.c1 &&
                         cIdx <= selRange.c2) ||
-                        (fillDragging.targetC > selRange.c2 &&
+                        (fillDir === 'up' &&
+                          rIdx < selRange.r1 &&
+                          rIdx >= fillDragging.targetR &&
+                          cIdx >= selRange.c1 &&
+                          cIdx <= selRange.c2) ||
+                        (fillDir === 'right' &&
                           cIdx > selRange.c2 &&
                           cIdx <= fillDragging.targetC &&
+                          rIdx >= selRange.r1 &&
+                          rIdx <= selRange.r2) ||
+                        (fillDir === 'left' &&
+                          cIdx < selRange.c1 &&
+                          cIdx >= fillDragging.targetC &&
                           rIdx >= selRange.r1 &&
                           rIdx <= selRange.r2));
 
@@ -2901,6 +3324,8 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                     return (
                       <td
                         key={col.id}
+                        data-cell-r={rIdx}
+                        data-cell-c={cIdx}
                         style={{
                           width: col.width,
                           minWidth: col.width,
@@ -2919,6 +3344,8 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                             ? `inset 0 0 0 2px ${refColor}`
                             : isAnchor
                             ? 'inset 0 0 0 2px var(--accent)'
+                            : isSelected && extraCells.size > 1
+                            ? 'inset 0 0 0 1px var(--accent)'
                             : isFillPreview
                             ? 'inset 0 0 0 1px dashed var(--accent)'
                             : undefined,
@@ -2926,7 +3353,6 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                         onPointerDown={(e) => handleCellPointerDown(rIdx, cIdx, e)}
                         onPointerEnter={() => {
                           if (draggingSel) setFocus({ r: rIdx, c: cIdx });
-                          if (fillDragging) setFillDragging({ targetR: rIdx, targetC: cIdx });
                         }}
                         onDoubleClick={() => {
                           setEditing({ r: rIdx, c: cIdx, draft: raw });
@@ -2936,12 +3362,14 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                         onContextMenu={(e) => {
                           e.preventDefault();
                           if (!isSelected) {
+                            setExtraCells(new Set());
                             setAnchor({ r: rIdx, c: cIdx });
                             setFocus({ r: rIdx, c: cIdx });
                           }
                           setContextMenu({
-                            x: Math.max(8, Math.min(window.innerWidth - 200, e.clientX)),
-                            y: Math.max(8, Math.min(window.innerHeight - 300, e.clientY)),
+                            x: Math.max(8, e.clientX),
+                            y: Math.max(8, e.clientY),
+                            anchorY: e.clientY,
                           });
                         }}
                         className={`relative px-2 py-0.5 align-middle ${borderClass} ${
@@ -3000,17 +3428,22 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
                           </div>
                         )}
 
-                        {/* Auto-Fill Handle */}
+                        {/* Auto-Fill Handle (drag down/up/right/left or double-click to fill down) */}
                         {isBottomRight && !isEditingHere && (
                           <div
                             onPointerDown={(e) => {
                               e.stopPropagation();
                               e.preventDefault();
-                              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                              setFillDragging({ targetR: rIdx, targetC: cIdx });
+                              const initial = { targetR: rIdx, targetC: cIdx };
+                              fillDraggingRef.current = initial;
+                              setFillDragging(initial);
                             }}
-                            title="Drag down or right to auto-fill values / formulas"
-                            className="absolute -bottom-1 -right-1 w-3 h-3 bg-[var(--accent)] border-2 border-white rounded-[2px] cursor-crosshair touch-none z-20"
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              handleFillDoubleClick();
+                            }}
+                            title="Drag in any direction to auto-fill & shift formulas · Double-click to fill down"
+                            className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 bg-[var(--accent)] border-2 border-white rounded-[2px] cursor-crosshair touch-none z-20 hover:scale-110 transition-transform shadow-sm"
                           />
                         )}
                       </td>
@@ -3094,7 +3527,7 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           </button>
         </div>
 
-        <div className="flex items-center gap-2 font-mono text-[10.5px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
+        <div className="flex items-center gap-2.5 font-mono text-[10.5px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
           {selectionStats ? (
             <>
               <span>Count: <strong className="text-[var(--text-primary)]">{selectionStats.nonEmpty}</strong></span>
@@ -3112,15 +3545,66 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
               {rows.length} rows × {cols.length} cols
             </span>
           )}
+
+          {/* Horizontal Scroll Controls */}
+          <div className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => scrollGridBy(-260)}
+              className="h-6 w-6 flex items-center justify-center hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+              title="Scroll sheet left"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollGridBy(260)}
+              className="h-6 w-6 flex items-center justify-center border-l border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+              title="Scroll sheet right"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Zoom Controls */}
+          <div className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => adjustZoom(zoom - 0.1)}
+              disabled={zoom <= 0.5}
+              className="h-6 w-6 flex items-center justify-center hover:bg-[var(--bg-hover)] disabled:opacity-35 text-[var(--text-secondary)] cursor-pointer"
+              title="Zoom out (Ctrl + Scroll)"
+            >
+              <ZoomOut className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustZoom(1)}
+              className="h-6 px-1.5 border-x border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10.5px] font-semibold text-[var(--text-primary)] cursor-pointer min-w-[42px]"
+              title="Reset zoom to 100%"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustZoom(zoom + 0.1)}
+              disabled={zoom >= 2}
+              className="h-6 w-6 flex items-center justify-center hover:bg-[var(--bg-hover)] disabled:opacity-35 text-[var(--text-secondary)] cursor-pointer"
+              title="Zoom in (Ctrl + Scroll)"
+            >
+              <ZoomIn className="w-3 h-3" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Context Menu (Right-click or "..." button on mobile) */}
+      {/* Context Menu (Right-click or "..." button, auto-clamped & flips upward near bottom) */}
       {contextMenu && (
         <div
+          ref={menuRef}
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-48 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl py-1 text-[12px]"
+          className="fixed z-50 w-52 max-h-[min(82vh,480px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl py-1 text-[12px]"
         >
           <button
             type="button"
@@ -3142,6 +3626,18 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
             className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
           >
             <ClipboardPaste className="w-3.5 h-3.5" /> Paste
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShareScope('selection');
+              setShareCopied(false);
+              setShareOpen(true);
+              setContextMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] font-medium flex items-center gap-2 cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5" /> Share selection…
           </button>
           <div className="my-1 border-t border-[var(--border-subtle)]" />
           <button
@@ -3228,6 +3724,125 @@ export function ExcelWorkspaceView({ library, records, onNotify }: ExcelWorkspac
           >
             <Eraser className="w-3.5 h-3.5" /> Clear formatting
           </button>
+        </div>
+      )}
+
+      {/* Share Selection / Sheet Modal */}
+      {shareOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShareOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl flex flex-col max-h-[85vh] overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Share2 className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                <h3 className="font-semibold text-[14px] text-[var(--text-primary)] truncate">
+                  Share Spreadsheet Data
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareOpen(false)}
+                className="w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 flex flex-col gap-3 overflow-y-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+                  <button
+                    type="button"
+                    onClick={() => { setShareScope('selection'); setShareCopied(false); }}
+                    className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
+                      shareScope === 'selection'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Selected ({getSelectedCoords().length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShareScope('sheet'); setShareCopied(false); }}
+                    className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
+                      shareScope === 'sheet'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Full Sheet
+                  </button>
+                </div>
+
+                <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+                  {(['tsv', 'csv', 'markdown'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => { setShareFormat(fmt); setShareCopied(false); }}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
+                        shareFormat === fmt
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {fmt === 'tsv' ? 'Text' : fmt === 'csv' ? 'CSV' : 'Markdown'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <textarea
+                readOnly
+                value={sharePayload}
+                rows={9}
+                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none resize-y"
+              />
+            </div>
+
+            <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(sharePayload);
+                    setShareCopied(true);
+                    onNotify?.('Copied to clipboard');
+                  } catch {
+                    onNotify?.('Select text above to copy manually');
+                  }
+                }}
+                className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {shareCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {shareCopied ? 'Copied' : 'Copy'}
+              </button>
+              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.share({
+                        title: `${library.name} — ${sheet.name}`,
+                        text: sharePayload,
+                      });
+                    } catch {
+                      // user dismissed share sheet
+                    }
+                  }}
+                  className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:opacity-95 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" /> Share
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

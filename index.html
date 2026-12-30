@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Fieldbase — Local-First Database &amp; Library Manager</title>
+    <title>Fieldbase — Local-First Database, Spreadsheet &amp; Automation Manager</title>
     <meta
       name="description"
-      content="Build custom databases, forms, workflows, repeating subforms, linked records, reports with clickable PDF export, Kanban boards, calendars, timelines, dashboards, and charts in Fieldbase — offline-first with optional Google Drive sync."
+      content="Build custom databases, forms, Accordion/Wizard/Fork layouts, repeating subforms, linked records, workflow automations &amp; macros with REST APIs, a temporary Excel spreadsheet workspace with formulas, reports with custom PDF page sizes (A4/A3/A5), Kanban boards, calendars, timelines, zoomable charts, OCR, voice input, live shared libraries, and offline-first sync."
     />
     <meta name="robots" content="index, follow" />
     <meta name="theme-color" content="#1d5ce0" />
@@ -20,19 +20,19 @@
     <!-- OpenGraph -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Fieldbase" />
-    <meta property="og:title" content="Fieldbase — Local-First Database &amp; Library Manager" />
+    <meta property="og:title" content="Fieldbase — Local-First Database, Spreadsheet &amp; Automation Manager" />
     <meta
       property="og:description"
-      content="Build custom databases, forms, workflows, repeating subforms, linked records, reports with clickable PDF export, Kanban boards, calendars, timelines, dashboards, and charts — offline-first with optional Google Drive sync."
+      content="Build custom databases, forms, workflow automations with branching/loops/REST APIs, a temporary Excel spreadsheet workspace with formulas &amp; autofill, reports with custom PDF page sizes, Kanban boards, calendars, timelines, zoomable charts, OCR, voice input, and live shared libraries — offline-first with optional cloud sync."
     />
     <meta property="og:image" content="/pwa-512x512.png" />
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Fieldbase — Local-First Database &amp; Library Manager" />
+    <meta name="twitter:title" content="Fieldbase — Local-First Database, Spreadsheet &amp; Automation Manager" />
     <meta
       name="twitter:description"
-      content="Build custom databases, forms, workflows, repeating subforms, linked records, reports with clickable PDF export, Kanban boards, calendars, timelines, dashboards, and charts — offline-first with optional Google Drive sync."
+      content="Build custom databases, forms, workflow automations with branching/loops/REST APIs, a temporary Excel spreadsheet workspace with formulas &amp; autofill, reports with custom PDF page sizes, Kanban boards, calendars, timelines, zoomable charts, OCR, voice input, and live shared libraries — offline-first with optional cloud sync."
     />
     <meta name="twitter:image" content="/pwa-512x512.png" />
 
@@ -103,7 +103,7 @@ CLOSED: 3
         "alternateName": "Fieldbase Database Manager",
         "applicationCategory": "BusinessApplication",
         "operatingSystem": "All",
-        "description": "Local-first database and library manager for custom structured forms, status workflows, repeating subforms, linked records, formulas, lookups, rollups, Markdown notes, drawing canvas, media attachments, Access-style printable reports with clickable PDF links, Kanban boards, calendars, Gantt timelines, dashboards, charts, and optional Google Drive sync.",
+        "description": "Local-first database, spreadsheet, and automation manager for custom structured forms (Accordion, Wizard, and Fork layouts), repeating subforms, linked records, workflow macros with branching, loops, arithmetic, delays, Email/SMS alerts, REST API webhooks, and dry-run tracing, a standalone temporary Excel spreadsheet workspace with 45+ formulas, autofill handle, formula highlighting, zoom, multi-select, and sharing, Access-style printable reports with selectable PDF page sizes (A4, A3, A5, Letter, Legal, Tabloid), Kanban boards, calendars, Gantt timelines, zoomable/pannable charts, View Lock, OCR image-to-text, hold-to-speak voice capture, live shared libraries with chat, and offline-first sync.",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -114,16 +114,17 @@ CLOSED: 3
           "email": "mailto:wongan121314@gmail.com"
         },
         "featureList": [
-          "Custom libraries, groups, templates, and lockable structure",
-          "Table, Board (Kanban), Cards, Calendar, Timeline/Gantt, Reports, Charts, and Dashboard views",
-          "Access-style Report Designer with headers, grouping, subtotals, grand totals, signatures, and clickable PDF/HTML export",
-          "Status/workflow fields, repeating subforms, star ratings with labels, boolean formats, and icon/color/voice tiles",
-          "Inline direct edit and preview for checkboxes, choices, ratings, lists, and text in views",
-          "View presets, advanced filters, sorting, resizable columns, and keyboard shortcuts (Ctrl+S)",
-          "Markdown notes, drawing canvas, signatures, audio/video/camera capture, and IndexedDB blob attachments",
-          "Barcode/QR, Contact Picker, Password, Formula, Lookup, and Rollup fields",
-          "Installable offline-first Progressive Web App (PWA)",
-          "Optional scoped and full cross-device sync via Google Drive"
+          "Custom libraries, groups, templates, cloning, structure copying, and lockable views (View Lock)",
+          "Table, Board (Kanban), Cards, Calendar, Timeline/Gantt, Reports, Charts with zoom/pan, Dashboard, Info, and temporary Excel Spreadsheet views",
+          "Temporary Excel workspace with 45+ formulas, live cell-ref highlighting, 4-direction autofill handle with relative formula shifting, conditional formatting, zoom, Ctrl+Click multi-select, multi-sheet tabs, sorting, filtering, Find & Replace, CSV export, and selection sharing (Text, CSV, Markdown)",
+          "Workflow automations and macros with If/Else branching, loops, arithmetic & string/date methods, waits & schedules, Email/SMS alerts, REST API webhooks, dry-run testing, visual flow view, step trace logs, and recipes",
+          "Form designer with Accordion, Wizard, and Fork layouts, hidden entry fields, prefix/suffix recording, min/max & regex validation rules, repeating subforms with styled columns, and icon pickers",
+          "Access-style Report Designer with headers, grouping, subtotals, grand totals, signatures, and clickable PDF/HTML export in A4, A3, A5, Letter, Legal, and Tabloid sizes",
+          "Voice-to-text (tap or hold-to-speak), image-to-text OCR recognition, Markdown notes, drawing canvas, signatures, audio/video/camera capture, and IndexedDB blob attachments",
+          "Barcode/QR, Contact Picker, Password, Formula, Lookup, Rollup, and linked record fields with live schema map",
+          "Live shared libraries with real-time owner sync, structure cloning, and collaborative library chat",
+          "Advanced filtering (including 'does not contain'), sorting, resizable columns, unified quick jump, and keyboard shortcuts",
+          "Installable offline-first Progressive Web App (PWA) with optional scoped per-library and full cross-device sync via Google Drive"
         ]
       }
     </script>
@@ -131,8 +132,8 @@ CLOSED: 3
   <body>
     <noscript>
       <div style="padding: 2rem; font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto;">
-        <h1>Fieldbase — Local-First Database &amp; Library Manager</h1>
-        <p>Fieldbase lets you build custom libraries, structured forms, status workflows, repeating subforms, linked records, Access-style reports with clickable PDF export, Kanban boards, calendars, Gantt timelines, dashboards, and charts — offline-first with optional Google Drive sync. Please enable JavaScript to launch the interactive workspace.</p>
+        <h1>Fieldbase — Local-First Database, Spreadsheet &amp; Automation Manager</h1>
+        <p>Fieldbase lets you build custom libraries, structured forms with Accordion/Wizard/Fork layouts, repeating subforms, linked records, workflow automations and macros with branching, loops, and REST APIs, a temporary Excel spreadsheet workspace with formulas and autofill, Access-style reports with custom PDF page sizes (A4, A3, A5, Letter, Legal, Tabloid), Kanban boards, calendars, Gantt timelines, zoomable charts, OCR text recognition, hold-to-speak voice input, and live shared libraries — offline-first with optional Google Drive sync. Please enable JavaScript to launch the interactive workspace.</p>
         <p>Support &amp; feedback: <a href="mailto:wongan121314@gmail.com">wongan121314@gmail.com</a></p>
       </div>
     </noscript>
