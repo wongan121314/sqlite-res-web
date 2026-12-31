@@ -14,6 +14,7 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  Filter,
   GripVertical,
   Image as ImageIcon,
   LayoutDashboard,
@@ -27,17 +28,23 @@ import {
   Share2,
   Sparkles,
   Square,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  DashboardCrossFilter,
   DashboardSummaryDef,
   DashboardSummaryRefresh,
   DashboardSummaryStylePreset,
+  KpiGoalDef,
   LibraryDef,
   RecordRow,
+  isLayoutFieldType,
+  uid,
 } from '../types/database';
 import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
+import { resolveFieldDisplayValue } from './LibraryViews';
 import { SvgChart } from './SvgChart';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
@@ -281,6 +288,131 @@ export function DashboardView({
   const [openExportId, setOpenExportId] = useState<string | null>(null);
   const [showUnpinned, setShowUnpinned] = useState(false);
   const [previewChartId, setPreviewChartId] = useState<string | null>(null);
+
+  // Interactive Cross-Filtering
+  const [crossFilter, setCrossFilter] = useState<DashboardCrossFilter | null>(null);
+
+  // KPI Goal / Target Gauges (persisted locally)
+  const kpiStorageKey = 'fb_dashboard_kpi_goals_v1';
+  const [kpiGoals, setKpiGoals] = useState<KpiGoalDef[]>(() => {
+    try {
+      const raw = localStorage.getItem(kpiStorageKey);
+      return raw ? (JSON.parse(raw) as KpiGoalDef[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [goalLabel, setGoalLabel] = useState('');
+  const [goalLibId, setGoalLibId] = useState<string>(allLibraries[0]?.id || '');
+  const [goalFieldKey, setGoalFieldKey] = useState('');
+  const [goalAgg, setGoalAgg] = useState<KpiGoalDef['agg']>('count');
+  const [goalTarget, setGoalTarget] = useState('100');
+  const [goalPrefix, setGoalPrefix] = useState('');
+  const [goalSuffix, setGoalSuffix] = useState('');
+  const [goalColor, setGoalColor] = useState('#1d5ce0');
+
+  const persistKpiGoals = (next: KpiGoalDef[]) => {
+    setKpiGoals(next);
+    try {
+      localStorage.setItem(kpiStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const openNewGoalModal = () => {
+    setEditingGoalId(null);
+    setGoalLabel('');
+    setGoalLibId(allLibraries[0]?.id || '');
+    setGoalFieldKey('');
+    setGoalAgg('count');
+    setGoalTarget('100');
+    setGoalPrefix('');
+    setGoalSuffix('');
+    setGoalColor('#1d5ce0');
+    setGoalModalOpen(true);
+  };
+
+  const openEditGoalModal = (g: KpiGoalDef) => {
+    setEditingGoalId(g.id);
+    setGoalLabel(g.label);
+    setGoalLibId(g.libraryId);
+    setGoalFieldKey(g.fieldKey || '');
+    setGoalAgg(g.agg);
+    setGoalTarget(String(g.target));
+    setGoalPrefix(g.prefix || '');
+    setGoalSuffix(g.suffix || '');
+    setGoalColor(g.color || '#1d5ce0');
+    setGoalModalOpen(true);
+  };
+
+  const handleSaveGoal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const tLib = goalLibId || allLibraries[0]?.id || '';
+    const numTarget = Number(goalTarget);
+    if (!tLib || !Number.isFinite(numTarget) || numTarget <= 0) return;
+    const libName = allLibraries.find((l) => l.id === tLib)?.name || 'Goal';
+    const nextGoal: KpiGoalDef = {
+      id: editingGoalId || uid('kpi'),
+      label: goalLabel.trim() || `${libName} ${goalAgg === 'count' ? 'Records' : 'Target'}`,
+      libraryId: tLib,
+      fieldKey: goalAgg === 'count' ? undefined : goalFieldKey || undefined,
+      agg: goalAgg,
+      target: numTarget,
+      prefix: goalPrefix,
+      suffix: goalSuffix,
+      color: goalColor,
+    };
+    persistKpiGoals(
+      editingGoalId
+        ? kpiGoals.map((g) => (g.id === editingGoalId ? nextGoal : g))
+        : [...kpiGoals, nextGoal]
+    );
+    setGoalModalOpen(false);
+    onNotify?.(editingGoalId ? 'KPI goal updated' : 'KPI goal added');
+  };
+
+  const effectiveAllRecords = useMemo(() => {
+    if (!crossFilter) return allRecords;
+    const lib = allLibraries.find((l) => l.id === crossFilter.libraryId);
+    if (!lib) return allRecords;
+    const field = lib.fields.find((f) => f.key === crossFilter.fieldKey);
+    if (!field) return allRecords;
+    const target = crossFilter.value;
+    const rows = (allRecords[lib.id] || []).filter((row) => {
+      const rawX = resolveFieldDisplayValue(field, row, allLibraries, allRecords);
+      const label =
+        rawX === null || rawX === undefined || rawX === ''
+          ? '(Empty)'
+          : typeof rawX === 'object'
+          ? 'Attachment'
+          : String(rawX);
+      return label === target;
+    });
+    return { ...allRecords, [lib.id]: rows };
+  }, [allRecords, allLibraries, crossFilter]);
+
+  const computeGoalActual = (g: KpiGoalDef): number => {
+    const lib = allLibraries.find((l) => l.id === g.libraryId);
+    const rows = effectiveAllRecords[g.libraryId] || [];
+    if (g.agg === 'count' || !g.fieldKey || !lib) return rows.length;
+    const field = lib.fields.find((f) => f.key === g.fieldKey);
+    if (!field) return rows.length;
+    const nums: number[] = [];
+    rows.forEach((row) => {
+      const v = resolveFieldDisplayValue(field, row, allLibraries, effectiveAllRecords);
+      const cleaned = String(v ?? '').replace(/[$,€£¥%\s]/g, '');
+      const n = Number(cleaned);
+      if (cleaned !== '' && Number.isFinite(n)) nums.push(n);
+    });
+    if (nums.length === 0) return 0;
+    if (g.agg === 'sum') return nums.reduce((a, b) => a + b, 0);
+    if (g.agg === 'avg') return nums.reduce((a, b) => a + b, 0) / nums.length;
+    if (g.agg === 'min') return Math.min(...nums);
+    return Math.max(...nums);
+  };
 
   // AI Summary Modal State
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
@@ -569,6 +701,16 @@ export function DashboardView({
                 </button>
               </>
             )}
+            {allLibraries.length > 0 && (
+              <button
+                type="button"
+                onClick={openNewGoalModal}
+                className="h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Target className="w-3.5 h-3.5" />
+                Add KPI Goal
+              </button>
+            )}
             {onAddSummary && allLibraries.length > 0 && (
               <button
                 type="button"
@@ -589,6 +731,31 @@ export function DashboardView({
             </button>
           </div>
         </header>
+
+        {/* Active Cross-Filter Banner */}
+        {crossFilter && (
+          <div className="rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Filter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              <span className="font-semibold text-[var(--text-primary)] truncate">
+                Cross-filter active:
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--accent)]/30 font-mono text-[11.5px] font-semibold text-[var(--accent)] truncate">
+                {crossFilter.value}
+              </span>
+              <span className="text-[11.5px] text-[var(--text-muted)] hidden sm:inline truncate">
+                from “{crossFilter.chartTitle}” · {effectiveAllRecords[crossFilter.libraryId]?.length ?? 0} matching records
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCrossFilter(null)}
+              className="h-7 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11.5px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" /> Clear filter
+            </button>
+          </div>
+        )}
 
         {/* Selection Toolbar */}
         {selectMode && dashboardCharts.length > 0 && (
@@ -659,8 +826,126 @@ export function DashboardView({
           <StatCard label="Libraries" value={allLibraries.length} />
           <StatCard label="Total records" value={totalRecords} />
           <StatCard label="Pinned charts" value={dashboardCharts.length} />
-          <StatCard label="AI summaries" value={summaries.length} />
+          <StatCard label="KPI goals" value={kpiGoals.length} />
         </div>
+
+        {/* KPI Goal / Target Gauges */}
+        {kpiGoals.length > 0 && (
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Target className="w-4 h-4 text-emerald-600" />
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                  KPI Goal &amp; Target Gauges
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={openNewGoalModal}
+                className="h-7 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" /> Add Goal
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {kpiGoals.map((g) => {
+                const actual = computeGoalActual(g);
+                const pct = Math.max(0, g.target > 0 ? (actual / g.target) * 100 : 0);
+                const clampedPct = Math.min(100, pct);
+                const r = 34;
+                const circ = 2 * Math.PI * r;
+                const dashOffset = circ - (clampedPct / 100) * circ;
+                const ringColor = pct >= 100 ? '#16a34a' : g.color || (pct >= 60 ? '#d97706' : '#1d5ce0');
+                const libName = allLibraries.find((l) => l.id === g.libraryId)?.name || 'Library';
+                const diff = actual - g.target;
+                const fmtVal = (n: number) =>
+                  `${g.prefix || ''}${Number(n.toFixed(1)).toLocaleString()}${g.suffix || ''}`;
+                return (
+                  <div
+                    key={g.id}
+                    className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 flex items-center gap-3.5 relative group"
+                  >
+                    <svg width="84" height="84" viewBox="0 0 84 84" className="shrink-0">
+                      <circle
+                        cx="42"
+                        cy="42"
+                        r={r}
+                        fill="none"
+                        stroke="currentColor"
+                        className="text-[var(--border-subtle)]"
+                        strokeWidth="8"
+                      />
+                      <circle
+                        cx="42"
+                        cy="42"
+                        r={r}
+                        fill="none"
+                        stroke={ringColor}
+                        strokeWidth="8"
+                        strokeLinecap="round"
+                        strokeDasharray={circ}
+                        strokeDashoffset={dashOffset}
+                        transform="rotate(-90 42 42)"
+                        className="transition-all duration-300"
+                      />
+                      <text
+                        x="42"
+                        y="42"
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize="14"
+                        fontWeight="800"
+                        fill="currentColor"
+                        className="fill-[var(--text-primary)]"
+                      >
+                        {Math.round(pct)}%
+                      </text>
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12.5px] font-bold text-[var(--text-primary)] truncate">
+                        {g.label}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--text-muted)] truncate">
+                        {libName} · {g.agg.toUpperCase()}
+                      </div>
+                      <div className="mt-1.5 text-[15px] font-extrabold text-[var(--text-primary)] tabular-nums truncate">
+                        {fmtVal(actual)}
+                        <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                          {' '}/ {fmtVal(g.target)}
+                        </span>
+                      </div>
+                      <div
+                        className={`text-[10.5px] font-semibold mt-0.5 ${
+                          diff >= 0 ? 'text-emerald-600' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {diff >= 0 ? `Goal reached (+${fmtVal(diff)})` : `${fmtVal(Math.abs(diff))} to target`}
+                      </div>
+                    </div>
+                    <div className="absolute top-2 right-2 flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        onClick={() => openEditGoalModal(g)}
+                        className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-faint)] hover:text-[var(--text-primary)] cursor-pointer"
+                        title="Edit goal"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => persistKpiGoals(kpiGoals.filter((x) => x.id !== g.id))}
+                        className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer"
+                        title="Delete goal"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* AI Summary Cards */}
         {(onAddSummary || summaries.length > 0) && (
@@ -985,7 +1270,12 @@ export function DashboardView({
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             {dashboardCharts.map((chart) => {
               const lib = allLibraries.find((l) => l.id === chart.libraryId);
-              const data = aggregateChartData(chart, lib, allLibraries, allRecords);
+              const isSourceChart =
+                crossFilter &&
+                crossFilter.libraryId === chart.libraryId &&
+                crossFilter.fieldKey === chart.xFieldKey;
+              const recordsForChart = isSourceChart ? allRecords : effectiveAllRecords;
+              const data = aggregateChartData(chart, lib, allLibraries, recordsForChart);
               const svgId = `fb-dash-chart-${chart.id}`;
               const isSelected = selectedIds.includes(chart.id);
               const isExportOpen = openExportId === chart.id;
@@ -1146,6 +1436,24 @@ export function DashboardView({
                       palette={chart.palette}
                       showValues={chart.showValues}
                       height={240}
+                      activeLabel={isSourceChart ? crossFilter.value : null}
+                      onPointClick={({ label }) => {
+                        if (
+                          crossFilter &&
+                          crossFilter.libraryId === chart.libraryId &&
+                          crossFilter.fieldKey === chart.xFieldKey &&
+                          crossFilter.value === label
+                        ) {
+                          setCrossFilter(null);
+                        } else {
+                          setCrossFilter({
+                            libraryId: chart.libraryId,
+                            fieldKey: chart.xFieldKey,
+                            value: label,
+                            chartTitle: chart.title,
+                          });
+                        }
+                      }}
                     />
                   </div>
                 </article>
@@ -1506,6 +1814,159 @@ export function DashboardView({
                     <Sparkles className="w-3.5 h-3.5" /> {editingSummaryId ? 'Save & Refresh' : 'Create & Generate'}
                   </>
                 )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* KPI Goal / Target Modal */}
+      {goalModalOpen && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/50 flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setGoalModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveGoal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Target className="w-4 h-4 text-emerald-600" />
+                <h3 className="text-[14.5px] font-bold text-[var(--text-primary)]">
+                  {editingGoalId ? 'Edit KPI Goal' : 'New KPI Goal Gauge'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGoalModalOpen(false)}
+                className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-[12.5px]">
+              <div>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">Label</label>
+                <input
+                  type="text"
+                  value={goalLabel}
+                  onChange={(e) => setGoalLabel(e.target.value)}
+                  placeholder="e.g. Monthly Revenue Target"
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">Library</label>
+                  <select
+                    value={goalLibId}
+                    onChange={(e) => {
+                      setGoalLibId(e.target.value);
+                      setGoalFieldKey('');
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  >
+                    {allLibraries.map((l) => (
+                      <option key={l.id} value={l.id}>{l.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">Metric</label>
+                  <select
+                    value={goalAgg}
+                    onChange={(e) => setGoalAgg(e.target.value as KpiGoalDef['agg'])}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="count">Record Count</option>
+                    <option value="sum">Sum of Field</option>
+                    <option value="avg">Average of Field</option>
+                    <option value="min">Minimum</option>
+                    <option value="max">Maximum</option>
+                  </select>
+                </div>
+              </div>
+              {goalAgg !== 'count' && (
+                <div>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">Numeric Field</label>
+                  <select
+                    value={goalFieldKey}
+                    onChange={(e) => setGoalFieldKey(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="">Select field…</option>
+                    {(allLibraries.find((l) => l.id === goalLibId)?.fields || [])
+                      .filter((f) => !isLayoutFieldType(f.type))
+                      .map((f) => (
+                        <option key={f.id} value={f.key}>{f.label}</option>
+                      ))}
+                  </select>
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">Prefix</label>
+                  <input
+                    type="text"
+                    value={goalPrefix}
+                    onChange={(e) => setGoalPrefix(e.target.value)}
+                    placeholder="$"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">Target</label>
+                  <input
+                    type="number"
+                    required
+                    min="0.01"
+                    step="any"
+                    value={goalTarget}
+                    onChange={(e) => setGoalTarget(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">Suffix</label>
+                  <input
+                    type="text"
+                    value={goalSuffix}
+                    onChange={(e) => setGoalSuffix(e.target.value)}
+                    placeholder="%"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">Gauge Color</label>
+                <div className="flex items-center gap-2">
+                  {SUMMARY_ACCENT_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setGoalColor(hex)}
+                      style={{ backgroundColor: hex }}
+                      className={`w-6 h-6 rounded-full cursor-pointer ${goalColor === hex ? 'ring-2 ring-offset-2 ring-[var(--accent)]' : ''}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
+              <button
+                type="button"
+                onClick={() => setGoalModalOpen(false)}
+                className="h-8 px-3 rounded-lg border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="h-8 px-4 rounded-lg bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer"
+              >
+                {editingGoalId ? 'Update Goal' : 'Create Goal'}
               </button>
             </div>
           </form>

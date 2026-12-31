@@ -612,6 +612,66 @@ export type RecycleBinItem =
       record: RecordRow;
     };
 
+export interface KpiGoalDef {
+  id: string;
+  label: string;
+  libraryId: string;
+  fieldKey?: string;
+  agg: 'count' | 'sum' | 'avg' | 'min' | 'max';
+  target: number;
+  prefix?: string;
+  suffix?: string;
+  color?: string;
+}
+
+export interface DashboardCrossFilter {
+  libraryId: string;
+  fieldKey: string;
+  value: string;
+  chartTitle: string;
+}
+
+export interface RecordRevisionChange {
+  fieldKey: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface RecordRevisionEntry {
+  id: string;
+  libraryId: string;
+  recordId: string;
+  timestamp: string;
+  author?: string;
+  changes: RecordRevisionChange[];
+  snapshot: RecordRow;
+}
+
+export interface SyncConflictItem {
+  id: string;
+  libraryId: string;
+  libraryName: string;
+  recordId: string;
+  title: string;
+  detectedAt: string;
+  localRow: RecordRow;
+  remoteRow: RecordRow;
+  isShared?: boolean;
+}
+
+export interface SavedViewDef {
+  id: string;
+  name: string;
+  search: string;
+  filters: FilterCondition[];
+  sort: SortRule | null;
+  hiddenCols?: Record<string, boolean>;
+  colOrder?: string[];
+  groupByFieldKey?: string;
+  updatedAt?: string;
+}
+
 export interface FieldPaletteItem {
   type: FieldType;
   label: string;

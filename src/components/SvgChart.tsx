@@ -65,6 +65,8 @@ interface SvgChartProps {
   showValues?: boolean;
   height?: number;
   svgId?: string;
+  onPointClick?: (info: { label: string; group?: string; value: number }) => void;
+  activeLabel?: string | null;
 }
 
 function fmtNum(n: number): string {
@@ -99,6 +101,8 @@ export function SvgChart({
   showValues = false,
   height = 290,
   svgId,
+  onPointClick,
+  activeLabel,
 }: SvgChartProps) {
   const [hoverInfo, setHoverInfo] = useState<{ text: string; x: number; y: number } | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -477,11 +481,18 @@ export function SvgChart({
                             <circle
                               cx={c.x}
                               cy={c.y}
-                              r={4.2}
+                              r={activeLabel === c.cat ? 6 : 4.2}
                               fill={color}
+                              fillOpacity={activeLabel && activeLabel !== c.cat ? 0.35 : 1}
                               stroke="#ffffff"
                               strokeWidth="1.5"
                               className="cursor-pointer"
+                              onClick={(e) => {
+                                if (onPointClick) {
+                                  e.stopPropagation();
+                                  onPointClick({ label: c.cat, group: sn, value: c.val });
+                                }
+                              }}
                               onMouseMove={(e) => {
                                 const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
                                 if (!rect) return;
@@ -551,9 +562,16 @@ export function SvgChart({
                         <path
                           d={path}
                           fill={color}
-                          stroke="#ffffff"
-                          strokeWidth="2"
+                          fillOpacity={activeLabel && activeLabel !== lbl ? 0.32 : 1}
+                          stroke={activeLabel === lbl ? '#0f172a' : '#ffffff'}
+                          strokeWidth={activeLabel === lbl ? 2.8 : 2}
                           className="cursor-pointer transition-opacity hover:opacity-85"
+                          onClick={(e) => {
+                            if (onPointClick) {
+                              e.stopPropagation();
+                              onPointClick({ label: lbl, value: val });
+                            }
+                          }}
                           onMouseMove={(e) => {
                             const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
                             if (!rect) return;
@@ -663,10 +681,16 @@ export function SvgChart({
                         <path
                           d={path}
                           fill={color}
-                          fillOpacity={0.78}
-                          stroke="#ffffff"
-                          strokeWidth="1.8"
+                          fillOpacity={activeLabel && activeLabel !== lbl ? 0.28 : 0.8}
+                          stroke={activeLabel === lbl ? '#0f172a' : '#ffffff'}
+                          strokeWidth={activeLabel === lbl ? 2.5 : 1.8}
                           className="cursor-pointer transition-opacity hover:opacity-100"
+                          onClick={(e) => {
+                            if (onPointClick) {
+                              e.stopPropagation();
+                              onPointClick({ label: lbl, value: val });
+                            }
+                          }}
                           onMouseMove={(e) => {
                             const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
                             if (!rect) return;
@@ -1068,7 +1092,16 @@ export function SvgChart({
                                   height={h}
                                   rx="2"
                                   fill={color}
+                                  fillOpacity={activeLabel && activeLabel !== cat ? 0.3 : 1}
+                                  stroke={activeLabel === cat ? '#0f172a' : 'none'}
+                                  strokeWidth={activeLabel === cat ? 1.8 : 0}
                                   className="cursor-pointer transition-opacity hover:opacity-80"
+                                  onClick={(e) => {
+                                    if (onPointClick) {
+                                      e.stopPropagation();
+                                      onPointClick({ label: cat, group: sn, value: val });
+                                    }
+                                  }}
                                   onMouseMove={(e) => {
                                     const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
                                     if (!rect) return;
@@ -1135,11 +1168,18 @@ export function SvgChart({
                               <circle
                                 cx={c.x}
                                 cy={c.y}
-                                r={3.8}
+                                r={activeLabel === c.cat ? 5.6 : 3.8}
                                 fill={color}
+                                fillOpacity={activeLabel && activeLabel !== c.cat ? 0.35 : 1}
                                 stroke="#ffffff"
                                 strokeWidth="1.5"
                                 className="cursor-pointer"
+                                onClick={(e) => {
+                                  if (onPointClick) {
+                                    e.stopPropagation();
+                                    onPointClick({ label: c.cat, group: sn, value: c.val });
+                                  }
+                                }}
                                 onMouseMove={(e) => {
                                   const rect = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
                                   if (!rect) return;

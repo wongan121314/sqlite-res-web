@@ -15,6 +15,7 @@ import {
   FileSpreadsheet,
   FileText,
   GanttChart,
+  GitMerge,
   Grid3x3,
   Info,
   KeyRound,
@@ -72,14 +73,18 @@ import {
   LibraryIconName,
   MediaAsset,
   PendingSyncState,
+  RecordRevisionChange,
+  RecordRevisionEntry,
   RecordRow,
   RecycleBinItem,
+  SyncConflictItem,
   ViewMode,
   isLayoutFieldType,
   isMediaAsset,
   summarizeRecordTitle,
   uid,
 } from './types/database';
+import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { INITIAL_LIBRARIES, INITIAL_RECORDS } from './data/initialWorkspace';
 import { LibraryTemplate } from './data/libraryTemplates';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './components/LibraryIcon';
@@ -290,6 +295,15 @@ export default function App() {
   const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() =>
     loadLocalJson<RecycleBinItem[]>(STORAGE_KEYS.recycleBin, [])
   );
+  const [revisionsByRecord, setRevisionsByRecord] = useState<Record<string, RecordRevisionEntry[]>>(() =>
+    loadLocalJson<Record<string, RecordRevisionEntry[]>>('fb_revision_history_v1', {})
+  );
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>([]);
+  const [conflictsOpen, setConflictsOpen] = useState(false);
+  const openedRecordUpdatedAtRef = useRef<{ key: string; updatedAt: string | null }>({
+    key: '',
+    updatedAt: null,
+  });
   const [automations, setAutomations] = useState<AutomationDef[]>(() =>
     loadLocalJson<AutomationDef[]>(STORAGE_KEYS.automations, [])
   );
@@ -1052,6 +1066,77 @@ export default function App() {
     drawerState && !drawerState.isNew && drawerState.recordId
       ? drawerRecords.find((r) => r.__id === drawerState.recordId) || null
       : null;
+
+  useEffect(() => {
+    if (!drawerState || drawerState.isNew || !drawerState.recordId) {
+      openedRecordUpdatedAtRef.current = { key: '', updatedAt: null };
+      return;
+    }
+    const key = `${drawerState.libraryId}::${drawerState.recordId}`;
+    if (openedRecordUpdatedAtRef.current.key !== key) {
+      openedRecordUpdatedAtRef.current = {
+        key,
+        updatedAt: drawerRecord?.__updatedAt || null,
+      };
+    }
+  }, [drawerState, drawerRecord?.__updatedAt]);
+
+  const recordRevisionEntry = useCallback(
+    (
+      libraryId: string,
+      recordId: string,
+      prevRow: RecordRow | null,
+      nextRow: RecordRow,
+      action: 'update' | 'rollback' | 'conflict_merge' = 'update'
+    ) => {
+      if (!prevRow) return;
+      const libDef =
+        activeSharedLibraryDef?.id === libraryId
+          ? activeSharedLibraryDef
+          : librariesRef.current.find((l) => l.id === libraryId) || null;
+      const keys = new Set<string>([...Object.keys(prevRow), ...Object.keys(nextRow)]);
+      const toStr = (v: unknown): string => {
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'object') {
+          const obj = v as Record<string, unknown>;
+          return typeof obj.name === 'string' ? obj.name : JSON.stringify(v);
+        }
+        return String(v);
+      };
+      const changes: RecordRevisionChange[] = [];
+      for (const k of keys) {
+        if (k.startsWith('__')) continue;
+        const oldV = prevRow[k];
+        const newV = nextRow[k];
+        if (JSON.stringify(oldV) === JSON.stringify(newV)) continue;
+        const fieldLabel = libDef?.fields.find((f) => f.key === k)?.label || k;
+        changes.push({
+          fieldKey: k,
+          label: fieldLabel,
+          oldValue: toStr(oldV),
+          newValue: toStr(newV),
+        });
+      }
+      if (changes.length === 0) return;
+      const entry: RecordRevisionEntry = {
+        id: uid('rev'),
+        libraryId,
+        recordId,
+        timestamp: new Date().toISOString(),
+        author: fbUser?.displayName || fbUser?.email || (action === 'rollback' ? 'Rollback' : 'Local'),
+        changes,
+        snapshot: { ...prevRow },
+      };
+      const storageKey = `${libraryId}::${recordId}`;
+      setRevisionsByRecord((prev) => {
+        const list = [entry, ...(prev[storageKey] || [])].slice(0, 30);
+        const next = { ...prev, [storageKey]: list };
+        saveLocalJson('fb_revision_history_v1', next);
+        return next;
+      });
+    },
+    [activeSharedLibraryDef, fbUser]
+  );
 
   const designerLibrary = useMemo(
     () => (designerLibId ? libraries.find((l) => l.id === designerLibId) || null : null),
@@ -1903,6 +1988,62 @@ export default function App() {
       const existingSharedRow = existingId
         ? targetRows.find((r) => r.__id === existingId)
         : undefined;
+      if (
+        !isNew &&
+        existingId &&
+        existingSharedRow &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine !== false
+      ) {
+        const openKey = `${libraryId}::${existingId}`;
+        const openedTs =
+          openedRecordUpdatedAtRef.current.key === openKey
+            ? openedRecordUpdatedAtRef.current.updatedAt
+            : null;
+        if (
+          openedTs &&
+          existingSharedRow.__updatedAt &&
+          existingSharedRow.__updatedAt > openedTs
+        ) {
+          const differs = Object.keys(cleanDraft).some(
+            (k) =>
+              !k.startsWith('__') &&
+              JSON.stringify(cleanDraft[k]) !== JSON.stringify(existingSharedRow[k])
+          );
+          if (differs) {
+            const localCandidate: RecordRow = {
+              ...existingSharedRow,
+              ...cleanDraft,
+              __updatedAt: now,
+            };
+            const libDef =
+              activeSharedLibraryDef?.id === libraryId
+                ? activeSharedLibraryDef
+                : librariesRef.current.find((l) => l.id === libraryId);
+            const conflict: SyncConflictItem = {
+              id: uid('cnf'),
+              libraryId,
+              libraryName: libDef?.name || invitedEntry.libraryName || 'Shared Library',
+              recordId: existingId,
+              title: libDef
+                ? summarizeRecordTitle(libDef, existingSharedRow)
+                : existingId,
+              detectedAt: now,
+              localRow: localCandidate,
+              remoteRow: existingSharedRow,
+              isShared: true,
+            };
+            setSyncConflicts((prev) => [
+              conflict,
+              ...prev.filter((c) => !(c.libraryId === libraryId && c.recordId === existingId)),
+            ]);
+            setConflictsOpen(true);
+            setDrawerState(null);
+            showToast('Sync conflict detected — choose which values to keep');
+            return { ok: false, error: 'Sync conflict detected. Please resolve it in the conflict picker.' };
+          }
+        }
+      }
       const row: RecordRow =
         isNew || !existingId
           ? {
@@ -1949,6 +2090,9 @@ export default function App() {
           await updateSharedRecord(fbUser, libraryId, row);
         }
         updateLocalSharedCache();
+        if (!isNew && existingId && existingSharedRow) {
+          recordRevisionEntry(libraryId, existingId, existingSharedRow, row, 'update');
+        }
         setDrawerState(null);
         showToast(isNew ? 'Shared record added' : 'Shared record updated');
         return { ok: true, recordId: row.__id };
@@ -2111,6 +2255,9 @@ export default function App() {
     recordsByLibraryRef.current = nextRecordsByLibrary;
     setRecordsByLibrary(nextRecordsByLibrary);
     saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(nextRecordsByLibrary));
+    if (!isNew && existingId && prevRow) {
+      recordRevisionEntry(libraryId, existingId, prevRow, savedRow, 'update');
+    }
     setPersistenceError(null);
     setDrawerState(null);
     showToast(isNew ? 'Record & attachments saved' : 'Record saved');
@@ -2205,6 +2352,9 @@ export default function App() {
           r.__id === rowId ? { ...r, [fieldKey]: val, __updatedAt: now } : r
         ),
       }));
+      if (nextRow && existingRow) {
+        recordRevisionEntry(libraryId, rowId, existingRow, nextRow, 'update');
+      }
       if (nextRow && fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
         void updateSharedRecord(fbUser, libraryId, nextRow).catch(() => {});
       }
@@ -4206,6 +4356,18 @@ export default function App() {
                     </div>
                   )}
 
+                  {syncConflicts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConflictsOpen(true)}
+                      className="h-8 px-2.5 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 hover:bg-amber-500/20 cursor-pointer"
+                      title="Resolve offline sync conflicts"
+                    >
+                      <GitMerge className="w-3.5 h-3.5" />
+                      <span>Conflicts ({syncConflicts.length})</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setShareModalOpen(true)}
@@ -5042,6 +5204,33 @@ export default function App() {
               ? () => handleToggleFavorite(drawerLibrary.id, drawerRecord.__id)
               : undefined
           }
+          revisions={
+            drawerRecord
+              ? revisionsByRecord[`${drawerLibrary.id}::${drawerRecord.__id}`] || []
+              : []
+          }
+          onRollbackRevision={
+            drawerRecord
+              ? async (entry) => {
+                  const nextDraft: Record<string, CellValue> = {};
+                  for (const k of Object.keys(drawerRecord)) {
+                    if (!k.startsWith('__')) nextDraft[k] = drawerRecord[k] as CellValue;
+                  }
+                  for (const ch of entry.changes) {
+                    nextDraft[ch.fieldKey] = (ch.oldValue ?? '') as CellValue;
+                  }
+                  const res = await handleSaveRecord(
+                    drawerLibrary.id,
+                    nextDraft,
+                    false,
+                    drawerRecord.__id
+                  );
+                  if (res?.ok) {
+                    showToast(`Rolled back ${entry.changes.length} field${entry.changes.length === 1 ? '' : 's'}`);
+                  }
+                }
+              : undefined
+          }
         />
       )}
 
@@ -5381,6 +5570,52 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+      {conflictsOpen && syncConflicts.length > 0 && (
+        <ConflictResolutionModal
+          conflicts={syncConflicts}
+          libraries={effectiveLibraries}
+          onResolve={async (conflictId, resolvedRow) => {
+            const target = syncConflicts.find((c) => c.id === conflictId);
+            if (!target) return;
+            const cleanDraft: Record<string, CellValue> = {};
+            for (const k of Object.keys(resolvedRow)) {
+              if (!k.startsWith('__')) cleanDraft[k] = resolvedRow[k] as CellValue;
+            }
+            const invited = sharedIndexEntries.find((e) => e.libraryId === target.libraryId);
+            if (invited && fbUser) {
+              try {
+                await updateSharedRecord(fbUser, target.libraryId, resolvedRow);
+                setSharedRecordsMap((prev) => {
+                  const cur = prev[target.libraryId] || [];
+                  const nextRows = cur.map((r) => (r.__id === resolvedRow.__id ? resolvedRow : r));
+                  const next = { ...prev, [target.libraryId]: nextRows };
+                  saveLocalJson(STORAGE_KEYS.sharedRecordsMap, next);
+                  return next;
+                });
+                recordRevisionEntry(target.libraryId, target.recordId, target.remoteRow, resolvedRow, 'conflict_merge');
+                showToast('Conflict resolved and synced');
+              } catch {
+                showToast('Failed to sync merged record');
+              }
+            } else {
+              await handleSaveRecord(target.libraryId, cleanDraft, false, target.recordId);
+            }
+            setSyncConflicts((prev) => {
+              const rest = prev.filter((c) => c.id !== conflictId);
+              if (rest.length === 0) setConflictsOpen(false);
+              return rest;
+            });
+          }}
+          onDismiss={(conflictId) => {
+            setSyncConflicts((prev) => {
+              const rest = prev.filter((c) => c.id !== conflictId);
+              if (rest.length === 0) setConflictsOpen(false);
+              return rest;
+            });
+          }}
+          onClose={() => setConflictsOpen(false)}
+        />
       )}
     </div>
   );

@@ -18,6 +18,7 @@ import {
   Eye,
   EyeOff,
   Heading2,
+  History,
   IndentDecrease,
   IndentIncrease,
   Italic,
@@ -52,6 +53,7 @@ import {
   LIBRARY_COLORS,
   LayoutContainerStyle,
   LibraryDef,
+  RecordRevisionEntry,
   RecordRow,
   evaluateConditionRule,
   evaluateFieldVisibility,
@@ -150,6 +152,8 @@ interface RecordDrawerProps {
     existingChildId?: string,
     relationFieldKey?: string
   ) => void;
+  revisions?: RecordRevisionEntry[];
+  onRollbackRevision?: (entry: RecordRevisionEntry) => void;
 }
 
 const INPUT_BASE =
@@ -839,6 +843,8 @@ export function RecordDrawer({
   initialDraftOverride,
   isChildReturnFlow = false,
   onOpenDirectChild,
+  revisions = [],
+  onRollbackRevision,
 }: RecordDrawerProps) {
   const existingRows = allRecords[library.id] || [];
   const presetKey = initialPreset ? JSON.stringify(initialPreset) : '';
@@ -852,6 +858,7 @@ export function RecordDrawer({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
   const [collapsedState, setCollapsedState] = useState<Record<string, boolean>>({});
   const [activePageByGroup, setActivePageByGroup] = useState<Record<string, string>>({});
@@ -1213,13 +1220,31 @@ export function RecordDrawer({
               </button>
               <button
                 type="button"
+                onClick={() => setHistoryOpen((o) => !o)}
+                className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                  historyOpen
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                }`}
+                title="Revision history & rollback"
+                aria-label="Revision history"
+              >
+                <History className="w-3.5 h-3.5" />
+                {revisions.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--accent)] text-white text-[9px] font-bold flex items-center justify-center">
+                    {revisions.length > 9 ? '9+' : revisions.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => setConfirmDelete((c) => !c)}
                 className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                   confirmDelete
                     ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
                     : 'hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger)]'
                 }`}
-                title="Delete record"
+                title="Move record to Recycle Bin"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -1236,10 +1261,81 @@ export function RecordDrawer({
           </button>
         </div>
 
+        {historyOpen && record && !isNew && (
+          <div className="px-4 py-3 bg-[var(--bg-subtle)] border-b border-[var(--border-default)] shrink-0 max-h-64 overflow-y-auto space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                <History className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Revision history ({revisions.length})
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            {revisions.length === 0 ? (
+              <p className="text-[12px] text-[var(--text-muted)] py-1">
+                No previous edits recorded yet. Future saves will capture field-by-field changes for one-click rollback.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {revisions.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                          {new Date(entry.timestamp).toLocaleString()}
+                        </span>
+                        <span className="ml-2 text-[10.5px] text-[var(--text-faint)]">
+                          {entry.author || 'Local'}
+                        </span>
+                      </div>
+                      {onRollbackRevision && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRollbackRevision(entry);
+                            setHistoryOpen(false);
+                          }}
+                          className="h-6 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-semibold hover:opacity-90 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          title="Restore old values from before this change"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Rollback
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      {entry.changes.map((ch, ci) => (
+                        <div key={`${entry.id}-${ch.fieldKey}-${ci}`} className="text-[11.5px] flex flex-wrap items-baseline gap-1.5">
+                          <span className="font-medium text-[var(--text-secondary)]">{ch.label}:</span>
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 line-through max-w-[180px] truncate">
+                            {ch.oldValue === null || ch.oldValue === undefined || ch.oldValue === '' ? '(empty)' : String(ch.oldValue)}
+                          </span>
+                          <span className="text-[var(--text-faint)]">→</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 max-w-[180px] truncate">
+                            {ch.newValue === null || ch.newValue === undefined || ch.newValue === '' ? '(empty)' : String(ch.newValue)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {confirmDelete && record && !isNew && (
           <div className="px-5 py-3 bg-[var(--danger-soft)] border-b border-[var(--danger)]/20 flex items-center justify-between gap-3 shrink-0">
             <span className="text-[13px] font-medium text-[var(--danger)]">
-              Delete this {library.singularName.toLowerCase()} permanently?
+              Move this {library.singularName.toLowerCase()} to Recycle Bin?
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -1254,7 +1350,7 @@ export function RecordDrawer({
                 onClick={() => onDelete(record.__id)}
                 className="h-7 px-3 rounded-md text-[12px] font-medium bg-[var(--danger)] text-white hover:opacity-90"
               >
-                Delete
+                Move to Trash
               </button>
             </div>
           </div>

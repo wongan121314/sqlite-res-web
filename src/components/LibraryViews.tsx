@@ -7,11 +7,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   Bookmark,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns3,
@@ -22,6 +25,7 @@ import {
   FileText,
   Filter,
   Image as ImageIcon,
+  Layers,
   Mail,
   MessageSquare,
   Mic,
@@ -47,6 +51,7 @@ import {
   LibraryDef,
   MediaAsset,
   RecordRow,
+  SavedViewDef,
   SortRule,
   applyPrefixSuffix,
   fieldStyleToCss,
@@ -2290,6 +2295,12 @@ function ViewToolbar({
   visibleCols,
   onToggleCol,
   onResetCols,
+  hiddenColsMap,
+  onHiddenColsChange,
+  colOrder,
+  onColOrderChange,
+  groupByFieldKey,
+  onGroupByChange,
   onOpenComments,
   commentCount,
   rightSlot,
@@ -2309,6 +2320,12 @@ function ViewToolbar({
   visibleCols?: Set<string>;
   onToggleCol?: (key: string) => void;
   onResetCols?: () => void;
+  hiddenColsMap?: Record<string, boolean>;
+  onHiddenColsChange?: (next: Record<string, boolean>) => void;
+  colOrder?: string[];
+  onColOrderChange?: (next: string[]) => void;
+  groupByFieldKey?: string;
+  onGroupByChange?: (key: string) => void;
   onOpenComments?: () => void;
   commentCount?: number;
   rightSlot?: React.ReactNode;
@@ -2317,6 +2334,7 @@ function ViewToolbar({
   const [colOpen, setColOpen] = useState(false);
   const [presetOpen, setPresetOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const presetBtnRef = useRef<HTMLButtonElement | null>(null);
   const colBtnRef = useRef<HTMLButtonElement | null>(null);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -2331,18 +2349,11 @@ function ViewToolbar({
     });
   };
 
-  type ViewPreset = {
-    id: string;
-    name: string;
-    search: string;
-    filters: FilterCondition[];
-    sort: SortRule | null;
-  };
   const presetStorageKey = `fb_v2_presets_${library.id}`;
-  const [presets, setPresets] = useState<ViewPreset[]>(() => {
+  const [presets, setPresets] = useState<SavedViewDef[]>(() => {
     try {
       const raw = localStorage.getItem(presetStorageKey);
-      return raw ? (JSON.parse(raw) as ViewPreset[]) : [];
+      return raw ? (JSON.parse(raw) as SavedViewDef[]) : [];
     } catch {
       return [];
     }
@@ -2351,13 +2362,15 @@ function ViewToolbar({
   useEffect(() => {
     try {
       const raw = localStorage.getItem(presetStorageKey);
-      setPresets(raw ? (JSON.parse(raw) as ViewPreset[]) : []);
+      setPresets(raw ? (JSON.parse(raw) as SavedViewDef[]) : []);
+      setActivePresetId(null);
     } catch {
       setPresets([]);
+      setActivePresetId(null);
     }
   }, [presetStorageKey]);
 
-  const persistPresets = (next: ViewPreset[]) => {
+  const persistPresets = (next: SavedViewDef[]) => {
     setPresets(next);
     try {
       localStorage.setItem(presetStorageKey, JSON.stringify(next));
@@ -2366,29 +2379,81 @@ function ViewToolbar({
     }
   };
 
+  const buildCurrentView = (id: string, name: string): SavedViewDef => ({
+    id,
+    name,
+    search,
+    filters,
+    sort,
+    hiddenCols: hiddenColsMap ? { ...hiddenColsMap } : undefined,
+    colOrder: colOrder && colOrder.length > 0 ? [...colOrder] : undefined,
+    groupByFieldKey: groupByFieldKey || undefined,
+    updatedAt: new Date().toISOString(),
+  });
+
   const handleSavePreset = () => {
     const clean = presetName.trim();
     if (!clean) return;
-    const newPreset: ViewPreset = {
-      id: uid('prs'),
-      name: clean,
-      search,
-      filters,
-      sort,
-    };
+    const newPreset = buildCurrentView(uid('prs'), clean);
     persistPresets([newPreset, ...presets.filter((p) => p.name.toLowerCase() !== clean.toLowerCase())]);
+    setActivePresetId(newPreset.id);
     setPresetName('');
   };
 
-  const handleApplyPreset = (p: ViewPreset) => {
+  const handleUpdateActivePreset = (id: string) => {
+    const existing = presets.find((p) => p.id === id);
+    if (!existing) return;
+    const updated = buildCurrentView(id, existing.name);
+    persistPresets(presets.map((p) => (p.id === id ? updated : p)));
+  };
+
+  const handleApplyPreset = (p: SavedViewDef) => {
     onSearchChange(p.search || '');
     onFiltersChange(Array.isArray(p.filters) ? p.filters : []);
     onSortChange(p.sort || null);
+    if (onHiddenColsChange) onHiddenColsChange(p.hiddenCols ? { ...p.hiddenCols } : {});
+    if (onColOrderChange) onColOrderChange(Array.isArray(p.colOrder) ? [...p.colOrder] : []);
+    if (onGroupByChange) onGroupByChange(p.groupByFieldKey || '');
+    setActivePresetId(p.id);
     setPresetOpen(false);
+  };
+
+  const handleClearActivePreset = () => {
+    setActivePresetId(null);
+    onSearchChange('');
+    onFiltersChange([]);
+    onSortChange(null);
+    if (onHiddenColsChange) onHiddenColsChange({});
+    if (onColOrderChange) onColOrderChange([]);
+    if (onGroupByChange) onGroupByChange('');
   };
 
   const handleDeletePreset = (id: string) => {
     persistPresets(presets.filter((p) => p.id !== id));
+    if (activePresetId === id) setActivePresetId(null);
+  };
+
+  const orderedColumnFields = useMemo(() => {
+    const dataFields = library.fields.filter((f) => !isLayoutFieldType(f.type));
+    if (!colOrder || colOrder.length === 0) return dataFields;
+    const orderIdx = new Map(colOrder.map((k, i) => [k, i]));
+    return [...dataFields].sort((a, b) => {
+      const ia = orderIdx.has(a.key) ? orderIdx.get(a.key)! : 9999;
+      const ib = orderIdx.has(b.key) ? orderIdx.get(b.key)! : 9999;
+      return ia - ib;
+    });
+  }, [library.fields, colOrder]);
+
+  const moveColOrder = (key: string, dir: -1 | 1) => {
+    if (!onColOrderChange) return;
+    const keys = orderedColumnFields.map((f) => f.key);
+    const idx = keys.indexOf(key);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= keys.length) return;
+    const next = [...keys];
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    onColOrderChange(next);
   };
 
   const addFilter = () => {
@@ -2479,10 +2544,10 @@ function ViewToolbar({
                   ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]'
                   : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
-              title="Save or apply filter & sort presets"
+              title="Save, update, or switch named views (filters, sort, grouping, columns)"
             >
               <Bookmark className="w-3.5 h-3.5 shrink-0" />
-              <span>Presets</span>
+              <span>Views</span>
               {presets.length > 0 && (
                 <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                   {presets.length}
@@ -2497,10 +2562,21 @@ function ViewToolbar({
                   <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4 sm:block sm:p-0">
                     <div
                       style={{ top: popoverPos.top, left: popoverPos.left }}
-                      className="pointer-events-auto sm:fixed w-full max-w-xs sm:w-64 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2 max-sm:max-h-[85vh] max-sm:overflow-y-auto"
+                      className="pointer-events-auto sm:fixed w-full max-w-xs sm:w-72 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl p-2.5 space-y-2 max-sm:max-h-[85vh] max-sm:overflow-y-auto"
                     >
-                      <div className="text-[11.5px] font-semibold text-[var(--text-secondary)] px-0.5">
-                        View presets
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                          Saved views
+                        </span>
+                        {activePresetId && (
+                          <button
+                            type="button"
+                            onClick={handleClearActivePreset}
+                            className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            Reset all
+                          </button>
+                        )}
                       </div>
                     <div className="flex items-center gap-1.5">
                       <input
@@ -2513,7 +2589,7 @@ function ViewToolbar({
                             handleSavePreset();
                           }
                         }}
-                        placeholder="Preset name..."
+                        placeholder="e.g. Overdue, This Week..."
                         className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                       <button
@@ -2525,34 +2601,72 @@ function ViewToolbar({
                         Save
                       </button>
                     </div>
-                    <div className="max-h-52 overflow-y-auto space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                    {activePresetId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleUpdateActivePreset(activePresetId);
+                          setPresetOpen(false);
+                        }}
+                        className="w-full h-7 px-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[11.5px] font-semibold hover:opacity-90 cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Update active view
+                      </button>
+                    )}
+                    <div className="max-h-56 overflow-y-auto space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
                       {presets.length === 0 ? (
                         <div className="text-[11.5px] text-[var(--text-faint)] px-1 py-2">
-                          Save your current search, filters, and sort order for one-click reuse.
+                          Save your search, filters, sort order, grouping, hidden columns, and column order as a named view.
                         </div>
                       ) : (
-                        presets.map((p) => (
-                          <div
-                            key={p.id}
-                            className="flex items-center gap-1 rounded-lg hover:bg-[var(--bg-hover)] px-1.5 py-1"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleApplyPreset(p)}
-                              className="flex-1 min-w-0 text-left text-[12.5px] text-[var(--text-primary)] truncate cursor-pointer"
+                        presets.map((p) => {
+                          const isAct = activePresetId === p.id;
+                          const badges: string[] = [];
+                          if (p.filters?.length) badges.push(`${p.filters.length}f`);
+                          if (p.sort) badges.push('sort');
+                          if (p.groupByFieldKey) badges.push('grp');
+                          if (p.hiddenCols && Object.values(p.hiddenCols).some(Boolean)) badges.push('cols');
+                          return (
+                            <div
+                              key={p.id}
+                              className={`flex items-center gap-1 rounded-lg px-1.5 py-1 ${
+                                isAct ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
+                              }`}
                             >
-                              {p.name}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePreset(p.id)}
-                              className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer shrink-0"
-                              title="Delete preset"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ))
+                              <button
+                                type="button"
+                                onClick={() => handleApplyPreset(p)}
+                                className="flex-1 min-w-0 text-left cursor-pointer flex items-center gap-1.5"
+                              >
+                                <span className={`text-[12.5px] truncate ${isAct ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-primary)]'}`}>
+                                  {p.name}
+                                </span>
+                                {badges.length > 0 && (
+                                  <span className="text-[10px] font-mono text-[var(--text-faint)] shrink-0">
+                                    {badges.join('·')}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateActivePreset(p.id)}
+                                className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer shrink-0"
+                                title="Overwrite view with current settings"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePreset(p.id)}
+                                className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                                title="Delete view"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          );
+                        })
                       )}
                     </div>
                     </div>
@@ -2615,26 +2729,52 @@ function ViewToolbar({
                         </button>
                       </div>
                       <div className="max-h-64 overflow-y-auto space-y-0.5">
-                        {library.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => {
+                        {orderedColumnFields.map((f, idx) => {
                           const on = visibleCols.has(f.key);
                           return (
-                            <button
+                            <div
                               key={f.id}
-                              type="button"
-                              onClick={() => onToggleCol(f.key)}
-                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[12.5px] text-left hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer"
+                              className="flex items-center gap-1 px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)]"
                             >
-                              <span
-                                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                                  on
-                                    ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
-                                    : 'border-[var(--border-strong)] bg-transparent'
-                                }`}
+                              <button
+                                type="button"
+                                onClick={() => onToggleCol(f.key)}
+                                className="flex-1 min-w-0 flex items-center gap-2 text-[12.5px] text-left text-[var(--text-primary)] cursor-pointer"
                               >
-                                {on && <Check className="w-3 h-3" />}
-                              </span>
-                              <span className="truncate">{f.label}</span>
-                            </button>
+                                <span
+                                  className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                    on
+                                      ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                                      : 'border-[var(--border-strong)] bg-transparent'
+                                  }`}
+                                >
+                                  {on && <Check className="w-3 h-3" />}
+                                </span>
+                                <span className="truncate">{f.label}</span>
+                              </button>
+                              {onColOrderChange && (
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => moveColOrder(f.key, -1)}
+                                    className="p-0.5 rounded text-[var(--text-faint)] hover:text-[var(--text-primary)] disabled:opacity-25 cursor-pointer"
+                                    title="Move column left"
+                                  >
+                                    <ArrowLeft className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === orderedColumnFields.length - 1}
+                                    onClick={() => moveColOrder(f.key, 1)}
+                                    className="p-0.5 rounded text-[var(--text-faint)] hover:text-[var(--text-primary)] disabled:opacity-25 cursor-pointer"
+                                    title="Move column right"
+                                  >
+                                    <ArrowRight className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
@@ -2820,6 +2960,16 @@ export function LibraryTableView({
   const [filters, setFilters] = useState<FilterCondition[]>([]);
   const [sort, setSort] = useState<SortRule | null>(null);
   const [customHidden, setCustomHidden] = useState<Record<string, boolean>>({});
+  const [colOrder, setColOrder] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`fb_v2_col_order_${library.id}`);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [groupByFieldKey, setGroupByFieldKey] = useState<string>('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [previewAsset, setPreviewAsset] = useState<{ asset: MediaAsset; label: string } | null>(null);
@@ -2916,10 +3066,36 @@ export function LibraryTableView({
     return s;
   }, [library.fields, customHidden]);
 
-  const visibleFields = useMemo(
-    () => library.fields.filter((f) => visibleColsSet.has(f.key)),
-    [library.fields, visibleColsSet]
-  );
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`fb_v2_col_order_${library.id}`);
+      setColOrder(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      setColOrder([]);
+    }
+    setGroupByFieldKey('');
+    setCollapsedGroups(new Set());
+  }, [library.id]);
+
+  const handleColOrderChange = (next: string[]) => {
+    setColOrder(next);
+    try {
+      localStorage.setItem(`fb_v2_col_order_${library.id}`, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
+  const visibleFields = useMemo(() => {
+    const base = library.fields.filter((f) => visibleColsSet.has(f.key));
+    if (colOrder.length === 0) return base;
+    const orderIdx = new Map(colOrder.map((k, i) => [k, i]));
+    return [...base].sort((a, b) => {
+      const ia = orderIdx.has(a.key) ? orderIdx.get(a.key)! : 9999;
+      const ib = orderIdx.has(b.key) ? orderIdx.get(b.key)! : 9999;
+      return ia - ib;
+    });
+  }, [library.fields, visibleColsSet, colOrder]);
 
   const titleField = useMemo(() => getTitleField(library), [library]);
 
@@ -3012,7 +3188,42 @@ export function LibraryTableView({
         showColumnButton
         visibleCols={visibleColsSet}
         onToggleCol={toggleCol}
-        onResetCols={() => setCustomHidden({})}
+        onResetCols={() => {
+          setCustomHidden({});
+          handleColOrderChange([]);
+        }}
+        hiddenColsMap={customHidden}
+        onHiddenColsChange={setCustomHidden}
+        colOrder={colOrder}
+        onColOrderChange={handleColOrderChange}
+        groupByFieldKey={groupByFieldKey}
+        onGroupByChange={(k) => {
+          setGroupByFieldKey(k);
+          setCollapsedGroups(new Set());
+        }}
+        rightSlot={
+          <div className="inline-flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] h-8 px-1.5 gap-1 shrink-0 whitespace-nowrap">
+            <Layers className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0" />
+            <select
+              value={groupByFieldKey}
+              onChange={(e) => {
+                setGroupByFieldKey(e.target.value);
+                setCollapsedGroups(new Set());
+              }}
+              aria-label="Group rows by field"
+              className="h-full pr-1 text-[12.5px] text-[var(--text-secondary)] bg-transparent outline-none cursor-pointer"
+            >
+              <option value="">Group...</option>
+              {library.fields
+                .filter((f) => f.type !== 'password' && !isLayoutFieldType(f.type))
+                .map((f) => (
+                  <option key={f.id} value={f.key}>
+                    {f.label}
+                  </option>
+                ))}
+            </select>
+          </div>
+        }
         onOpenComments={onOpenComments}
         commentCount={commentCount}
       />
@@ -3144,80 +3355,141 @@ export function LibraryTableView({
                 </td>
               </tr>
             ) : (
-              filtered.map((row, idx) => {
-                const isSelected = selectedIds.has(row.__id);
-                const isActive = row.__id === activeRecordId;
-                return (
-                  <tr
-                    key={row.__id}
-                    onClick={() => {
-                      if (selectionMode) toggleRowSelection(row.__id);
-                      else onSelectRecord(row);
-                    }}
-                    className={`cursor-pointer transition-colors ${
-                      isSelected || isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    <td className="px-3 py-2.5 text-right font-mono text-[11.5px] tabular-nums text-[var(--text-faint)] whitespace-nowrap">
-                      {selectionMode ? (
-                        <span className="inline-flex items-center justify-center text-[var(--accent)]">
-                          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center justify-end gap-1.5">
-                          {onToggleFavorite && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onToggleFavorite(row.__id);
-                              }}
-                              className={`p-0.5 rounded cursor-pointer transition-opacity ${
-                                favoriteRecordIds?.has(row.__id)
-                                  ? 'text-amber-500 opacity-100'
-                                  : 'text-[var(--text-faint)] opacity-35 hover:opacity-100 hover:text-amber-500'
-                              }`}
-                              title={favoriteRecordIds?.has(row.__id) ? 'Remove from favorites' : 'Mark as favorite'}
-                              aria-label={favoriteRecordIds?.has(row.__id) ? 'Remove from favorites' : 'Mark as favorite'}
-                            >
-                              <Star
-                                className={`w-3.5 h-3.5 ${favoriteRecordIds?.has(row.__id) ? 'fill-amber-500' : ''}`}
-                              />
-                            </button>
-                          )}
-                          <span>{idx + 1}</span>
-                        </span>
-                      )}
-                    </td>
-                    {visibleFields.map((field) => {
-                      const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
-                      const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly && !selectionMode);
-                      return (
-                        <td
-                          key={field.id}
-                          onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
-                          className={`px-3.5 py-2.5 border-l border-[var(--border-subtle)] ${
-                            isNum ? 'text-right' : 'text-left'
-                          }`}
-                        >
-                          <CompactCell
-                            field={field}
-                            row={row}
-                            allLibraries={allLibraries}
-                            allRecords={allRecords}
-                            onJumpToRecord={onJumpToRecord}
-                            onPreviewAttachment={(asset, label) => setPreviewAsset({ asset, label })}
-                            onPreviewMarkdown={(title, content, r) => setPreviewMd({ title, content, row: r })}
-                            onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
-                            fileManifest={fileManifest}
-                            isTitle={field.key === titleField?.key}
-                          />
+              (() => {
+                const groupField = groupByFieldKey
+                  ? library.fields.find((f) => f.key === groupByFieldKey) || null
+                  : null;
+                const renderRow = (row: RecordRow, idx: number) => {
+                  const isSelected = selectedIds.has(row.__id);
+                  const isActive = row.__id === activeRecordId;
+                  return (
+                    <tr
+                      key={row.__id}
+                      onClick={() => {
+                        if (selectionMode) toggleRowSelection(row.__id);
+                        else onSelectRecord(row);
+                      }}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected || isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      <td className="px-3 py-2.5 text-right font-mono text-[11.5px] tabular-nums text-[var(--text-faint)] whitespace-nowrap">
+                        {selectionMode ? (
+                          <span className="inline-flex items-center justify-center text-[var(--accent)]">
+                            {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center justify-end gap-1.5">
+                            {onToggleFavorite && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleFavorite(row.__id);
+                                }}
+                                className={`p-0.5 rounded cursor-pointer transition-opacity ${
+                                  favoriteRecordIds?.has(row.__id)
+                                    ? 'text-amber-500 opacity-100'
+                                    : 'text-[var(--text-faint)] opacity-35 hover:opacity-100 hover:text-amber-500'
+                                }`}
+                                title={favoriteRecordIds?.has(row.__id) ? 'Remove from favorites' : 'Mark as favorite'}
+                                aria-label={favoriteRecordIds?.has(row.__id) ? 'Remove from favorites' : 'Mark as favorite'}
+                              >
+                                <Star
+                                  className={`w-3.5 h-3.5 ${favoriteRecordIds?.has(row.__id) ? 'fill-amber-500' : ''}`}
+                                />
+                              </button>
+                            )}
+                            <span>{idx + 1}</span>
+                          </span>
+                        )}
+                      </td>
+                      {visibleFields.map((field) => {
+                        const isNum = ['integer', 'real', 'duration', 'formula', 'rollup'].includes(field.type);
+                        const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly && !selectionMode);
+                        return (
+                          <td
+                            key={field.id}
+                            onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
+                            className={`px-3.5 py-2.5 border-l border-[var(--border-subtle)] ${
+                              isNum ? 'text-right' : 'text-left'
+                            }`}
+                          >
+                            <CompactCell
+                              field={field}
+                              row={row}
+                              allLibraries={allLibraries}
+                              allRecords={allRecords}
+                              onJumpToRecord={onJumpToRecord}
+                              onPreviewAttachment={(asset, label) => setPreviewAsset({ asset, label })}
+                              onPreviewMarkdown={(title, content, r) => setPreviewMd({ title, content, row: r })}
+                              onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
+                              fileManifest={fileManifest}
+                              isTitle={field.key === titleField?.key}
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                };
+
+                if (!groupField) {
+                  return filtered.map((row, idx) => renderRow(row, idx));
+                }
+
+                const groups = new Map<string, RecordRow[]>();
+                filtered.forEach((row) => {
+                  const rawVal = resolveFieldDisplayValue(groupField, row, allLibraries, allRecords);
+                  const label =
+                    rawVal === null || rawVal === undefined || String(rawVal).trim() === ''
+                      ? '(Empty)'
+                      : String(rawVal).trim();
+                  const bucket = groups.get(label) || [];
+                  bucket.push(row);
+                  groups.set(label, bucket);
+                });
+                const entries = Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+                let runningIdx = 0;
+                return entries.map(([groupLabel, groupRows]) => {
+                  const isCollapsed = collapsedGroups.has(groupLabel);
+                  return (
+                    <React.Fragment key={`grp-${groupLabel}`}>
+                      <tr
+                        onClick={() => {
+                          setCollapsedGroups((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(groupLabel)) next.delete(groupLabel);
+                            else next.add(groupLabel);
+                            return next;
+                          });
+                        }}
+                        className="bg-[var(--bg-subtle)]/90 hover:bg-[var(--bg-subtle)] cursor-pointer select-none border-t border-[var(--border-default)]"
+                      >
+                        <td colSpan={visibleFields.length + 1} className="px-3 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            {isCollapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                            )}
+                            <span className="text-[var(--text-muted)] font-normal">{groupField.label}:</span>
+                            <span>{groupLabel}</span>
+                            <span className="font-mono text-[11px] font-medium px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                              {groupRows.length}
+                            </span>
+                          </span>
                         </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })
+                      </tr>
+                      {!isCollapsed &&
+                        groupRows.map((row) => {
+                          const i = runningIdx++;
+                          return renderRow(row, i);
+                        })}
+                    </React.Fragment>
+                  );
+                });
+              })()
             )}
           </tbody>
 

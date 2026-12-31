@@ -5,12 +5,14 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import * as XLSX from 'xlsx';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
   ArrowDownAZ,
   ArrowUpZA,
+  BarChart3,
   Bold,
   Check,
   ChevronDown,
@@ -19,6 +21,7 @@ import {
   ClipboardCopy,
   ClipboardPaste,
   Columns3,
+  Combine,
   Copy,
   Download,
   Eraser,
@@ -44,13 +47,16 @@ import {
   Scissors,
   Search,
   Share2,
+  ShieldCheck,
   Sigma,
   Sparkles,
+  StickyNote,
   Strikethrough,
   Table2,
   Trash2,
   Underline,
   Undo2,
+  Upload,
   WrapText,
   X,
   ZoomIn,
@@ -158,6 +164,31 @@ interface SheetRow {
   cells: Record<string, string>; // key = col.id
 }
 
+interface SheetMerge {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+}
+
+interface CellValidation {
+  type: 'list' | 'number' | 'date' | 'text_length';
+  options?: string[];
+  min?: string;
+  max?: string;
+  message?: string;
+}
+
+interface EmbeddedChartDef {
+  id: string;
+  title: string;
+  type: 'bar' | 'line' | 'pie' | 'scatter';
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+}
+
 interface SheetState {
   id: string;
   name: string;
@@ -165,6 +196,10 @@ interface SheetState {
   rows: SheetRow[];
   formats: Record<string, CellFormat>;
   condRules: CondRule[];
+  merges?: SheetMerge[];
+  validations?: Record<string, CellValidation>;
+  notes?: Record<string, string>;
+  charts?: EmbeddedChartDef[];
 }
 
 interface CellCoord {
@@ -198,6 +233,7 @@ const REF_HIGHLIGHT_COLORS = [
 ];
 
 const FORMULA_CATALOG: Array<{ name: string; syntax: string; desc: string }> = [
+  { name: 'SPARKLINE', syntax: 'SPARKLINE(range)', desc: 'Inline mini trend line chart' },
   { name: 'SUM', syntax: 'SUM(range)', desc: 'Add all numbers in a range' },
   { name: 'SUMIF', syntax: 'SUMIF(range, criteria, [sum_range])', desc: 'Sum cells matching criteria' },
   { name: 'AVERAGE', syntax: 'AVERAGE(range)', desc: 'Arithmetic mean of numbers' },
@@ -1052,6 +1088,10 @@ function evalFormula(
       if (fn === 'MONTH') return d.getMonth() + 1;
       return d.getDate();
     }
+    if (fn === 'SPARKLINE') {
+      const nums = flatNums();
+      return `__SPARKLINE__:${JSON.stringify(nums)}`;
+    }
     throw new Error('#NAME?');
   };
 
@@ -1199,6 +1239,22 @@ export function ExcelWorkspaceView({
   const [formatPainter, setFormatPainter] = useState<CellFormat | null>(null);
 
   const [filterText, setFilterText] = useState('');
+  const [colFilters, setColFilters] = useState<
+    Record<string, { hiddenValues: string[]; fillColor?: string }>
+  >({});
+  const [filterMenu, setFilterMenu] = useState<{ colId: string; x: number; y: number } | null>(null);
+  const [filterSearch, setFilterSearch] = useState('');
+  const [noteModal, setNoteModal] = useState<{ r: number; c: number; text: string } | null>(null);
+  const [validationModal, setValidationModal] = useState<{
+    range: CellRange;
+    type: CellValidation['type'];
+    optionsText: string;
+    min: string;
+    max: string;
+    message: string;
+  } | null>(null);
+  const [chartsPanelOpen, setChartsPanelOpen] = useState(false);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
   const [sortState, setSortState] = useState<{ colId: string; dir: 'asc' | 'desc' } | null>(null);
   const [condOpen, setCondOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -1618,7 +1674,7 @@ export function ExcelWorkspaceView({
     return { prefix: m[1], matches, startIdx: beforeCaret.length - m[1].length };
   }, [editing, editCaret]);
 
-  // Visible rows (after non-destructive filter & sort)
+  // Visible rows (after non-destructive search, column AutoFilters & sort)
   const visibleRowIndices = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     let indices = rows.map((_, i) => i);
@@ -1629,6 +1685,26 @@ export function ExcelWorkspaceView({
           const val = evalCache.get(cellKey(row.id, col.id)) ?? row.cells[col.id] ?? '';
           return String(val).toLowerCase().includes(q);
         });
+      });
+    }
+    const activeColFilterEntries = Object.entries(colFilters).filter(
+      ([, f]) => f.hiddenValues.length > 0 || Boolean(f.fillColor)
+    );
+    if (activeColFilterEntries.length > 0) {
+      indices = indices.filter((rIdx) => {
+        const row = rows[rIdx];
+        for (const [colId, f] of activeColFilterEntries) {
+          const k = cellKey(row.id, colId);
+          const rawVal = evalCache.get(k) ?? row.cells[colId] ?? '';
+          const strVal = String(rawVal ?? '').trim();
+          const label = strVal === '' ? '(Blanks)' : strVal;
+          if (f.hiddenValues.includes(label)) return false;
+          if (f.fillColor) {
+            const bg = formats[k]?.bgColor || '';
+            if (f.fillColor === '__none__' ? Boolean(bg) : bg !== f.fillColor) return false;
+          }
+        }
+        return true;
       });
     }
     if (sortState) {
@@ -1645,7 +1721,150 @@ export function ExcelWorkspaceView({
       });
     }
     return indices;
-  }, [rows, cols, evalCache, filterText, sortState]);
+  }, [rows, cols, evalCache, filterText, colFilters, formats, sortState]);
+
+  // Merge lookup map (skips covered cells and sets rowSpan/colSpan on anchors)
+  const mergeMap = useMemo(() => {
+    const map = new Map<string, { anchor: boolean; rowSpan: number; colSpan: number; merge: SheetMerge }>();
+    const canApplyMerges =
+      filterText.trim() === '' &&
+      !sortState &&
+      Object.values(colFilters).every((f) => f.hiddenValues.length === 0 && !f.fillColor);
+    if (!canApplyMerges || !sheet.merges?.length) return map;
+    for (const m of sheet.merges) {
+      const r1 = Math.max(0, Math.min(m.r1, m.r2));
+      const r2 = Math.min(rows.length - 1, Math.max(m.r1, m.r2));
+      const c1 = Math.max(0, Math.min(m.c1, m.c2));
+      const c2 = Math.min(cols.length - 1, Math.max(m.c1, m.c2));
+      if (r2 < r1 || c2 < c1 || (r1 === r2 && c1 === c2)) continue;
+      let visColsSpan = 0;
+      let firstVisC = -1;
+      for (let c = c1; c <= c2; c += 1) {
+        if (!hiddenColIds.has(cols[c].id)) {
+          if (firstVisC === -1) firstVisC = c;
+          visColsSpan += 1;
+        }
+      }
+      if (visColsSpan === 0 || firstVisC === -1) continue;
+      for (let r = r1; r <= r2; r += 1) {
+        for (let c = c1; c <= c2; c += 1) {
+          if (r === r1 && c === firstVisC) {
+            map.set(`${r}:${c}`, { anchor: true, rowSpan: r2 - r1 + 1, colSpan: visColsSpan, merge: m });
+          } else {
+            map.set(`${r}:${c}`, { anchor: false, rowSpan: 1, colSpan: 1, merge: m });
+          }
+        }
+      }
+    }
+    return map;
+  }, [sheet.merges, rows.length, cols, hiddenColIds, filterText, sortState, colFilters]);
+
+  const validateCell = (rawVal: string, rule?: CellValidation): string | null => {
+    if (!rule) return null;
+    const s = String(rawVal ?? '').trim();
+    if (!s) return null;
+    if (rule.type === 'list') {
+      const opts = rule.options || [];
+      if (opts.length > 0 && !opts.includes(s)) {
+        return rule.message || `Value must be one of: ${opts.join(', ')}`;
+      }
+    } else if (rule.type === 'number') {
+      const n = Number(s.replace(/,/g, ''));
+      if (!Number.isFinite(n)) return rule.message || 'Must be a valid number';
+      if (rule.min !== undefined && rule.min !== '' && n < Number(rule.min)) {
+        return rule.message || `Must be ≥ ${rule.min}`;
+      }
+      if (rule.max !== undefined && rule.max !== '' && n > Number(rule.max)) {
+        return rule.message || `Must be ≤ ${rule.max}`;
+      }
+    } else if (rule.type === 'date') {
+      const d = Date.parse(s);
+      if (Number.isNaN(d)) return rule.message || 'Must be a valid date';
+      if (rule.min && d < Date.parse(rule.min)) return rule.message || `Date must be on/after ${rule.min}`;
+      if (rule.max && d > Date.parse(rule.max)) return rule.message || `Date must be on/before ${rule.max}`;
+    } else if (rule.type === 'text_length') {
+      const len = s.length;
+      if (rule.min !== undefined && rule.min !== '' && len < Number(rule.min)) {
+        return rule.message || `Minimum ${rule.min} characters`;
+      }
+      if (rule.max !== undefined && rule.max !== '' && len > Number(rule.max)) {
+        return rule.message || `Maximum ${rule.max} characters`;
+      }
+    }
+    return null;
+  };
+
+  const handleMergeSelection = () => {
+    if (selRange.r1 === selRange.r2 && selRange.c1 === selRange.c2) {
+      onNotify?.('Select at least 2 cells to merge.');
+      return;
+    }
+    const newMerge: SheetMerge = { r1: selRange.r1, c1: selRange.c1, r2: selRange.r2, c2: selRange.c2 };
+    updateActiveSheet((s) => {
+      const overlaps = (m: SheetMerge) =>
+        !(m.r2 < newMerge.r1 || m.r1 > newMerge.r2 || m.c2 < newMerge.c1 || m.c1 > newMerge.c2);
+      return {
+        ...s,
+        merges: [...(s.merges || []).filter((m) => !overlaps(m)), newMerge],
+      };
+    });
+    onNotify?.(`Merged ${selRange.r2 - selRange.r1 + 1}×${selRange.c2 - selRange.c1 + 1} cells.`);
+  };
+
+  const handleUnmergeSelection = () => {
+    updateActiveSheet((s) => ({
+      ...s,
+      merges: (s.merges || []).filter(
+        (m) => m.r2 < selRange.r1 || m.r1 > selRange.r2 || m.c2 < selRange.c1 || m.c1 > selRange.c2
+      ),
+    }));
+    onNotify?.('Unmerged selected cells.');
+  };
+
+  const handleAddChartFromSelection = (type: EmbeddedChartDef['type'] = 'bar') => {
+    if (selRange.r1 === selRange.r2 && selRange.c1 === selRange.c2) {
+      onNotify?.('Select a range (e.g. labels + numbers) first to chart.');
+      return;
+    }
+    const chart: EmbeddedChartDef = {
+      id: uid('cht'),
+      title: `${cols[selRange.c2]?.header || 'Series'} Chart`,
+      type,
+      r1: selRange.r1,
+      c1: selRange.c1,
+      r2: selRange.r2,
+      c2: selRange.c2,
+    };
+    updateActiveSheet((s) => ({
+      ...s,
+      charts: [...(s.charts || []), chart],
+    }));
+    setChartsPanelOpen(true);
+    onNotify?.('Added live range chart beside the grid.');
+  };
+
+  const handleOpenNoteEditor = () => {
+    const row = rows[anchor.r];
+    const col = cols[anchor.c];
+    if (!row || !col) return;
+    const existing = sheet.notes?.[cellKey(row.id, col.id)] || '';
+    setNoteModal({ r: anchor.r, c: anchor.c, text: existing });
+  };
+
+  const handleOpenValidationEditor = () => {
+    const row = rows[anchor.r];
+    const col = cols[anchor.c];
+    if (!row || !col) return;
+    const existing = sheet.validations?.[cellKey(row.id, col.id)];
+    setValidationModal({
+      range: { ...selRange },
+      type: existing?.type || 'list',
+      optionsText: (existing?.options || []).join(', '),
+      min: existing?.min || '',
+      max: existing?.max || '',
+      message: existing?.message || '',
+    });
+  };
 
   // Find matches
   const findMatches = useMemo<CellCoord[]>(() => {
@@ -2710,6 +2929,125 @@ export function ExcelWorkspaceView({
     onNotify?.('Exported active sheet as CSV.');
   };
 
+  const handleExportXlsx = () => {
+    try {
+      const wb = XLSX.utils.book_new();
+      sheets.forEach((sh) => {
+        const aoa: (string | number)[][] = [sh.cols.map((c) => c.header)];
+        sh.rows.forEach((r) => {
+          aoa.push(
+            sh.cols.map((c) => {
+              const raw = r.cells[c.id] ?? '';
+              if (raw.startsWith('=')) return '';
+              const n = raw.trim() !== '' ? Number(raw.replace(/,/g, '')) : NaN;
+              return Number.isFinite(n) && !raw.includes('/') && !raw.includes('-') ? n : raw;
+            })
+          );
+        });
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        // Attach live formulas shifted +1 row down for header row
+        sh.rows.forEach((r, rIdx) => {
+          sh.cols.forEach((c, cIdx) => {
+            const raw = r.cells[c.id] ?? '';
+            if (raw.startsWith('=')) {
+              const addr = XLSX.utils.encode_cell({ r: rIdx + 1, c: cIdx });
+              ws[addr] = { t: 'n', f: raw.slice(1) };
+            }
+          });
+        });
+        if (sh.merges?.length) {
+          ws['!merges'] = sh.merges.map((m) => ({
+            s: { r: m.r1 + 1, c: m.c1 },
+            e: { r: m.r2 + 1, c: m.c2 },
+          }));
+        }
+        ws['!cols'] = sh.cols.map((c) => ({ wpx: Math.max(60, c.width || 120) }));
+        ws['!rows'] = [
+          { hpx: 28 },
+          ...sh.rows.map((r) => ({ hpx: Math.max(22, r.height || DEFAULT_ROW_HEIGHT) })),
+        ];
+        const safeName = (sh.name || 'Sheet').slice(0, 31).replace(/[\\/?*[\]:]/g, '_');
+        XLSX.utils.book_append_sheet(wb, ws, safeName);
+      });
+      const base = (library.name || 'fieldbase').toLowerCase().replace(/\s+/g, '_');
+      XLSX.writeFile(wb, `${base}_workbook.xlsx`);
+      onNotify?.(`Exported ${sheets.length} sheet(s) to .xlsx with formulas & merges.`);
+    } catch {
+      onNotify?.('Could not export .xlsx workbook.');
+    }
+  };
+
+  const handleImportWorkbook = async (file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      if (!wb.SheetNames.length) {
+        onNotify?.('No sheets found in the imported file.');
+        return;
+      }
+      const importedSheets: SheetState[] = wb.SheetNames.map((name, sIdx) => {
+        const ws = wb.Sheets[name];
+        const ref = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+        const numCols = Math.max(1, ref.e.c - ref.s.c + 1);
+        const colWidths = ws['!cols'] || [];
+        const newCols: SheetCol[] = Array.from({ length: numCols }, (_, ci) => {
+          const hdrCell = ws[XLSX.utils.encode_cell({ r: ref.s.r, c: ref.s.c + ci })];
+          const wpx = colWidths[ci]?.wpx;
+          return {
+            id: uid('col'),
+            header: hdrCell?.v !== undefined ? String(hdrCell.v) : `Col ${colIndexToLetter(ci)}`,
+            width: wpx && wpx >= 50 ? Math.round(wpx) : 130,
+          };
+        });
+        const newRows: SheetRow[] = [];
+        for (let r = ref.s.r + 1; r <= ref.e.r; r += 1) {
+          const cells: Record<string, string> = {};
+          newCols.forEach((col, ci) => {
+            const addr = XLSX.utils.encode_cell({ r, c: ref.s.c + ci });
+            const cell = ws[addr];
+            if (cell?.f) cells[col.id] = `=${cell.f}`;
+            else if (cell?.v !== undefined && cell.v !== null) cells[col.id] = String(cell.v);
+            else cells[col.id] = '';
+          });
+          newRows.push({ id: uid('row'), cells });
+        }
+        if (newRows.length === 0) {
+          newRows.push({ id: uid('row'), cells: Object.fromEntries(newCols.map((c) => [c.id, ''])) });
+        }
+        const merges: SheetMerge[] = (ws['!merges'] || [])
+          .filter((m) => m.s.r > ref.s.r)
+          .map((m) => ({
+            r1: Math.max(0, m.s.r - ref.s.r - 1),
+            c1: Math.max(0, m.s.c - ref.s.c),
+            r2: Math.max(0, m.e.r - ref.s.r - 1),
+            c2: Math.max(0, m.e.c - ref.s.c),
+          }));
+        return {
+          id: uid(`sh${sIdx}`),
+          name: name.slice(0, 31) || `Sheet ${sIdx + 1}`,
+          cols: newCols,
+          rows: newRows,
+          formats: {},
+          condRules: [],
+          merges,
+          validations: {},
+          notes: {},
+          charts: [],
+        };
+      });
+      setSheets(importedSheets);
+      setActiveSheetIdx(0);
+      setAnchor({ r: 0, c: 0 });
+      setFocus({ r: 0, c: 0 });
+      setColFilters({});
+      setSortState(null);
+      setDirty(true);
+      onNotify?.(`Imported ${importedSheets.length} sheet(s) from ${file.name}.`);
+    } catch {
+      onNotify?.('Failed to import workbook. Please choose a valid .xlsx, .ods, or .csv file.');
+    }
+  };
+
   const addNewSheet = () => {
     const nextNum = sheets.length + 1;
     const blank = buildBlankSheet(`Sheet ${nextNum}`);
@@ -3043,6 +3381,41 @@ export function ExcelWorkspaceView({
             title="Share selected cells or full sheet"
           >
             <Share2 className="w-3 h-3" /> Share
+          </button>
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".xlsx,.xls,.ods,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleImportWorkbook(f);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => handleAddChartFromSelection('bar')}
+            className="h-6 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Create live chart from selected cell range"
+          >
+            <BarChart3 className="w-3 h-3" /> Chart
+          </button>
+          <button
+            type="button"
+            onClick={() => importFileRef.current?.click()}
+            className="h-6 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Import .xlsx, .xls, .ods, or .csv into temporary workspace"
+          >
+            <Upload className="w-3 h-3" /> Import
+          </button>
+          <button
+            type="button"
+            onClick={handleExportXlsx}
+            className="h-6 px-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Export all sheets as real .xlsx workbook with formulas & formatting"
+          >
+            <Download className="w-3 h-3" /> .xlsx
           </button>
           <button
             type="button"
@@ -3850,6 +4223,27 @@ export function ExcelWorkspaceView({
                   <span className="inline-flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" /> Conditional rules</span>
                   <span className="text-[11px] font-mono text-[var(--text-muted)]">{condRules.length}</span>
                 </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button type="button" onClick={() => { handleMergeSelection(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Combine className="w-3.5 h-3.5" /> Merge selected cells
+                </button>
+                <button type="button" onClick={() => { handleUnmergeSelection(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Grid className="w-3.5 h-3.5" /> Unmerge cells
+                </button>
+                <button type="button" onClick={() => { handleOpenValidationEditor(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <ShieldCheck className="w-3.5 h-3.5" /> Data validation rule…
+                </button>
+                <button type="button" onClick={() => { handleOpenNoteEditor(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <StickyNote className="w-3.5 h-3.5" /> Add / edit cell note…
+                </button>
+                <button type="button" onClick={() => { handleAddChartFromSelection('bar'); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <BarChart3 className="w-3.5 h-3.5" /> Insert live range chart
+                </button>
+                {Object.keys(colFilters).length > 0 && (
+                  <button type="button" onClick={() => { setColFilters({}); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)] text-left flex items-center gap-2 cursor-pointer">
+                    <Filter className="w-3.5 h-3.5" /> Clear all column filters
+                  </button>
+                )}
               </div>
             )}
 
@@ -4239,7 +4633,8 @@ export function ExcelWorkspaceView({
         </div>
       )}
 
-      {/* Spreadsheet Grid */}
+      {/* Spreadsheet Grid + Optional Live Charts Side Panel */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row min-w-0 overflow-hidden">
       <div
         ref={gridContainerRef}
         tabIndex={0}
@@ -4311,17 +4706,45 @@ export function ExcelWorkspaceView({
                       <span className="font-mono text-[10px] font-bold text-[var(--text-muted)]">
                         {colIndexToLetter(cIdx)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleSortCol(col.id);
-                        }}
-                        className="text-[10px] text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer px-0.5"
-                        title="Sort column"
-                      >
-                        {isSorted ? (sortState.dir === 'asc' ? '▲' : '▼') : '⇅'}
-                      </button>
+                      <div className="inline-flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                            setFilterSearch('');
+                            setFilterMenu((cur) =>
+                              cur?.colId === col.id
+                                ? null
+                                : {
+                                    colId: col.id,
+                                    x: Math.max(8, Math.min(window.innerWidth - 260, rect.left)),
+                                    y: Math.min(rect.bottom + 4, window.innerHeight - 360),
+                                  }
+                            );
+                          }}
+                          className={`p-0.5 rounded cursor-pointer transition-colors ${
+                            (colFilters[col.id]?.hiddenValues?.length || 0) > 0 || colFilters[col.id]?.fillColor
+                              ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'text-[var(--text-faint)] hover:text-[var(--accent)]'
+                          }`}
+                          title={`Filter ${col.header}`}
+                          aria-label={`Filter ${col.header}`}
+                        >
+                          <Filter className="w-2.5 h-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSortCol(col.id);
+                          }}
+                          className="text-[10px] text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer px-0.5"
+                          title="Sort column"
+                        >
+                          {isSorted ? (sortState.dir === 'asc' ? '▲' : '▼') : '⇅'}
+                        </button>
+                      </div>
                     </div>
                     {renamingColId === col.id ? (
                       <input
@@ -4461,10 +4884,26 @@ export function ExcelWorkspaceView({
                   </td>
 
                   {visibleCols.map(({ col, cIdx }, visColPos) => {
+                    const mInfo = mergeMap.get(`${rIdx}:${cIdx}`);
+                    if (mInfo && !mInfo.anchor) return null;
                     const k = cellKey(row.id, col.id);
                     const raw = row.cells[col.id] ?? '';
                     const computed = evalCache.get(k) ?? raw;
                     const fmt = formats[k] || {};
+                    const cellValidation = sheet.validations?.[k];
+                    const valError = validateCell(String(raw ?? ''), cellValidation);
+                    const cellNote = sheet.notes?.[k] || '';
+                    const sparkNums: number[] | null =
+                      typeof computed === 'string' && computed.startsWith('__SPARKLINE__:')
+                        ? (() => {
+                            try {
+                              const arr = JSON.parse(computed.slice('__SPARKLINE__:'.length));
+                              return Array.isArray(arr) ? arr.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
+                            } catch {
+                              return [];
+                            }
+                          })()
+                        : null;
                     const isEditingHere = editing?.r === rIdx && editing?.c === cIdx;
                     const isAnchor = anchor.r === rIdx && anchor.c === cIdx;
                     const isSelected = isCellSelected(rIdx, cIdx);
@@ -4573,10 +5012,13 @@ export function ExcelWorkspaceView({
                         key={col.id}
                         data-cell-r={rIdx}
                         data-cell-c={cIdx}
+                        rowSpan={mInfo?.anchor ? mInfo.rowSpan : undefined}
+                        colSpan={mInfo?.anchor ? mInfo.colSpan : undefined}
+                        title={valError ? `⚠ ${valError}${cellNote ? ` · Note: ${cellNote}` : ''}` : cellNote || undefined}
                         style={{
-                          width: col.width,
-                          minWidth: col.width,
-                          maxWidth: col.width,
+                          width: mInfo?.anchor ? undefined : col.width,
+                          minWidth: mInfo?.anchor ? undefined : col.width,
+                          maxWidth: mInfo?.anchor ? undefined : col.width,
                           left: isFrozenCol ? stickyLeft : undefined,
                           top: isFrozenRow ? stickyTop : undefined,
                           fontFamily: fontFamStyle,
@@ -4645,6 +5087,29 @@ export function ExcelWorkspaceView({
                         }`}
                       >
                         {isEditingHere ? (
+                          cellValidation?.type === 'list' && (cellValidation.options?.length || 0) > 0 ? (
+                            <select
+                              autoFocus
+                              value={editing.draft}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCellRaw(rIdx, cIdx, val);
+                                setEditing(null);
+                              }}
+                              onBlur={() => setEditing(null)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') setEditing(null);
+                              }}
+                              className="w-full h-full bg-[var(--bg-surface)] text-[var(--text-primary)] text-[12px] outline-none cursor-pointer"
+                            >
+                              <option value="">(select…)</option>
+                              {(cellValidation.options || []).map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
                           <input
                             ref={cellInputRef}
                             type="text"
@@ -4677,10 +5142,48 @@ export function ExcelWorkspaceView({
                             }}
                             className="w-full h-full bg-[var(--bg-surface)] text-[var(--text-primary)] font-mono text-[13px] sm:text-[12px] outline-none"
                           />
+                          )
+                        ) : sparkNums !== null && !showFormulas ? (
+                          sparkNums.length < 2 ? (
+                            <span className="text-[10px] text-[var(--text-faint)] font-mono">sparkline (≥2)</span>
+                          ) : (
+                            <svg viewBox="0 0 100 24" preserveAspectRatio="none" className="w-full h-5 overflow-visible">
+                              {(() => {
+                                const min = Math.min(...sparkNums);
+                                const max = Math.max(...sparkNums);
+                                const span = max - min || 1;
+                                const pts = sparkNums.map((n, i) => {
+                                  const x = (i / (sparkNums.length - 1)) * 96 + 2;
+                                  const y = 21 - ((n - min) / span) * 18;
+                                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                                });
+                                const lastX = 98;
+                                const lastY = 21 - ((sparkNums[sparkNums.length - 1] - min) / span) * 18;
+                                return (
+                                  <>
+                                    <polyline fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" points={pts.join(' ')} />
+                                    <circle cx={lastX} cy={lastY} r="2.2" fill="var(--accent)" />
+                                  </>
+                                );
+                              })()}
+                            </svg>
+                          )
                         ) : (
                           <div className={fmt.wrap ? 'whitespace-normal break-words leading-tight' : 'truncate'}>
                             {displayVal}
                           </div>
+                        )}
+                        {cellNote && !isEditingHere && (
+                          <span
+                            className="pointer-events-none absolute top-0 right-0 w-0 h-0 border-t-[7px] border-l-[7px] border-t-amber-500 border-l-transparent"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {valError && !isEditingHere && (
+                          <span
+                            className="pointer-events-none absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-rose-500"
+                            aria-hidden="true"
+                          />
                         )}
 
                         {/* Auto-Fill Handle (drag down/up/right/left or double-click to fill down) */}
@@ -4710,6 +5213,242 @@ export function ExcelWorkspaceView({
             })()}
           </tbody>
         </table>
+      </div>
+
+      {/* Live Embedded Range Charts Side Panel */}
+      {(chartsPanelOpen || (sheet.charts?.length || 0) > 0) && (
+        <aside
+          className={`border-t lg:border-t-0 lg:border-l border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-col shrink-0 overflow-hidden transition-all ${
+            chartsPanelOpen ? 'h-64 lg:h-auto lg:w-[320px] xl:w-[360px]' : 'h-8 lg:h-auto lg:w-9'
+          }`}
+        >
+          {!chartsPanelOpen ? (
+            <button
+              type="button"
+              onClick={() => setChartsPanelOpen(true)}
+              className="w-full h-full flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer lg:flex-col"
+              title="Open embedded charts panel"
+            >
+              <BarChart3 className="w-4 h-4 shrink-0" />
+              <span className="lg:[writing-mode:vertical-rl]">Charts ({sheet.charts?.length || 0})</span>
+            </button>
+          ) : (
+            <>
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                  <BarChart3 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>Charts ({sheet.charts?.length || 0})</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAddChartFromSelection('bar')}
+                    className="h-6 px-2 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-semibold hover:opacity-90 cursor-pointer"
+                    title="Add chart from currently selected range"
+                  >
+                    + Range
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartsPanelOpen(false)}
+                    className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
+                    title="Collapse charts panel"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                {(sheet.charts || []).length === 0 ? (
+                  <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
+                    Select a range of labels and numbers on the grid, then click <strong>+ Range</strong> to drop a live updating chart here.
+                  </p>
+                ) : (
+                  (sheet.charts || []).map((cht) => {
+                    const rStart = Math.max(0, Math.min(cht.r1, cht.r2));
+                    const rEnd = Math.min(rows.length - 1, Math.max(cht.r1, cht.r2));
+                    const cStart = Math.max(0, Math.min(cht.c1, cht.c2));
+                    const cEnd = Math.min(cols.length - 1, Math.max(cht.c1, cht.c2));
+                    const multiCol = cEnd > cStart;
+                    const pts: Array<{ label: string; value: number; xVal: number }> = [];
+                    for (let r = rStart; r <= rEnd; r += 1) {
+                      const row = rows[r];
+                      if (!row) continue;
+                      const lblRaw = evalCache.get(cellKey(row.id, cols[cStart].id)) ?? row.cells[cols[cStart].id] ?? `R${r + 1}`;
+                      const vRaw = evalCache.get(cellKey(row.id, cols[cEnd].id)) ?? row.cells[cols[cEnd].id] ?? 0;
+                      const vNum = parseNumeric(vRaw) ?? 0;
+                      const xNum = multiCol ? parseNumeric(lblRaw) ?? pts.length + 1 : pts.length + 1;
+                      pts.push({ label: String(lblRaw || `R${r + 1}`).slice(0, 14), value: vNum, xVal: xNum });
+                    }
+                    const maxV = Math.max(1, ...pts.map((p) => Math.abs(p.value)));
+                    const totalV = pts.reduce((a, b) => a + Math.max(0, b.value), 0) || 1;
+                    const palette = ['#2563eb', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#f97316'];
+                    return (
+                      <div key={cht.id} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={cht.title}
+                            onChange={(e) =>
+                              updateActiveSheet((s) => ({
+                                ...s,
+                                charts: (s.charts || []).map((c) => (c.id === cht.id ? { ...c, title: e.target.value } : c)),
+                              }), false)
+                            }
+                            className="flex-1 min-w-0 bg-transparent text-[12px] font-semibold text-[var(--text-primary)] outline-none border-b border-transparent focus:border-[var(--accent)]"
+                          />
+                          <select
+                            value={cht.type}
+                            onChange={(e) =>
+                              updateActiveSheet((s) => ({
+                                ...s,
+                                charts: (s.charts || []).map((c) =>
+                                  c.id === cht.id ? { ...c, type: e.target.value as EmbeddedChartDef['type'] } : c
+                                ),
+                              }))
+                            }
+                            className="h-6 px-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[10.5px] outline-none cursor-pointer"
+                          >
+                            <option value="bar">Bar</option>
+                            <option value="line">Line</option>
+                            <option value="pie">Pie</option>
+                            <option value="scatter">Scatter</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveSheet((s) => ({
+                                ...s,
+                                charts: (s.charts || []).filter((c) => c.id !== cht.id),
+                              }))
+                            }
+                            className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer"
+                            title="Remove chart"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-faint)]">
+                          {colIndexToLetter(cStart)}{rStart + 1}:{colIndexToLetter(cEnd)}{rEnd + 1} · {pts.length} pts
+                        </div>
+                        {pts.length === 0 ? (
+                          <div className="h-28 flex items-center justify-center text-[11px] text-[var(--text-faint)]">No numeric data</div>
+                        ) : cht.type === 'bar' ? (
+                          <svg viewBox="0 0 260 120" className="w-full h-32">
+                            {pts.slice(0, 16).map((p, i) => {
+                              const count = Math.min(pts.length, 16);
+                              const bw = Math.max(6, (236 / count) - 4);
+                              const x = 14 + i * (236 / count);
+                              const bh = Math.max(2, (Math.max(0, p.value) / maxV) * 86);
+                              const y = 96 - bh;
+                              return (
+                                <g key={i}>
+                                  <rect x={x} y={y} width={bw} height={bh} rx="2" fill={palette[i % palette.length]}>
+                                    <title>{`${p.label}: ${p.value}`}</title>
+                                  </rect>
+                                  {count <= 8 && (
+                                    <text x={x + bw / 2} y={110} fontSize="8" textAnchor="middle" fill="var(--text-muted)">
+                                      {p.label.slice(0, 6)}
+                                    </text>
+                                  )}
+                                </g>
+                              );
+                            })}
+                          </svg>
+                        ) : cht.type === 'line' ? (
+                          <svg viewBox="0 0 260 120" className="w-full h-32">
+                            {(() => {
+                              const linePts = pts.map((p, i) => {
+                                const x = pts.length === 1 ? 130 : 14 + (i / (pts.length - 1)) * 232;
+                                const y = 96 - (Math.max(0, p.value) / maxV) * 82;
+                                return { x, y, p };
+                              });
+                              return (
+                                <>
+                                  <polyline
+                                    fill="none"
+                                    stroke="var(--accent)"
+                                    strokeWidth="2.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    points={linePts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                                  />
+                                  {linePts.map((pt, i) => (
+                                    <circle key={i} cx={pt.x} cy={pt.y} r="3" fill="var(--accent)">
+                                      <title>{`${pt.p.label}: ${pt.p.value}`}</title>
+                                    </circle>
+                                  ))}
+                                </>
+                              );
+                            })()}
+                          </svg>
+                        ) : cht.type === 'pie' ? (
+                          <div className="flex items-center gap-2">
+                            <svg viewBox="0 0 110 110" className="w-28 h-28 shrink-0">
+                              {(() => {
+                                let acc = 0;
+                                const cx = 55;
+                                const cy = 55;
+                                const r = 46;
+                                return pts.slice(0, 10).map((p, i) => {
+                                  const frac = Math.max(0, p.value) / totalV;
+                                  if (frac <= 0) return null;
+                                  const a1 = acc * Math.PI * 2 - Math.PI / 2;
+                                  acc += frac;
+                                  const a2 = acc * Math.PI * 2 - Math.PI / 2;
+                                  const x1 = cx + Math.cos(a1) * r;
+                                  const y1 = cy + Math.sin(a1) * r;
+                                  const x2 = cx + Math.cos(a2) * r;
+                                  const y2 = cy + Math.sin(a2) * r;
+                                  const large = frac > 0.5 ? 1 : 0;
+                                  const d = frac >= 0.999
+                                    ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
+                                    : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
+                                  return (
+                                    <path key={i} d={d} fill={palette[i % palette.length]} stroke="var(--bg-canvas)" strokeWidth="1">
+                                      <title>{`${p.label}: ${p.value} (${(frac * 100).toFixed(1)}%)`}</title>
+                                    </path>
+                                  );
+                                });
+                              })()}
+                            </svg>
+                            <div className="min-w-0 flex-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
+                              {pts.slice(0, 8).map((p, i) => (
+                                <div key={i} className="flex items-center gap-1 min-w-0">
+                                  <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: palette[i % palette.length] }} />
+                                  <span className="truncate text-[var(--text-secondary)]">{p.label}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <svg viewBox="0 0 260 120" className="w-full h-32">
+                            {(() => {
+                              const xs = pts.map((p) => p.xVal);
+                              const minX = Math.min(...xs);
+                              const maxX = Math.max(...xs);
+                              const spanX = maxX - minX || 1;
+                              return pts.map((p, i) => {
+                                const x = 18 + ((p.xVal - minX) / spanX) * 224;
+                                const y = 96 - (Math.max(0, p.value) / maxV) * 80;
+                                return (
+                                  <circle key={i} cx={x} cy={y} r="4" fill={palette[i % palette.length]} opacity="0.85">
+                                    <title>{`${p.label}: (${p.xVal}, ${p.value})`}</title>
+                                  </circle>
+                                );
+                              });
+                            })()}
+                          </svg>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+        </aside>
+      )}
       </div>
 
       {/* Bottom Sheet Tabs + Live Selection Stats Bar (single scrollable row on mobile) */}
@@ -5019,6 +5758,42 @@ export function ExcelWorkspaceView({
                 <X className="w-3.5 h-3.5" /> Unfreeze all panes
               </button>
             )}
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => { handleMergeSelection(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Combine className="w-3.5 h-3.5" /> Merge cells
+            </button>
+            <button
+              type="button"
+              onClick={() => { handleUnmergeSelection(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Grid className="w-3.5 h-3.5" /> Unmerge cells
+            </button>
+            <button
+              type="button"
+              onClick={() => { handleOpenNoteEditor(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <StickyNote className="w-3.5 h-3.5" /> Add / edit cell note…
+            </button>
+            <button
+              type="button"
+              onClick={() => { handleOpenValidationEditor(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" /> Data validation…
+            </button>
+            <button
+              type="button"
+              onClick={() => { handleAddChartFromSelection('bar'); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> Chart selected range
+            </button>
             <div className="my-1 border-t border-[var(--border-subtle)]" />
             {activeCol && (
               <>
@@ -5478,6 +6253,389 @@ export function ExcelWorkspaceView({
                 >
                   <Printer className="w-3.5 h-3.5" /> Print / PDF
                 </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Header AutoFilter Popover */}
+      {filterMenu &&
+        typeof document !== 'undefined' &&
+        (() => {
+          const col = cols.find((c) => c.id === filterMenu.colId);
+          if (!col) return null;
+          const counts = new Map<string, number>();
+          const colors = new Set<string>();
+          rows.forEach((r) => {
+            const k = cellKey(r.id, col.id);
+            const raw = evalCache.get(k) ?? r.cells[col.id] ?? '';
+            const str = String(raw ?? '').trim();
+            const label = str === '' ? '(Blanks)' : str;
+            counts.set(label, (counts.get(label) || 0) + 1);
+            if (formats[k]?.bgColor) colors.add(formats[k].bgColor!);
+          });
+          const uniqueVals = Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+          const q = filterSearch.trim().toLowerCase();
+          const shown = q ? uniqueVals.filter(([v]) => v.toLowerCase().includes(q)) : uniqueVals;
+          const curFilter = colFilters[col.id] || { hiddenValues: [] as string[] };
+          const hiddenSet = new Set(curFilter.hiddenValues);
+          const updateFilter = (next: { hiddenValues: string[]; fillColor?: string }) => {
+            setColFilters((prev) => {
+              if (next.hiddenValues.length === 0 && !next.fillColor) {
+                const cp = { ...prev };
+                delete cp[col.id];
+                return cp;
+              }
+              return { ...prev, [col.id]: next };
+            });
+          };
+          return createPortal(
+            <>
+              <div className="fixed inset-0 z-[129]" onClick={() => setFilterMenu(null)} />
+              <div
+                style={{ left: filterMenu.x, top: filterMenu.y }}
+                onClick={(e) => e.stopPropagation()}
+                className="fixed z-[130] w-64 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] shadow-2xl p-2.5 space-y-2 text-[12px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--text-primary)] truncate">Filter: {col.header}</span>
+                  <button type="button" onClick={() => setFilterMenu(null)} className="p-0.5 rounded hover:bg-[var(--bg-hover)] cursor-pointer">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => { toggleSortCol(col.id, 'asc'); setFilterMenu(null); }}
+                    className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <ArrowDownAZ className="w-3 h-3" /> Sort A→Z
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { toggleSortCol(col.id, 'desc'); setFilterMenu(null); }}
+                    className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <ArrowUpZA className="w-3 h-3" /> Sort Z→A
+                  </button>
+                </div>
+                {colors.size > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-medium text-[var(--text-muted)]">Filter by fill color</div>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateFilter({ ...curFilter, fillColor: undefined })}
+                        className={`h-5 px-1.5 rounded text-[10px] border cursor-pointer ${!curFilter.fillColor ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-[var(--border-default)]'}`}
+                      >
+                        Any
+                      </button>
+                      {Array.from(colors).map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => updateFilter({ ...curFilter, fillColor: curFilter.fillColor === hex ? undefined : hex })}
+                          style={{ backgroundColor: hex }}
+                          className={`w-5 h-5 rounded border cursor-pointer ${curFilter.fillColor === hex ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/40' : 'border-black/20'}`}
+                          title={hex}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <input
+                  type="text"
+                  value={filterSearch}
+                  onChange={(e) => setFilterSearch(e.target.value)}
+                  placeholder="Search values…"
+                  className="w-full h-7 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11.5px] outline-none focus:border-[var(--accent)]"
+                />
+                <div className="flex items-center justify-between text-[10.5px] px-0.5">
+                  <button
+                    type="button"
+                    onClick={() => updateFilter({ ...curFilter, hiddenValues: [] })}
+                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateFilter({ ...curFilter, hiddenValues: uniqueVals.map(([v]) => v) })}
+                    className="text-[var(--text-muted)] hover:underline cursor-pointer"
+                  >
+                    Deselect all
+                  </button>
+                </div>
+                <div className="max-h-44 overflow-y-auto space-y-0.5 border-t border-[var(--border-subtle)] pt-1">
+                  {shown.map(([val, cnt]) => {
+                    const checked = !hiddenSet.has(val);
+                    return (
+                      <label key={val} className="flex items-center gap-2 px-1 py-0.5 rounded hover:bg-[var(--bg-hover)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const next = new Set(hiddenSet);
+                            if (checked) next.add(val);
+                            else next.delete(val);
+                            updateFilter({ ...curFilter, hiddenValues: Array.from(next) });
+                          }}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span className="flex-1 min-w-0 truncate text-[11.5px]">{val}</span>
+                        <span className="font-mono text-[10px] text-[var(--text-faint)]">{cnt}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="flex justify-end gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateFilter({ hiddenValues: [], fillColor: undefined });
+                      setFilterMenu(null);
+                    }}
+                    className="h-7 px-2.5 rounded-md border border-[var(--border-default)] text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    Clear filter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterMenu(null)}
+                    className="h-7 px-3 rounded-md bg-[var(--accent)] text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </>,
+            document.body
+          );
+        })()}
+
+      {/* Cell Note Modal */}
+      {noteModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[140] bg-black/45 flex items-center justify-center p-4" onClick={() => setNoteModal(null)}>
+            <div
+              className="w-full max-w-sm rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-4 space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[13.5px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <StickyNote className="w-4 h-4 text-amber-500" />
+                  Cell Note ({colIndexToLetter(noteModal.c)}{noteModal.r + 1})
+                </span>
+                <button type="button" onClick={() => setNoteModal(null)} className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <textarea
+                autoFocus
+                rows={4}
+                value={noteModal.text}
+                onChange={(e) => setNoteModal({ ...noteModal, text: e.target.value })}
+                placeholder="Write a note or comment for this cell…"
+                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5 text-[12.5px] outline-none focus:border-[var(--accent)]"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const row = rows[noteModal.r];
+                    const col = cols[noteModal.c];
+                    if (row && col) {
+                      const k = cellKey(row.id, col.id);
+                      updateActiveSheet((s) => {
+                        const next = { ...(s.notes || {}) };
+                        delete next[k];
+                        return { ...s, notes: next };
+                      });
+                    }
+                    setNoteModal(null);
+                  }}
+                  className="h-8 px-3 rounded-lg text-[12px] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                >
+                  Delete note
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setNoteModal(null)}
+                    className="h-8 px-3 rounded-lg border border-[var(--border-default)] text-[12px] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const row = rows[noteModal.r];
+                      const col = cols[noteModal.c];
+                      if (row && col) {
+                        const k = cellKey(row.id, col.id);
+                        const trimmed = noteModal.text.trim();
+                        updateActiveSheet((s) => {
+                          const next = { ...(s.notes || {}) };
+                          if (trimmed) next[k] = trimmed;
+                          else delete next[k];
+                          return { ...s, notes: next };
+                        });
+                      }
+                      setNoteModal(null);
+                    }}
+                    className="h-8 px-3.5 rounded-lg bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer"
+                  >
+                    Save note
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Data Validation Modal */}
+      {validationModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[140] bg-black/45 flex items-center justify-center p-4" onClick={() => setValidationModal(null)}>
+            <div
+              className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-4 space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[13.5px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-[var(--accent)]" />
+                  Data Validation ({colIndexToLetter(validationModal.range.c1)}{validationModal.range.r1 + 1}:{colIndexToLetter(validationModal.range.c2)}{validationModal.range.r2 + 1})
+                </span>
+                <button type="button" onClick={() => setValidationModal(null)} className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-2.5 text-[12.5px]">
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Validation type</span>
+                  <select
+                    value={validationModal.type}
+                    onChange={(e) => setValidationModal({ ...validationModal, type: e.target.value as CellValidation['type'] })}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="list">Dropdown list</option>
+                    <option value="number">Number range</option>
+                    <option value="date">Date range</option>
+                    <option value="text_length">Text length</option>
+                  </select>
+                </label>
+                {validationModal.type === 'list' ? (
+                  <label className="block space-y-1">
+                    <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Allowed options (comma-separated)</span>
+                    <input
+                      type="text"
+                      value={validationModal.optionsText}
+                      onChange={(e) => setValidationModal({ ...validationModal, optionsText: e.target.value })}
+                      placeholder="Open, In Progress, Done"
+                      className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </label>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Min (optional)</span>
+                      <input
+                        type={validationModal.type === 'date' ? 'date' : 'text'}
+                        value={validationModal.min}
+                        onChange={(e) => setValidationModal({ ...validationModal, min: e.target.value })}
+                        className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Max (optional)</span>
+                      <input
+                        type={validationModal.type === 'date' ? 'date' : 'text'}
+                        value={validationModal.max}
+                        onChange={(e) => setValidationModal({ ...validationModal, max: e.target.value })}
+                        className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                  </div>
+                )}
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Custom warning message (optional)</span>
+                  <input
+                    type="text"
+                    value={validationModal.message}
+                    onChange={(e) => setValidationModal({ ...validationModal, message: e.target.value })}
+                    placeholder="Please enter a valid value"
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] outline-none focus:border-[var(--accent)]"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateActiveSheet((s) => {
+                      const next = { ...(s.validations || {}) };
+                      for (let r = validationModal.range.r1; r <= validationModal.range.r2; r += 1) {
+                        for (let c = validationModal.range.c1; c <= validationModal.range.c2; c += 1) {
+                          const row = s.rows[r];
+                          const col = s.cols[c];
+                          if (row && col) delete next[cellKey(row.id, col.id)];
+                        }
+                      }
+                      return { ...s, validations: next };
+                    });
+                    setValidationModal(null);
+                  }}
+                  className="h-8 px-3 rounded-lg text-[12px] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                >
+                  Clear rule
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setValidationModal(null)}
+                    className="h-8 px-3 rounded-lg border border-[var(--border-default)] text-[12px] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rule: CellValidation = {
+                        type: validationModal.type,
+                        options:
+                          validationModal.type === 'list'
+                            ? validationModal.optionsText
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                            : undefined,
+                        min: validationModal.min.trim() || undefined,
+                        max: validationModal.max.trim() || undefined,
+                        message: validationModal.message.trim() || undefined,
+                      };
+                      updateActiveSheet((s) => {
+                        const next = { ...(s.validations || {}) };
+                        for (let r = validationModal.range.r1; r <= validationModal.range.r2; r += 1) {
+                          for (let c = validationModal.range.c1; c <= validationModal.range.c2; c += 1) {
+                            const row = s.rows[r];
+                            const col = s.cols[c];
+                            if (row && col) next[cellKey(row.id, col.id)] = rule;
+                          }
+                        }
+                        return { ...s, validations: next };
+                      });
+                      setValidationModal(null);
+                      onNotify?.('Applied data validation rule.');
+                    }}
+                    className="h-8 px-3.5 rounded-lg bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer"
+                  >
+                    Apply rule
+                  </button>
+                </div>
               </div>
             </div>
           </div>,

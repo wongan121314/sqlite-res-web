@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.24';
+export const APP_VERSION = '4.0';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -14,6 +14,11 @@ export interface WhatsNewItem {
 }
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
+  {
+    title: 'Fieldbase v4.0: Cross-Filtering, KPI Gauges, Saved Views, History, Conflicts & Excel Pro',
+    description:
+      'Click any Dashboard chart bar or slice to cross-filter every other widget live, add KPI goal/target radial gauges, save full named views (filters, sort, grouping, hidden columns, column order) with quick-switch chips, browse per-record Revision History with one-click rollback, resolve offline edit conflicts side-by-side, and power up Excel Workspace with AutoFilter dropdowns, Merge Cells, Data Validation, Cell Notes, Embedded Range Charts, Sparklines, and true multi-sheet .xlsx/.ods import & export.',
+  },
   {
     title: 'Matrix View, Google-Style Calendar, Excel Borders & SQL AI/Excel',
     description:
