@@ -91,6 +91,7 @@ import { StatusWorkflowField, SubformField } from './WorkflowSubformEditors';
 import {
   formatDateScheduleSummary,
   getNowValueForFieldType,
+  normalizeDateForField,
   parseDateSchedule,
   parseFlexibleDate,
   serializeDateSchedule,
@@ -133,8 +134,9 @@ interface RecordDrawerProps {
   onSave: (
     draft: Record<string, CellValue>,
     isNew: boolean,
-    existingId?: string
-  ) => Promise<{ ok: boolean; error?: string }> | void;
+    existingId?: string,
+    keepOpen?: boolean
+  ) => Promise<{ ok: boolean; error?: string; recordId?: string }> | void;
   onDelete: (recordId: string) => void;
   onDuplicate: (row: RecordRow) => void;
   onNavigateRecord: (recordId: string) => void;
@@ -227,11 +229,21 @@ function buildInitialDraft(
   library.fields.forEach((f) => {
     if (isLayoutFieldType(f.type)) return;
     if (!isNew && record && record[f.key] !== undefined) {
-      draft[f.key] = record[f.key] ?? '';
+      const rawVal = record[f.key] ?? '';
+      if (['date', 'datetime', 'time', 'month', 'week', 'year'].includes(f.type) && rawVal !== '') {
+        draft[f.key] = normalizeDateForField(rawVal, f.type, Boolean(f.options?.showSeconds));
+      } else {
+        draft[f.key] = rawVal;
+      }
       return;
     }
     if (initialPreset && initialPreset[f.key] !== undefined) {
-      draft[f.key] = initialPreset[f.key];
+      const rawVal = initialPreset[f.key];
+      if (['date', 'datetime', 'time', 'month', 'week', 'year'].includes(f.type) && rawVal !== '') {
+        draft[f.key] = normalizeDateForField(rawVal, f.type, Boolean(f.options?.showSeconds));
+      } else {
+        draft[f.key] = rawVal;
+      }
       return;
     }
     if (isNew && (f.type === 'integer' || f.type === 'real') && f.options?.autoIncrement) {
@@ -280,8 +292,8 @@ function buildInitialDraft(
       });
       return;
     }
-    if (isNew && f.options?.defaultToNow && ['date', 'time', 'datetime', 'month', 'week'].includes(f.type)) {
-      draft[f.key] = getNowValueForFieldType(f.type);
+    if (isNew && f.options?.defaultToNow && ['date', 'time', 'datetime', 'month', 'week', 'year'].includes(f.type)) {
+      draft[f.key] = f.type === 'year' ? String(new Date().getFullYear()) : getNowValueForFieldType(f.type);
       return;
     }
     if (
@@ -859,6 +871,7 @@ export function RecordDrawer({
   const [dirty, setDirty] = useState(isNew || Boolean(initialDraftOverride));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
@@ -996,10 +1009,11 @@ export function RecordDrawer({
   const hasPrev = !isNew && currentIdx > 0;
   const hasNext = !isNew && currentIdx >= 0 && currentIdx < siblingIds.length - 1;
 
-  const handleSave = async (e?: React.FormEvent) => {
+  const handleSave = async (e?: React.FormEvent, keepOpen = false) => {
     if (e) e.preventDefault();
     if (saving) return;
     setError(null);
+    setSavedNotice(null);
     setSaving(true);
     try {
       let nextDraft = draft;
@@ -1094,12 +1108,32 @@ export function RecordDrawer({
       }
       if (psPatched) payloadDraft = cloned;
 
-      const result = await onSave(payloadDraft, isNew, record?.__id);
+      const result = await onSave(payloadDraft, isNew, record?.__id, keepOpen);
       if (result && !result.ok) {
         setError(result.error || 'Could not save record to local storage. Please try again.');
         return;
       }
-      setDirty(false);
+      if (keepOpen) {
+        if (isNew) {
+          const nextRows = [
+            {
+              __id: result?.recordId || `tmp_${Date.now()}`,
+              __createdAt: new Date().toISOString(),
+              __updatedAt: new Date().toISOString(),
+              ...payloadDraft,
+            } as RecordRow,
+            ...existingRows,
+          ];
+          setDraft(buildInitialDraft(library, null, true, nextRows));
+          setSavedNotice(`Saved ${library.singularName}! Ready for the next entry.`);
+        } else {
+          setSavedNotice('Changes saved.');
+        }
+        setDirty(false);
+        setTimeout(() => setSavedNotice(null), 2600);
+      } else {
+        setDirty(false);
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -1113,7 +1147,7 @@ export function RecordDrawer({
 
   handleSaveRef.current = () => {
     if (!saving && (dirty || isNew || activeRecorderCount > 0)) {
-      void handleSave();
+      void handleSave(undefined, false);
     }
   };
 
@@ -2287,9 +2321,15 @@ export function RecordDrawer({
 
         <div className="px-5 py-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0">
           <div className="text-[12px] text-[var(--text-muted)]">
-            {saving ? 'Saving to IndexedDB…' : dirty ? 'Unsaved changes' : 'All changes saved'}
+            {saving
+              ? 'Saving…'
+              : savedNotice
+                ? <span className="text-[var(--success)] font-medium">{savedNotice}</span>
+                : dirty
+                  ? 'Unsaved changes'
+                  : 'All changes saved'}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
             {((dirty && !isNew) || (isChildReturnFlow && onBack)) && !saving && (
               <button
                 type="button"
@@ -2301,31 +2341,46 @@ export function RecordDrawer({
                   setDraft(buildInitialDraft(library, record, false, existingRows));
                   setDirty(false);
                   setError(null);
+                  setSavedNotice(null);
                 }}
-                className="h-9 px-3 rounded-lg border border-[var(--border-default)] text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5"
+                className="h-9 px-3 rounded-lg border border-[var(--border-default)] text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Discard
               </button>
             )}
+            {!isChildReturnFlow && (
+              <button
+                type="button"
+                onClick={() => void handleSave(undefined, true)}
+                disabled={saving || (!dirty && !isNew && activeRecorderCount === 0)}
+                className="h-9 px-3.5 rounded-lg border border-[var(--accent)]/60 bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] disabled:opacity-45 text-[var(--accent)] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                title={isNew ? 'Save and stay open to add another record' : 'Save changes and keep form open'}
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving…' : isNew ? 'Save & Add Next' : 'Save'}</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void handleSave()}
+              onClick={() => void handleSave(undefined, false)}
               disabled={saving || (!dirty && !isNew && activeRecorderCount === 0)}
               style={{
                 backgroundColor: formTheme?.accentColor || undefined,
                 borderRadius: formTheme?.borderRadius || undefined,
               }}
-              className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors"
-              title="Save record (Ctrl+S / Cmd+S · Ctrl+Enter)"
+              className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Save and close form (Ctrl+S / Cmd+S · Ctrl+Enter)"
             >
-              <Save className="w-3.5 h-3.5" />
+              <Check className="w-3.5 h-3.5" />
               <span>
                 {saving
                   ? 'Saving…'
-                  : isNew
-                    ? `Create ${library.singularName}`
-                    : 'Save Record'}
+                  : isChildReturnFlow
+                    ? 'Save & Return'
+                    : isNew
+                      ? 'Save & Close'
+                      : 'Save & Close'}
               </span>
               {!saving && (
                 <kbd className="hidden sm:inline-block ml-1 px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-mono font-medium">
@@ -3472,10 +3527,9 @@ function FieldControl({
           : field.type === 'datetime'
             ? 'datetime-local'
             : field.type;
-      const displayVal =
-        !customDateMode && field.type === 'datetime'
-          ? strVal.replace(' ', 'T').slice(0, showSec ? 19 : 16)
-          : strVal;
+      const displayVal = customDateMode
+        ? strVal
+        : normalizeDateForField(strVal, field.type, showSec);
       const dateTiles =
         (showSetEventTile && ['date', 'datetime', 'time'].includes(field.type) && !disabled) ||
         (allowCustom && !disabled) ? (

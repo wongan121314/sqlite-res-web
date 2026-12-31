@@ -4364,6 +4364,26 @@ export function CalendarView({
             durationMinutes: 60,
             detail,
           });
+        } else {
+          const flexDt = parseFlexibleDate(val);
+          if (flexDt) {
+            const dk = `${flexDt.getFullYear()}-${String(flexDt.getMonth() + 1).padStart(2, '0')}-${String(flexDt.getDate()).padStart(2, '0')}`;
+            if (dateFilter !== 'all' && !matchesDateFilter(dk, dateFilter, '')) return;
+            const timePrefix =
+              f.type === 'datetime' && (flexDt.getHours() || flexDt.getMinutes())
+                ? `${String(flexDt.getHours()).padStart(2, '0')}:${String(flexDt.getMinutes()).padStart(2, '0')}`
+                : undefined;
+            pushEvent(dk, {
+              library: lib,
+              row,
+              fieldKey: f.key,
+              label: summarizeRecordTitle(lib, row),
+              timePrefix,
+              startMinutes: parseMinutesFromTimePrefix(timePrefix),
+              durationMinutes: 60,
+              detail,
+            });
+          }
         }
       });
     });

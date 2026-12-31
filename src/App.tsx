@@ -1959,7 +1959,8 @@ export default function App() {
     libraryId: string,
     draft: Record<string, CellValue>,
     isNew: boolean,
-    existingId?: string
+    existingId?: string,
+    saveOptions?: { keepOpen?: boolean }
   ): Promise<{ ok: boolean; error?: string; recordId?: string }> => {
     // Route directly to Firestore when saving to an invited shared library
     const invitedEntry =
@@ -2086,7 +2087,7 @@ export default function App() {
         } else {
           void updateSharedRecord(fbUser, libraryId, row).catch(() => {});
         }
-        setDrawerState(null);
+        if (!saveOptions?.keepOpen) setDrawerState(null);
         showToast(isNew ? 'Queued offline — will sync when online' : 'Update queued offline');
         return { ok: true, recordId: row.__id };
       }
@@ -2101,7 +2102,7 @@ export default function App() {
         if (!isNew && existingId && existingSharedRow) {
           recordRevisionEntry(libraryId, existingId, existingSharedRow, row, 'update');
         }
-        setDrawerState(null);
+        if (!saveOptions?.keepOpen) setDrawerState(null);
         showToast(isNew ? 'Shared record added' : 'Shared record updated');
         return { ok: true, recordId: row.__id };
       } catch (err) {
@@ -2267,7 +2268,7 @@ export default function App() {
       recordRevisionEntry(libraryId, existingId, prevRow, savedRow, 'update');
     }
     setPersistenceError(null);
-    setDrawerState(null);
+    if (!saveOptions?.keepOpen) setDrawerState(null);
     showToast(isNew ? 'Record & attachments saved' : 'Record saved');
 
     // Mirror to Firestore if this owned library is shared
@@ -3716,9 +3717,11 @@ export default function App() {
           width: rf.width || (rf.type === 'textarea' || rf.type.startsWith('layout_') ? 'full' : 'half'),
           required: Boolean(rf.required),
           readonly: rf.readonly,
+          hiddenInForm: rf.hiddenInForm,
           isTitle: rf.isTitle !== undefined ? rf.isTitle : idx === 0,
           showInTable: rf.showInTable !== undefined ? rf.showInTable : true,
-          showInCard: true,
+          showInCard: rf.showInCard !== undefined ? rf.showInCard : true,
+          showInReminders: rf.showInReminders,
           helpText: rf.helpText,
           options: mergedOptions,
         };
@@ -3800,10 +3803,13 @@ export default function App() {
             type: ef.type || cur.type,
             required: ef.required !== undefined ? ef.required : cur.required,
             readonly: ef.readonly !== undefined ? ef.readonly : cur.readonly,
+            hiddenInForm: ef.hiddenInForm !== undefined ? ef.hiddenInForm : cur.hiddenInForm,
             width: ef.width || cur.width,
             section: ef.section !== undefined ? ef.section.trim() || cur.section : cur.section,
             isTitle: ef.isTitle !== undefined ? ef.isTitle : cur.isTitle,
             showInTable: ef.showInTable !== undefined ? ef.showInTable : cur.showInTable,
+            showInCard: ef.showInCard !== undefined ? ef.showInCard : cur.showInCard,
+            showInReminders: ef.showInReminders !== undefined ? ef.showInReminders : cur.showInReminders,
             helpText: ef.helpText !== undefined ? ef.helpText : cur.helpText,
             options: mergedOptions,
           };
@@ -3831,9 +3837,11 @@ export default function App() {
             width: af.width || (af.type === 'textarea' || af.type.startsWith('layout_') ? 'full' : 'half'),
             required: Boolean(af.required),
             readonly: af.readonly,
+            hiddenInForm: af.hiddenInForm,
             isTitle: af.isTitle,
             showInTable: af.showInTable !== undefined ? af.showInTable : true,
-            showInCard: true,
+            showInCard: af.showInCard !== undefined ? af.showInCard : true,
+            showInReminders: af.showInReminders,
             helpText: af.helpText,
             options: mergedOptions,
           };
@@ -5132,8 +5140,10 @@ export default function App() {
             setDrawerHistory([]);
             setDrawerState(null);
           }}
-          onSave={async (draft, isNew, existingId) => {
-            const res = await handleSaveRecord(drawerLibrary.id, draft, isNew, existingId);
+          onSave={async (draft, isNew, existingId, keepOpen) => {
+            const res = await handleSaveRecord(drawerLibrary.id, draft, isNew, existingId, {
+              keepOpen: Boolean(keepOpen) && !drawerState.isChildReturnFlow,
+            });
             if (res && res.ok && drawerState.isChildReturnFlow && drawerHistory.length > 0) {
               const prev = drawerHistory[drawerHistory.length - 1];
               const patchedDraft =
@@ -5151,7 +5161,7 @@ export default function App() {
                 draftOverride: patchedDraft,
                 isChildReturnFlow: prev.isChildReturnFlow,
               });
-            } else if (res && res.ok) {
+            } else if (res && res.ok && !keepOpen) {
               setDrawerHistory([]);
             }
             return res;

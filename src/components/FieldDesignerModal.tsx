@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   Check,
   Copy,
@@ -26,6 +27,7 @@ import {
   FIELD_VALIDATION_OP_OPTIONS,
   FieldDef,
   FieldPaletteItem,
+  FieldType,
   FieldValidationOp,
   FieldValidationRule,
   FieldValueRule,
@@ -64,6 +66,54 @@ interface FieldDesignerModalProps {
 
 const INPUT_SM =
   'w-full h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] transition-colors';
+
+const COMPATIBLE_CONVERSIONS: Partial<Record<FieldType, FieldType[]>> = {
+  text: ['textarea', 'email', 'tel', 'url', 'password', 'barcode', 'address', 'select', 'radio', 'list', 'status', 'color', 'integer', 'real', 'date', 'datetime', 'month', 'week', 'year', 'json'],
+  textarea: ['text', 'address', 'json', 'email', 'url', 'list'],
+  email: ['text', 'textarea', 'url'],
+  tel: ['text', 'textarea', 'integer'],
+  url: ['text', 'textarea', 'email'],
+  password: ['text', 'textarea'],
+  barcode: ['text', 'integer', 'url'],
+  address: ['text', 'textarea', 'location'],
+  location: ['text', 'address'],
+  contact: ['text', 'textarea', 'json'],
+  json: ['textarea', 'text'],
+  integer: ['real', 'range', 'rating', 'duration', 'year', 'text', 'select', 'radio'],
+  real: ['integer', 'range', 'rating', 'duration', 'text', 'select'],
+  range: ['integer', 'real', 'rating', 'text'],
+  rating: ['integer', 'real', 'range', 'select', 'radio'],
+  duration: ['integer', 'real', 'time', 'text'],
+  checkbox: ['select', 'radio', 'status', 'text', 'integer'],
+  select: ['radio', 'status', 'multiselect', 'checkbox_group', 'list', 'text', 'textarea', 'checkbox'],
+  radio: ['select', 'status', 'multiselect', 'checkbox_group', 'list', 'text', 'checkbox'],
+  status: ['select', 'radio', 'multiselect', 'checkbox_group', 'list', 'text'],
+  multiselect: ['checkbox_group', 'list', 'select', 'radio', 'textarea', 'text'],
+  checkbox_group: ['multiselect', 'list', 'select', 'radio', 'textarea', 'text'],
+  list: ['multiselect', 'checkbox_group', 'select', 'radio', 'textarea', 'text'],
+  color: ['text', 'select'],
+  date: ['datetime', 'month', 'week', 'year', 'time', 'text'],
+  datetime: ['date', 'time', 'month', 'week', 'year', 'text'],
+  time: ['datetime', 'date', 'duration', 'text'],
+  month: ['date', 'datetime', 'week', 'year', 'text'],
+  week: ['date', 'datetime', 'month', 'year', 'text'],
+  year: ['integer', 'date', 'month', 'select', 'text'],
+  file: ['camera', 'audio', 'video', 'signature', 'draw'],
+  camera: ['file', 'draw', 'signature'],
+  audio: ['file', 'video'],
+  video: ['file', 'audio', 'camera'],
+  signature: ['draw', 'camera', 'file'],
+  draw: ['signature', 'camera', 'file'],
+  layout_row: ['layout_column', 'layout_collapse', 'layout_accordion', 'layout_page'],
+  layout_column: ['layout_row', 'layout_collapse', 'layout_accordion', 'layout_page'],
+  layout_collapse: ['layout_accordion', 'layout_row', 'layout_column', 'layout_page'],
+  layout_accordion: ['layout_collapse', 'layout_row', 'layout_column', 'layout_page'],
+  layout_page: ['layout_collapse', 'layout_accordion', 'layout_row'],
+};
+
+function getFieldTypeLabel(type: FieldType): string {
+  return FIELD_PALETTE.find((p) => p.type === type)?.label || type;
+}
 
 const PALETTE_CATEGORIES: FieldPaletteItem['category'][] = [
   'Basic',
@@ -138,6 +188,46 @@ export function FieldDesignerModal({
         f.id === id ? { ...f, options: { ...(f.options || {}), ...optPatch } } : f
       ),
     }));
+  };
+
+  const [convertNotice, setConvertNotice] = useState<string | null>(null);
+  const convertFieldType = (field: FieldDef, targetType: FieldType) => {
+    if (draftLib.lockStructure || field.type === targetType) return;
+    const paletteItem = FIELD_PALETTE.find((p) => p.type === targetType);
+    const prevOpts = field.options || {};
+    const nextOpts: NonNullable<FieldDef['options']> = {
+      ...(paletteItem?.defaultOptions || {}),
+      ...prevOpts,
+    };
+    // Preserve & adapt choice lists <-> status stages
+    const choiceTypes = new Set<FieldType>(['select', 'radio', 'multiselect', 'checkbox_group', 'list']);
+    if (targetType === 'status' && !prevOpts.statusStages?.length) {
+      const seed = prevOpts.choices?.length
+        ? prevOpts.choices
+        : field.type === 'checkbox'
+        ? [prevOpts.booleanOnLabel || 'Yes', prevOpts.booleanOffLabel || 'No']
+        : ['To Do', 'In Progress', 'Done'];
+      const stagePalette = ['#64748b', '#2563eb', '#d97706', '#16a34a', '#dc2626', '#7c3aed'];
+      nextOpts.statusStages = seed.map((label, i) => ({
+        label,
+        color: stagePalette[i % stagePalette.length],
+        category: i === 0 ? 'todo' : i === seed.length - 1 ? 'done' : 'in_progress',
+      }));
+    } else if (choiceTypes.has(targetType) && !prevOpts.choices?.length) {
+      if (field.type === 'status' && prevOpts.statusStages?.length) {
+        nextOpts.choices = prevOpts.statusStages.map((s) => s.label);
+      } else if (field.type === 'checkbox') {
+        nextOpts.choices = [prevOpts.booleanOnLabel || 'Yes', prevOpts.booleanOffLabel || 'No'];
+      }
+    }
+    if (targetType === 'year') {
+      nextOpts.min = prevOpts.min ?? 1900;
+      nextOpts.max = prevOpts.max ?? 2100;
+      nextOpts.enableNumberPickerTile = prevOpts.enableNumberPickerTile ?? true;
+    }
+    updateField(field.id, { type: targetType, options: nextOpts });
+    setConvertNotice(`Converted "${field.label}" to ${getFieldTypeLabel(targetType)}.`);
+    setTimeout(() => setConvertNotice(null), 2600);
   };
 
   const addFieldFromPalette = (item: FieldPaletteItem) => {
@@ -591,13 +681,43 @@ export function FieldDesignerModal({
                 <p className="text-[13px] text-[var(--text-muted)]">Select a field to configure.</p>
               ) : (
                 <>
-                  <div className="pb-2 border-b border-[var(--border-subtle)]">
-                    <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--accent)]">
-                      {selectedField.type}
+                  <div className="pb-2.5 border-b border-[var(--border-subtle)] space-y-2">
+                    <div>
+                      <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-[var(--accent)]">
+                        {selectedField.type}
+                      </div>
+                      <h3 className="text-[15px] font-bold text-[var(--text-primary)] truncate">
+                        {selectedField.label}
+                      </h3>
                     </div>
-                    <h3 className="text-[15px] font-bold text-[var(--text-primary)] truncate">
-                      {selectedField.label}
-                    </h3>
+                    {!draftLib.lockStructure && (COMPATIBLE_CONVERSIONS[selectedField.type]?.length ?? 0) > 0 && (
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-muted)] shrink-0">
+                          <ArrowLeftRight className="w-3 h-3" /> Convert to:
+                        </span>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const nextType = e.target.value as FieldType;
+                            if (nextType) convertFieldType(selectedField, nextType);
+                          }}
+                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] cursor-pointer"
+                          title="Convert this field to another compatible type while keeping its label, key, and compatible options"
+                        >
+                          <option value="">Choose compatible type…</option>
+                          {(COMPATIBLE_CONVERSIONS[selectedField.type] || []).map((t) => (
+                            <option key={t} value={t}>
+                              {getFieldTypeLabel(t)} ({t})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {convertNotice && (
+                      <div className="text-[11px] font-medium text-[var(--success)]">
+                        {convertNotice}
+                      </div>
+                    )}
                   </div>
 
                   {/* General */}

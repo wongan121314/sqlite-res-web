@@ -21,6 +21,7 @@ import {
   isLayoutFieldType,
   summarizeRecordTitle,
 } from '../types/database';
+import { normalizeDateForField } from '../utils/dateUtils';
 
 interface MatrixViewProps {
   library: LibraryDef;
@@ -35,13 +36,17 @@ type MatrixDisplay = 'value' | 'pct_row' | 'pct_col' | 'pct_total';
 type MatrixDensity = 'compact' | 'normal' | 'comfortable';
 type MatrixSort = 'label_asc' | 'total_desc' | 'total_asc';
 
-function formatDimValue(val: unknown): string {
+function formatDimValue(val: unknown, field?: FieldDef): string {
   if (val === null || val === undefined || val === '') return '(Empty)';
   if (Array.isArray(val)) return val.length ? val.map(String).join(', ') : '(Empty)';
   if (typeof val === 'boolean') return val ? 'Yes' : 'No';
   if (typeof val === 'object') return '(Object)';
   const s = String(val).trim();
   if (!s) return '(Empty)';
+  if (field && ['date', 'datetime', 'month', 'week', 'year'].includes(field.type)) {
+    const normalized = normalizeDateForField(s, field.type === 'datetime' ? 'date' : field.type);
+    return normalized || s;
+  }
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   return s;
 }
@@ -105,7 +110,7 @@ export function MatrixView({
 
   const pickDefaultDim = (fields: FieldDef[], preferIdx: number) => {
     const cats = fields.filter((f) =>
-      ['select', 'status', 'radio', 'checkbox', 'date', 'relation'].includes(f.type)
+      ['select', 'status', 'radio', 'checkbox', 'date', 'datetime', 'month', 'week', 'year', 'relation'].includes(f.type)
     );
     return cats[preferIdx]?.key || fields[preferIdx]?.key || fields[0]?.key || '';
   };
@@ -142,9 +147,11 @@ export function MatrixView({
     const rowBuckets = new Map<string, RecordRow[]>();
     const colBuckets = new Map<string, RecordRow[]>();
 
+    const rowFieldDef = dataFields.find((f) => f.key === rowKey);
+    const colFieldDef = dataFields.find((f) => f.key === colKey);
     for (const rec of filteredRecords) {
-      const rv = formatDimValue(rec[rowKey]);
-      const cv = formatDimValue(rec[colKey]);
+      const rv = formatDimValue(rec[rowKey], rowFieldDef);
+      const cv = formatDimValue(rec[colKey], colFieldDef);
       if (hideEmpty && (rv === '(Empty)' || cv === '(Empty)')) continue;
       rowSet.add(rv);
       colSet.add(cv);

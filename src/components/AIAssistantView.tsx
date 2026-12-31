@@ -58,6 +58,7 @@ import { SavedChartDef, aggregateChartData } from './LibraryChartsPanel';
 import { ChartAgg, ChartType, SvgChart } from './SvgChart';
 import { STORAGE_KEYS } from '../utils/persistence';
 import { IconTilePicker } from './IconTilePicker';
+import { normalizeDateForField } from '../utils/dateUtils';
 
 const MAX_ATTACHMENT_BYTES = 1024 * 1024; // 1 MB
 
@@ -86,6 +87,7 @@ const ALLOWED_FIELD_TYPES = new Set<FieldType>([
   'duration',
   'month',
   'week',
+  'year',
   // Contact & Location
   'email',
   'tel',
@@ -113,6 +115,9 @@ const ALLOWED_FIELD_TYPES = new Set<FieldType>([
   'layout_column',
   'layout_page',
   'layout_collapse',
+  'layout_accordion',
+  'layout_wizard',
+  'layout_fork',
   'layout_spacer',
   'layout_text',
 ]);
@@ -139,10 +144,13 @@ export interface ProposedLibraryFieldInput {
   type: FieldType;
   required?: boolean;
   readonly?: boolean;
+  hiddenInForm?: boolean;
   width?: 'half' | 'full';
   section?: string;
   isTitle?: boolean;
   showInTable?: boolean;
+  showInCard?: boolean;
+  showInReminders?: boolean;
   helpText?: string;
   choices?: string[];
   options?: Record<string, unknown>;
@@ -154,10 +162,13 @@ export interface ProposedLibraryFieldEdit {
   type?: FieldType;
   required?: boolean;
   readonly?: boolean;
+  hiddenInForm?: boolean;
   width?: 'half' | 'full';
   section?: string;
   isTitle?: boolean;
   showInTable?: boolean;
+  showInCard?: boolean;
+  showInReminders?: boolean;
   helpText?: string;
   choices?: string[];
   options?: Record<string, unknown>;
@@ -613,6 +624,25 @@ function buildWorkspaceSnapshot(
           if (f.options?.min !== undefined || f.options?.max !== undefined) {
             extras.push(`range=${f.options.min ?? ''}..${f.options.max ?? ''}`);
           }
+          if (f.options?.prefix) extras.push(`prefix="${f.options.prefix}"`);
+          if (f.options?.suffix) extras.push(`suffix="${f.options.suffix}"`);
+          if (f.options?.defaultChoice) extras.push(`default="${f.options.defaultChoice}"`);
+          if (f.options?.defaultValue !== undefined && f.options.defaultValue !== '') {
+            extras.push(`default=${String(f.options.defaultValue)}`);
+          }
+          if (f.options?.decimalPlaces !== undefined) extras.push(`decimals=${f.options.decimalPlaces}`);
+          if (f.showInReminders !== undefined) extras.push(`reminders=${f.showInReminders}`);
+          if (f.options?.enableCalculatorTile !== undefined) extras.push(`calcTile=${f.options.enableCalculatorTile}`);
+          if (f.options?.enableNumberPickerTile !== undefined) extras.push(`numPickerTile=${f.options.enableNumberPickerTile}`);
+          if (f.options?.openChildDirectly) extras.push('openChildDirectly=true');
+          if (f.options?.lookupTargetFieldKey) extras.push(`lookupField=${f.options.lookupTargetFieldKey}`);
+          if (f.options?.rollupAgg) extras.push(`rollup=${f.options.rollupAgg}`);
+          if (f.options?.subformLibraryId) extras.push(`subform=${f.options.subformLibraryId}`);
+          if (f.options?.booleanOnLabel || f.options?.booleanOffLabel) {
+            extras.push(`labels=${f.options.booleanOnLabel || 'Yes'}/${f.options.booleanOffLabel || 'No'}`);
+          }
+          if (f.options?.minDate || f.options?.maxDate) extras.push(`dates=${f.options.minDate || ''}..${f.options.maxDate || ''}`);
+          if (f.hiddenInForm) extras.push('hiddenInForm');
           if (READONLY_OR_BINARY_TYPES.has(f.type)) extras.push('read-only');
           return `${f.label} [${f.key}: ${f.type}${extras.length > 0 ? ` | ${extras.join(', ')}` : ''}]`;
         })
@@ -768,10 +798,13 @@ function sanitizeFieldInputs(raw: unknown): ProposedLibraryFieldInput[] {
       type,
       required: typeof obj.required === 'boolean' ? obj.required : Boolean(obj.required),
       readonly: typeof obj.readonly === 'boolean' ? obj.readonly : undefined,
+      hiddenInForm: typeof obj.hiddenInForm === 'boolean' ? obj.hiddenInForm : undefined,
       width,
       section: typeof obj.section === 'string' && obj.section.trim() ? obj.section.trim() : undefined,
       isTitle: typeof obj.isTitle === 'boolean' ? obj.isTitle : undefined,
       showInTable: typeof obj.showInTable === 'boolean' ? obj.showInTable : undefined,
+      showInCard: typeof obj.showInCard === 'boolean' ? obj.showInCard : undefined,
+      showInReminders: typeof obj.showInReminders === 'boolean' ? obj.showInReminders : undefined,
       helpText: typeof obj.helpText === 'string' ? obj.helpText : undefined,
       choices: choices && choices.length > 0 ? choices : undefined,
       options,
@@ -808,10 +841,13 @@ function sanitizeEditFieldInputs(raw: unknown): ProposedLibraryFieldEdit[] {
       type,
       required: typeof obj.required === 'boolean' ? obj.required : undefined,
       readonly: typeof obj.readonly === 'boolean' ? obj.readonly : undefined,
+      hiddenInForm: typeof obj.hiddenInForm === 'boolean' ? obj.hiddenInForm : undefined,
       width,
       section: typeof obj.section === 'string' && obj.section.trim() ? obj.section.trim() : undefined,
       isTitle: typeof obj.isTitle === 'boolean' ? obj.isTitle : undefined,
       showInTable: typeof obj.showInTable === 'boolean' ? obj.showInTable : undefined,
+      showInCard: typeof obj.showInCard === 'boolean' ? obj.showInCard : undefined,
+      showInReminders: typeof obj.showInReminders === 'boolean' ? obj.showInReminders : undefined,
       helpText: typeof obj.helpText === 'string' ? obj.helpText : undefined,
       choices: choices && choices.length > 0 ? choices : undefined,
       options,
@@ -1188,6 +1224,9 @@ function coerceFieldValue(field: FieldDef | null, raw: unknown): CellValue {
   if (field.type === 'multiselect' || field.type === 'checkbox_group' || field.type === 'list') {
     if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean).join(', ');
     return String(raw);
+  }
+  if (['date', 'datetime', 'time', 'month', 'week', 'year'].includes(field.type)) {
+    return normalizeDateForField(raw, field.type, Boolean(field.options?.showSeconds));
   }
   if (Array.isArray(raw)) return raw.map(String).join(', ');
   if (typeof raw === 'object') return JSON.stringify(raw);

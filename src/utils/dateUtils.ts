@@ -51,7 +51,13 @@ export const NO_VALUE_OPS = new Set<FilterCondition['op']>([
 
 export function isDateLikeField(field?: FieldDef): boolean {
   if (!field) return false;
-  return field.type === 'date' || field.type === 'datetime' || field.type === 'month' || field.type === 'week';
+  return (
+    field.type === 'date' ||
+    field.type === 'datetime' ||
+    field.type === 'month' ||
+    field.type === 'week' ||
+    field.type === 'year'
+  );
 }
 
 export function startOfDay(d: Date): Date {
@@ -106,6 +112,106 @@ export function parseFlexibleDate(raw: unknown): Date | null {
 
   const parsed = new Date(s);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function getIsoWeekString(dt: Date): string {
+  const tmp = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  tmp.setDate(tmp.getDate() + 4 - (tmp.getDay() || 7));
+  const yearStart = new Date(tmp.getFullYear(), 0, 1);
+  const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${tmp.getFullYear()}-W${pad2(weekNo)}`;
+}
+
+/**
+ * Normalizes any flexible date/time input (e.g. "2026-1-5", "2026-12-31T09:00:00Z",
+ * "Dec 31, 2026", "31/12/2026", "2:30 PM", epoch ms) into the strict HTML5 picker
+ * format expected by <input type="date|datetime-local|time|month|week"> and year.
+ * Preserves repeating DateScheduleValue JSON strings unchanged.
+ */
+export function normalizeDateForField(
+  raw: unknown,
+  fieldType: string,
+  showSeconds = false
+): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw === 'object') return String(raw);
+  const s = String(raw).trim();
+  if (!s) return '';
+  // Preserve repeating schedule JSON untouched
+  if (s.startsWith('{') && s.includes('__schedule__')) return s;
+
+  if (fieldType === 'year') {
+    const m4 = s.match(/\b(\d{4})\b/);
+    if (m4) return m4[1];
+    const dt = parseFlexibleDate(s);
+    return dt ? String(dt.getFullYear()) : s;
+  }
+
+  if (fieldType === 'time') {
+    // Match 12-hour e.g. "2:30 PM" or "2:30:15 pm"
+    const ampm = s.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)/i);
+    if (ampm) {
+      let hh = Number(ampm[1]);
+      const mm = Number(ampm[2]);
+      const ss = ampm[3] ? Number(ampm[3]) : 0;
+      const mer = ampm[4].toLowerCase();
+      if (mer === 'pm' && hh < 12) hh += 12;
+      if (mer === 'am' && hh === 12) hh = 0;
+      return showSeconds ? `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}` : `${pad2(hh)}:${pad2(mm)}`;
+    }
+    // Match 24-hour or trailing time inside ISO datetime
+    const hm = s.match(/(?:[T\s]|^)(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if (hm) {
+      return showSeconds
+        ? `${pad2(Number(hm[1]))}:${pad2(Number(hm[2]))}:${pad2(hm[3] ? Number(hm[3]) : 0)}`
+        : `${pad2(Number(hm[1]))}:${pad2(Number(hm[2]))}`;
+    }
+    return s;
+  }
+
+  if (fieldType === 'month') {
+    const ym = s.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?/);
+    if (ym) return `${ym[1]}-${pad2(Number(ym[2]))}`;
+    const dt = parseFlexibleDate(s);
+    return dt ? `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}` : s;
+  }
+
+  if (fieldType === 'week') {
+    const yw = s.match(/^(\d{4})-W(\d{1,2})$/i);
+    if (yw) return `${yw[1]}-W${pad2(Number(yw[2]))}`;
+    const dt = parseFlexibleDate(s);
+    return dt ? getIsoWeekString(dt) : s;
+  }
+
+  if (fieldType === 'date') {
+    const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (ymd) return `${ymd[1]}-${pad2(Number(ymd[2]))}-${pad2(Number(ymd[3]))}`;
+    const dt = parseFlexibleDate(s);
+    return dt ? `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}` : s;
+  }
+
+  if (fieldType === 'datetime') {
+    const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+    if (ymd) {
+      const datePart = `${ymd[1]}-${pad2(Number(ymd[2]))}-${pad2(Number(ymd[3]))}`;
+      const hh = ymd[4] ? Number(ymd[4]) : 0;
+      const mm = ymd[5] ? Number(ymd[5]) : 0;
+      const ss = ymd[6] ? Number(ymd[6]) : 0;
+      return showSeconds
+        ? `${datePart}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`
+        : `${datePart}T${pad2(hh)}:${pad2(mm)}`;
+    }
+    const dt = parseFlexibleDate(s);
+    if (dt) {
+      const datePart = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+      return showSeconds
+        ? `${datePart}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`
+        : `${datePart}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    }
+    return s;
+  }
+
+  return s;
 }
 
 export function getRangeForPreset(
