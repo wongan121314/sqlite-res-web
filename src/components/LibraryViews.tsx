@@ -3822,6 +3822,95 @@ function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+interface CalendarEventItem {
+  library: LibraryDef;
+  row: RecordRow;
+  fieldKey: string;
+  label: string;
+  isRecurring?: boolean;
+  timePrefix?: string;
+  startMinutes: number | null; // null = all-day event
+  durationMinutes: number;
+  detail?: string;
+}
+
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => i);
+const HOUR_HEIGHT = 48; // px per hour
+
+function formatHourLabel(h: number): string {
+  if (h === 0) return '12 AM';
+  if (h < 12) return `${h} AM`;
+  if (h === 12) return '12 PM';
+  return `${h - 12} PM`;
+}
+
+function parseMinutesFromTimePrefix(tp?: string): number | null {
+  if (!tp) return null;
+  const m = tp.match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return Math.min(23, Number(m[1])) * 60 + Math.min(59, Number(m[2]));
+}
+
+function layoutOverlappingEvents(events: CalendarEventItem[]): Array<{
+  ev: CalendarEventItem;
+  col: number;
+  cols: number;
+  top: number;
+  height: number;
+}> {
+  const timed = events
+    .filter((e) => e.startMinutes !== null)
+    .map((ev) => ({
+      ev,
+      start: ev.startMinutes!,
+      end: Math.min(24 * 60, ev.startMinutes! + Math.max(30, ev.durationMinutes)),
+    }))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const clusters: Array<typeof timed> = [];
+  for (const item of timed) {
+    const last = clusters[clusters.length - 1];
+    if (last && last.some((x) => x.end > item.start)) {
+      last.push(item);
+    } else {
+      clusters.push([item]);
+    }
+  }
+
+  const out: Array<{ ev: CalendarEventItem; col: number; cols: number; top: number; height: number }> = [];
+  for (const cluster of clusters) {
+    const colEnds: number[] = [];
+    const assigned: Array<{ ev: CalendarEventItem; start: number; end: number; col: number }> = [];
+    for (const item of cluster) {
+      let placed = -1;
+      for (let i = 0; i < colEnds.length; i += 1) {
+        if (colEnds[i] <= item.start) {
+          placed = i;
+          break;
+        }
+      }
+      if (placed === -1) {
+        placed = colEnds.length;
+        colEnds.push(item.end);
+      } else {
+        colEnds[placed] = item.end;
+      }
+      assigned.push({ ...item, col: placed });
+    }
+    const totalCols = Math.max(1, colEnds.length);
+    for (const a of assigned) {
+      out.push({
+        ev: a.ev,
+        col: a.col,
+        cols: totalCols,
+        top: (a.start / 60) * HOUR_HEIGHT,
+        height: Math.max(24, ((a.end - a.start) / 60) * HOUR_HEIGHT),
+      });
+    }
+  }
+  return out;
+}
+
 export function CalendarView({
   mode,
   library,
@@ -3842,11 +3931,13 @@ export function CalendarView({
   commentCount?: number;
 }) {
   const today = useMemo(() => new Date(), []);
-  const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
+  const [calMode, setCalMode] = useState<'day' | 'week' | 'month' | 'year'>('month');
+  const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), today.getDate()));
   const [dateFilter, setDateFilter] = useState<
     'all' | 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'this_year' | 'last_year'
   >('all');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
 
   const dateFields = useMemo(
     () => (library ? library.fields.filter((f) => f.type === 'date' || f.type === 'datetime') : []),
@@ -3866,20 +3957,41 @@ export function CalendarView({
   ) => {
     setDateFilter(preset);
     if (preset === 'all') {
-      setCursor(new Date(today.getFullYear(), today.getMonth(), 1));
+      setCursor(new Date(today.getFullYear(), today.getMonth(), today.getDate()));
       return;
     }
     const { start } = getRangeForPreset(preset, today);
-    setCursor(new Date(start.getFullYear(), start.getMonth(), 1));
+    setCursor(new Date(start.getFullYear(), start.getMonth(), start.getDate()));
+  };
+
+  const navigateCursor = (dir: -1 | 1) => {
+    const d = new Date(cursor);
+    if (calMode === 'day') d.setDate(d.getDate() + dir);
+    else if (calMode === 'week') d.setDate(d.getDate() + dir * 7);
+    else if (calMode === 'month') d.setMonth(d.getMonth() + dir);
+    else d.setFullYear(d.getFullYear() + dir);
+    setCursor(d);
   };
 
   const year = cursor.getFullYear();
   const month = cursor.getMonth();
+  const todayKey = toDateKey(today);
+  const nowMinutes = today.getHours() * 60 + today.getMinutes();
+
+  const weekDays = useMemo(() => {
+    const start = new Date(cursor);
+    start.setDate(cursor.getDate() - cursor.getDay());
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      return d;
+    });
+  }, [cursor]);
+
   const firstDay = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const daysInPrev = new Date(year, month, 0).getDate();
   const totalCells = Math.ceil((firstDay + daysInMonth) / 7) * 7;
-  const todayKey = toDateKey(today);
 
   const cells = Array.from({ length: totalCells }).map((_, idx) => {
     const dayNum = idx - firstDay + 1;
@@ -3894,27 +4006,28 @@ export function CalendarView({
     } else {
       cellDate = new Date(year, month, dayNum);
     }
-    return { key: toDateKey(cellDate), day: cellDate.getDate(), outside };
+    return { key: toDateKey(cellDate), date: cellDate, day: cellDate.getDate(), outside };
   });
 
-  const gridRangeStart = useMemo(() => new Date(year, month, 1 - firstDay), [year, month, firstDay]);
-  const gridRangeEnd = useMemo(
-    () => new Date(year, month, 1 - firstDay + totalCells),
-    [year, month, firstDay, totalCells]
-  );
+  const gridRangeStart = useMemo(() => {
+    if (calMode === 'year') return new Date(year, 0, 1);
+    if (calMode === 'week') return new Date(weekDays[0].getFullYear(), weekDays[0].getMonth(), weekDays[0].getDate());
+    if (calMode === 'day') return new Date(year, month, cursor.getDate());
+    return new Date(year, month, 1 - firstDay);
+  }, [calMode, year, month, cursor, weekDays, firstDay]);
+
+  const gridRangeEnd = useMemo(() => {
+    if (calMode === 'year') return new Date(year + 1, 0, 1);
+    if (calMode === 'week') {
+      const last = weekDays[6];
+      return new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+    }
+    if (calMode === 'day') return new Date(year, month, cursor.getDate() + 1);
+    return new Date(year, month, 1 - firstDay + totalCells);
+  }, [calMode, year, month, cursor, weekDays, firstDay, totalCells]);
 
   const eventsByDate = useMemo(() => {
-    const map: Record<
-      string,
-      Array<{
-        library: LibraryDef;
-        row: RecordRow;
-        fieldKey: string;
-        label: string;
-        isRecurring?: boolean;
-        timePrefix?: string;
-      }>
-    > = {};
+    const map: Record<string, CalendarEventItem[]> = {};
     const libsToScan = mode === 'library' && library ? [library] : allLibraries;
 
     let filterStart: Date | null = null;
@@ -3925,17 +4038,7 @@ export function CalendarView({
       filterEnd = r.end;
     }
 
-    const pushEvent = (
-      dk: string,
-      ev: {
-        library: LibraryDef;
-        row: RecordRow;
-        fieldKey: string;
-        label: string;
-        isRecurring?: boolean;
-        timePrefix?: string;
-      }
-    ) => {
+    const pushEvent = (dk: string, ev: CalendarEventItem) => {
       if (filterStart && filterEnd) {
         const dt = parseFlexibleDate(dk);
         if (!dt || dt.getTime() < filterStart.getTime() || dt.getTime() >= filterEnd.getTime()) return;
@@ -3951,9 +4054,11 @@ export function CalendarView({
           : lib.fields.find((x) => x.key === lib.calendarFieldKey) ||
             lib.fields.find((x) => x.type === 'date' || x.type === 'datetime');
       if (!f) return;
+      const locField = lib.fields.find((x) => /location|venue|room|place/i.test(x.label));
       (allRecords[lib.id] || []).forEach((row) => {
         const val = row[f.key];
         if (typeof val !== 'string') return;
+        const detail = locField && row[locField.key] ? String(row[locField.key]) : mode === 'global' ? lib.name : undefined;
         const sched = parseDateSchedule(val);
         if (sched) {
           const isRecurring = Boolean(sched.repeat && sched.repeat.freq !== 'none');
@@ -3967,18 +4072,25 @@ export function CalendarView({
               label: summarizeRecordTitle(lib, row),
               isRecurring,
               timePrefix,
+              startMinutes: parseMinutesFromTimePrefix(timePrefix),
+              durationMinutes: 60,
+              detail,
             });
           });
         } else if (isIsoDateLike(val)) {
           if (dateFilter !== 'all' && !matchesDateFilter(val, dateFilter, '')) return;
           const dk = val.slice(0, 10);
           const timeMatch = f.type === 'datetime' ? val.match(/[T\s](\d{2}:\d{2})/) : null;
+          const timePrefix = timeMatch ? timeMatch[1] : undefined;
           pushEvent(dk, {
             library: lib,
             row,
             fieldKey: f.key,
             label: summarizeRecordTitle(lib, row),
-            timePrefix: timeMatch ? timeMatch[1] : undefined,
+            timePrefix,
+            startMinutes: parseMinutesFromTimePrefix(timePrefix),
+            durationMinutes: 60,
+            detail,
           });
         }
       });
@@ -3987,6 +4099,29 @@ export function CalendarView({
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, library, allLibraries, allRecords, activeDateField, dateFilter, refreshTick, gridRangeStart, gridRangeEnd]);
+
+  const headerTitle = useMemo(() => {
+    if (calMode === 'year') return String(year);
+    if (calMode === 'month') return `${MONTHS[month]} ${year}`;
+    if (calMode === 'day') {
+      return cursor.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+    }
+    const a = weekDays[0];
+    const b = weekDays[6];
+    if (a.getMonth() === b.getMonth()) {
+      return `${MONTHS[a.getMonth()]} ${a.getDate()}–${b.getDate()}, ${b.getFullYear()}`;
+    }
+    return `${MONTHS[a.getMonth()].slice(0, 3)} ${a.getDate()} – ${MONTHS[b.getMonth()].slice(0, 3)} ${b.getDate()}, ${b.getFullYear()}`;
+  }, [calMode, year, month, cursor, weekDays]);
+
+  const handleSlotCreate = (dateKey: string, hour?: number) => {
+    if (mode !== 'library' || !library || !activeDateField || !onNewRecordForDate) return;
+    if (hour !== undefined && activeDateField.type === 'datetime') {
+      onNewRecordForDate(library.id, activeDateField.key, `${dateKey}T${String(hour).padStart(2, '0')}:00`);
+    } else {
+      onNewRecordForDate(library.id, activeDateField.key, dateKey);
+    }
+  };
 
   if (mode === 'library' && !activeDateField) {
     return (
@@ -4014,32 +4149,50 @@ export function CalendarView({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => setCursor(new Date(year, month - 1, 1))}
-              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0"
-              aria-label="Previous month"
+              onClick={() => navigateCursor(-1)}
+              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0 cursor-pointer"
+              aria-label="Previous"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={() => applyCalendarPreset('all')}
-              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] sm:text-[12.5px] font-medium text-[var(--text-primary)] shrink-0 whitespace-nowrap"
+              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] sm:text-[12.5px] font-medium text-[var(--text-primary)] shrink-0 whitespace-nowrap cursor-pointer"
             >
               Today
             </button>
             <button
               type="button"
-              onClick={() => setCursor(new Date(year, month + 1, 1))}
-              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0"
-              aria-label="Next month"
+              onClick={() => navigateCursor(1)}
+              className="w-8 h-8 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] shrink-0 cursor-pointer"
+              aria-label="Next"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
 
           <h2 className="text-[14px] sm:text-[15px] font-semibold text-[var(--text-primary)] shrink-0 whitespace-nowrap">
-            {MONTHS[month]} {year}
+            {headerTitle}
           </h2>
+
+          {/* Google Calendar–style View Mode Switcher */}
+          <div className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-0.5 shrink-0 ml-1">
+            {(['day', 'week', 'month', 'year'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setCalMode(m)}
+                className={`h-7 px-2.5 rounded-md text-[12px] font-medium capitalize cursor-pointer transition-colors ${
+                  calMode === m
+                    ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
 
           <div className="ml-auto flex items-center gap-1.5 shrink-0">
             {mode === 'library' && dateFields.length > 1 && activeDateField && (
@@ -4058,7 +4211,7 @@ export function CalendarView({
             <button
               type="button"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
               title="Refresh calendar"
               aria-label="Refresh calendar"
             >
@@ -4106,7 +4259,7 @@ export function CalendarView({
                 key={id}
                 type="button"
                 onClick={() => applyCalendarPreset(id)}
-                className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium transition-colors border ${
+                className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium transition-colors border cursor-pointer ${
                   dateFilter === id
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'border-transparent bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -4119,80 +4272,497 @@ export function CalendarView({
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto min-h-0 flex flex-col pb-10">
-        <div className="min-w-[490px] sm:min-w-[560px] flex-1 flex flex-col">
-        <div className="grid grid-cols-7 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] shrink-0">
-          {WEEKDAYS.map((wd) => (
-            <div key={wd} className="px-2 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]">
-              {wd}
-            </div>
-          ))}
-        </div>
-
-        <div className="flex-1 grid grid-cols-7 auto-rows-fr min-h-[380px] sm:min-h-[460px] bg-[var(--bg-surface)]">
-          {cells.map((cell) => {
-            const items = eventsByDate[cell.key] || [];
-            const isToday = cell.key === todayKey;
-            return (
-              <div
-                key={cell.key}
-                className={`group border-r border-b border-[var(--border-subtle)] p-1.5 sm:p-2 flex flex-col gap-1 min-h-[92px] ${
-                  cell.outside ? 'bg-[var(--bg-canvas)]/60 opacity-55' : ''
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span
-                    className={`font-mono text-[11.5px] tabular-nums w-6 h-6 rounded-full inline-flex items-center justify-center ${
-                      isToday ? 'bg-[var(--accent)] text-white font-semibold' : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {cell.day}
-                  </span>
-                  {mode === 'library' && library && activeDateField && onNewRecordForDate && (
-                    <button
-                      type="button"
-                      onClick={() => onNewRecordForDate(library.id, activeDateField.key, cell.key)}
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] flex items-center justify-center transition-opacity"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+      {/* MONTH VIEW */}
+      {calMode === 'month' && (
+        <div className="flex-1 overflow-auto min-h-0 flex flex-col pb-10">
+          <div className="min-w-[490px] sm:min-w-[560px] flex-1 flex flex-col">
+            <div className="grid grid-cols-7 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] shrink-0">
+              {WEEKDAYS.map((wd) => (
+                <div key={wd} className="px-2 py-2 text-[11.5px] font-semibold text-[var(--text-secondary)] border-r last:border-r-0 border-[var(--border-subtle)]">
+                  {wd}
                 </div>
+              ))}
+            </div>
 
-                <div className="space-y-1 overflow-y-auto flex-1">
-                  {items.slice(0, 4).map((ev) => (
+            <div className="flex-1 grid grid-cols-7 auto-rows-fr min-h-[380px] sm:min-h-[460px] bg-[var(--bg-surface)]">
+              {cells.map((cell) => {
+                const items = eventsByDate[cell.key] || [];
+                const isToday = cell.key === todayKey;
+                return (
+                  <div
+                    key={cell.key}
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button')) return;
+                      handleSlotCreate(cell.key);
+                    }}
+                    className={`group border-r border-b border-[var(--border-subtle)] p-1.5 sm:p-2 flex flex-col gap-1 min-h-[96px] ${
+                      cell.outside ? 'bg-[var(--bg-canvas)]/60 opacity-55' : ''
+                    } ${mode === 'library' && onNewRecordForDate ? 'cursor-pointer' : ''}`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCursor(cell.date);
+                          setCalMode('day');
+                        }}
+                        className={`font-mono text-[11.5px] tabular-nums w-6 h-6 rounded-full inline-flex items-center justify-center cursor-pointer ${
+                          isToday
+                            ? 'bg-[var(--accent)] text-white font-semibold'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                        title="Open day view"
+                      >
+                        {cell.day}
+                      </button>
+                      {mode === 'library' && library && activeDateField && onNewRecordForDate && (
+                        <button
+                          type="button"
+                          onClick={() => handleSlotCreate(cell.key)}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] flex items-center justify-center transition-opacity cursor-pointer"
+                          title="Add event"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-1 overflow-hidden flex-1">
+                      {items.slice(0, 3).map((ev) => (
+                        <button
+                          key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}-${cell.key}`}
+                          type="button"
+                          onClick={() => onOpenRecord(ev.library.id, ev.row)}
+                          style={{
+                            borderLeftColor: ev.library.color || 'var(--accent)',
+                            backgroundColor: `${ev.library.color || '#1d5ce0'}18`,
+                          }}
+                          className="w-full text-left px-1.5 py-0.5 rounded border-l-2 text-[11px] leading-tight truncate flex items-center gap-1 hover:opacity-85 text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {ev.isRecurring && (
+                            <Repeat className="w-2.5 h-2.5 shrink-0 opacity-75" aria-label="Recurring" />
+                          )}
+                          {ev.timePrefix && (
+                            <span className="font-mono text-[9.5px] opacity-75 shrink-0">
+                              {ev.timePrefix}
+                            </span>
+                          )}
+                          <span className="truncate font-medium">{ev.label}</span>
+                        </button>
+                      ))}
+                      {items.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedDayKey(cell.key)}
+                          className="text-[10.5px] font-semibold text-[var(--accent)] hover:underline px-1 cursor-pointer"
+                        >
+                          +{items.length - 3} more
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DAY VIEW (24h timeline + all-day row + red current-time line) */}
+      {calMode === 'day' && (() => {
+        const dk = toDateKey(cursor);
+        const dayEvents = eventsByDate[dk] || [];
+        const allDay = dayEvents.filter((e) => e.startMinutes === null);
+        const timedBlocks = layoutOverlappingEvents(dayEvents);
+        const isToday = dk === todayKey;
+        return (
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--bg-surface)]">
+            {/* All-day row */}
+            <div className="px-3 sm:px-5 py-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/50 flex items-start gap-3 shrink-0">
+              <span className="text-[10.5px] font-semibold uppercase text-[var(--text-muted)] w-14 shrink-0 pt-1">
+                All day
+              </span>
+              <div className="flex flex-wrap gap-1.5 flex-1 min-w-0">
+                {allDay.length === 0 ? (
+                  <span className="text-[11.5px] text-[var(--text-faint)] pt-0.5">No all-day events</span>
+                ) : (
+                  allDay.map((ev) => (
                     <button
-                      key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}-${cell.key}`}
+                      key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
                       type="button"
                       onClick={() => onOpenRecord(ev.library.id, ev.row)}
-                      className="w-full text-left px-1.5 py-1 rounded text-[11.5px] leading-tight truncate flex items-center gap-1 bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      style={{ backgroundColor: ev.library.color || 'var(--accent)' }}
+                      className="px-2 py-0.5 rounded-md text-white text-[11.5px] font-medium truncate max-w-full cursor-pointer hover:opacity-90"
                     >
-                      {mode === 'global' ? (
-                        <LibraryIcon name={ev.library.icon} className="w-3 h-3 shrink-0" style={{ color: ev.library.color }} />
-                      ) : (
-                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: ev.library.color }} />
-                      )}
-                      {ev.isRecurring && (
-                        <Repeat className="w-2.5 h-2.5 shrink-0 text-[var(--accent)]" aria-label="Recurring" />
-                      )}
-                      {ev.timePrefix && (
-                        <span className="font-mono text-[10px] text-[var(--text-muted)] shrink-0">
-                          {ev.timePrefix}
-                        </span>
-                      )}
-                      <span className="truncate font-medium">{ev.label}</span>
+                      {ev.label}
                     </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* 24h vertical timeline */}
+            <div className="flex-1 overflow-y-auto relative min-h-0 pb-10">
+              <div className="relative flex" style={{ height: 24 * HOUR_HEIGHT }}>
+                {/* Hour labels */}
+                <div className="w-16 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 select-none">
+                  {HOURS_24.map((h) => (
+                    <div
+                      key={h}
+                      style={{ height: HOUR_HEIGHT }}
+                      className="pr-2 pt-0.5 text-right text-[10.5px] font-mono text-[var(--text-faint)]"
+                    >
+                      {h === 0 ? '' : formatHourLabel(h)}
+                    </div>
                   ))}
-                  {items.length > 4 && (
-                    <div className="text-[10.5px] font-mono text-[var(--text-muted)] px-1">+{items.length - 4} more</div>
+                </div>
+
+                {/* Grid lines & blocks */}
+                <div className="flex-1 relative">
+                  {HOURS_24.map((h) => (
+                    <div
+                      key={h}
+                      style={{ height: HOUR_HEIGHT }}
+                      onClick={() => handleSlotCreate(dk, h)}
+                      className={`border-b border-[var(--border-subtle)] ${
+                        mode === 'library' && onNewRecordForDate ? 'hover:bg-[var(--accent-soft)]/30 cursor-pointer' : ''
+                      }`}
+                    />
+                  ))}
+
+                  {isToday && (
+                    <div
+                      style={{ top: (nowMinutes / 60) * HOUR_HEIGHT }}
+                      className="absolute left-0 right-0 z-20 pointer-events-none flex items-center"
+                    >
+                      <span className="w-2.5 h-2.5 rounded-full bg-red-500 -ml-1.5 shrink-0" />
+                      <div className="h-[2px] flex-1 bg-red-500" />
+                    </div>
                   )}
+
+                  {timedBlocks.map(({ ev, col, cols, top, height }) => {
+                    const widthPct = 100 / cols;
+                    return (
+                      <button
+                        key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
+                        type="button"
+                        onClick={() => onOpenRecord(ev.library.id, ev.row)}
+                        style={{
+                          top,
+                          height,
+                          left: `calc(${col * widthPct}% + 4px)`,
+                          width: `calc(${widthPct}% - 8px)`,
+                          backgroundColor: `${ev.library.color || '#1d5ce0'}22`,
+                          borderLeftColor: ev.library.color || '#1d5ce0',
+                        }}
+                        className="absolute z-10 rounded-md border-l-4 px-2.5 py-1 text-left overflow-hidden shadow-xs hover:opacity-90 cursor-pointer"
+                      >
+                        <div className="text-[12px] font-semibold text-[var(--text-primary)] truncate">
+                          {ev.label}
+                        </div>
+                        <div className="text-[10.5px] font-mono text-[var(--text-muted)] truncate">
+                          {ev.timePrefix}{ev.detail ? ` · ${ev.detail}` : ''}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            );
-          })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* WEEK VIEW (7 columns, all-day row, side-by-side overlapping blocks, current-time line) */}
+      {calMode === 'week' && (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--bg-surface)]">
+          <div className="flex-1 overflow-auto min-h-0 pb-10">
+            <div className="min-w-[700px] flex flex-col">
+              {/* Day headers */}
+              <div className="sticky top-0 z-30 flex border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+                <div className="w-14 shrink-0 border-r border-[var(--border-subtle)]" />
+                {weekDays.map((d) => {
+                  const dk = toDateKey(d);
+                  const isToday = dk === todayKey;
+                  return (
+                    <button
+                      key={dk}
+                      type="button"
+                      onClick={() => {
+                        setCursor(d);
+                        setCalMode('day');
+                      }}
+                      className={`flex-1 py-2 text-center border-r last:border-r-0 border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer ${
+                        isToday ? 'bg-[var(--accent-soft)]/50' : ''
+                      }`}
+                    >
+                      <div className="text-[10.5px] font-semibold uppercase text-[var(--text-muted)]">
+                        {WEEKDAYS[d.getDay()]}
+                      </div>
+                      <div
+                        className={`mx-auto mt-0.5 w-7 h-7 rounded-full inline-flex items-center justify-center font-mono text-[13px] font-semibold ${
+                          isToday ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {d.getDate()}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* All-day row */}
+              <div className="flex border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/40">
+                <div className="w-14 shrink-0 border-r border-[var(--border-subtle)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-muted)] text-right">
+                  All day
+                </div>
+                {weekDays.map((d) => {
+                  const dk = toDateKey(d);
+                  const allDay = (eventsByDate[dk] || []).filter((e) => e.startMinutes === null);
+                  return (
+                    <div
+                      key={dk}
+                      className="flex-1 min-w-0 p-1 space-y-0.5 border-r last:border-r-0 border-[var(--border-subtle)]"
+                    >
+                      {allDay.slice(0, 3).map((ev) => (
+                        <button
+                          key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
+                          type="button"
+                          onClick={() => onOpenRecord(ev.library.id, ev.row)}
+                          style={{ backgroundColor: ev.library.color || 'var(--accent)' }}
+                          className="w-full px-1.5 py-0.5 rounded text-white text-[10.5px] font-medium truncate text-left cursor-pointer hover:opacity-90"
+                        >
+                          {ev.label}
+                        </button>
+                      ))}
+                      {allDay.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedDayKey(dk)}
+                          className="text-[10px] font-semibold text-[var(--accent)] hover:underline px-1 cursor-pointer"
+                        >
+                          +{allDay.length - 3} more
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 24h grid */}
+              <div className="flex relative" style={{ height: 24 * HOUR_HEIGHT }}>
+                <div className="w-14 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 select-none">
+                  {HOURS_24.map((h) => (
+                    <div
+                      key={h}
+                      style={{ height: HOUR_HEIGHT }}
+                      className="pr-1.5 pt-0.5 text-right text-[10px] font-mono text-[var(--text-faint)]"
+                    >
+                      {h === 0 ? '' : formatHourLabel(h)}
+                    </div>
+                  ))}
+                </div>
+                {weekDays.map((d) => {
+                  const dk = toDateKey(d);
+                  const isToday = dk === todayKey;
+                  const timedBlocks = layoutOverlappingEvents(eventsByDate[dk] || []);
+                  return (
+                    <div
+                      key={dk}
+                      className={`flex-1 relative border-r last:border-r-0 border-[var(--border-subtle)] ${
+                        isToday ? 'bg-[var(--accent-soft)]/15' : ''
+                      }`}
+                    >
+                      {HOURS_24.map((h) => (
+                        <div
+                          key={h}
+                          style={{ height: HOUR_HEIGHT }}
+                          onClick={() => handleSlotCreate(dk, h)}
+                          className={`border-b border-[var(--border-subtle)] ${
+                            mode === 'library' && onNewRecordForDate ? 'hover:bg-[var(--accent-soft)]/30 cursor-pointer' : ''
+                          }`}
+                        />
+                      ))}
+                      {isToday && (
+                        <div
+                          style={{ top: (nowMinutes / 60) * HOUR_HEIGHT }}
+                          className="absolute left-0 right-0 z-20 pointer-events-none flex items-center"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-red-500 -ml-1 shrink-0" />
+                          <div className="h-[2px] flex-1 bg-red-500" />
+                        </div>
+                      )}
+                      {timedBlocks.map(({ ev, col, cols, top, height }) => {
+                        const wp = 100 / cols;
+                        return (
+                          <button
+                            key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
+                            type="button"
+                            onClick={() => onOpenRecord(ev.library.id, ev.row)}
+                            style={{
+                              top,
+                              height,
+                              left: `calc(${col * wp}% + 2px)`,
+                              width: `calc(${wp}% - 4px)`,
+                              backgroundColor: `${ev.library.color || '#1d5ce0'}24`,
+                              borderLeftColor: ev.library.color || '#1d5ce0',
+                            }}
+                            className="absolute z-10 rounded border-l-[3px] px-1.5 py-0.5 text-left overflow-hidden cursor-pointer hover:opacity-90"
+                          >
+                            <div className="text-[10.5px] font-semibold text-[var(--text-primary)] truncate leading-tight">
+                              {ev.label}
+                            </div>
+                            <div className="text-[9.5px] font-mono text-[var(--text-muted)] truncate">
+                              {ev.timePrefix}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
+      )}
+
+      {/* YEAR VIEW (12 compact mini-month grids with event dots) */}
+      {calMode === 'year' && (
+        <div className="flex-1 overflow-auto p-3 sm:p-6 pb-12 bg-[var(--bg-canvas)]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 max-w-6xl mx-auto">
+            {MONTHS.map((mName, mIdx) => {
+              const mFirst = new Date(year, mIdx, 1).getDay();
+              const mDays = new Date(year, mIdx + 1, 0).getDate();
+              return (
+                <div
+                  key={mName}
+                  className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCursor(new Date(year, mIdx, 1));
+                      setCalMode('month');
+                    }}
+                    className="text-[13px] font-bold text-[var(--text-primary)] hover:text-[var(--accent)] mb-2 cursor-pointer"
+                  >
+                    {mName}
+                  </button>
+                  <div className="grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold text-[var(--text-faint)] mb-1">
+                    {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((wd, wi) => (
+                      <div key={wi}>{wd}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-0.5 text-center">
+                    {Array.from({ length: mFirst }).map((_, bi) => (
+                      <div key={`b-${bi}`} className="h-7" />
+                    ))}
+                    {Array.from({ length: mDays }, (_, di) => {
+                      const dNum = di + 1;
+                      const dObj = new Date(year, mIdx, dNum);
+                      const dk = toDateKey(dObj);
+                      const evs = eventsByDate[dk] || [];
+                      const isToday = dk === todayKey;
+                      return (
+                        <button
+                          key={dk}
+                          type="button"
+                          onClick={() => {
+                            setCursor(dObj);
+                            setCalMode('day');
+                          }}
+                          className={`h-7 rounded-md flex flex-col items-center justify-center text-[11px] font-mono cursor-pointer transition-colors ${
+                            isToday
+                              ? 'bg-[var(--accent)] text-white font-bold'
+                              : evs.length > 0
+                                ? 'bg-[var(--accent-soft)]/50 text-[var(--text-primary)] font-semibold hover:bg-[var(--accent-soft)]'
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                          title={evs.length > 0 ? `${evs.length} event(s)` : undefined}
+                        >
+                          <span className="leading-none">{dNum}</span>
+                          {evs.length > 0 && (
+                            <span
+                              className="w-1 h-1 rounded-full mt-0.5"
+                              style={{ backgroundColor: isToday ? '#fff' : evs[0].library.color || 'var(--accent)' }}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* Expandable +N more day events modal */}
+      {expandedDayKey && (
+        <div
+          className="fixed inset-0 z-[85] bg-black/45 flex items-center justify-center p-4"
+          onClick={() => setExpandedDayKey(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden max-h-[75vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[14px] font-bold text-[var(--text-primary)]">{expandedDayKey}</div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  {(eventsByDate[expandedDayKey] || []).length} events
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {mode === 'library' && onNewRecordForDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dk = expandedDayKey;
+                      setExpandedDayKey(null);
+                      handleSlotCreate(dk);
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> New
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setExpandedDayKey(null)}
+                  className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)] p-2 space-y-1">
+              {(eventsByDate[expandedDayKey] || []).map((ev) => (
+                <button
+                  key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
+                  type="button"
+                  onClick={() => {
+                    setExpandedDayKey(null);
+                    onOpenRecord(ev.library.id, ev.row);
+                  }}
+                  style={{ borderLeftColor: ev.library.color || 'var(--accent)' }}
+                  className="w-full px-3 py-2 rounded-lg border-l-4 bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                >
+                  <div className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                    {ev.label}
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                    {ev.timePrefix || 'All day'}{ev.detail ? ` · ${ev.detail}` : ''}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

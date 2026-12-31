@@ -253,7 +253,7 @@ export function FieldDesignerModal({
     let depth = 0;
     let cur = f.parentId;
     const seen = new Set<string>([f.id]);
-    while (cur && fieldById.has(cur) && !seen.has(cur) && depth < 5) {
+    while (cur && fieldById.has(cur) && !seen.has(cur) && depth < 12) {
       seen.add(cur);
       depth += 1;
       cur = fieldById.get(cur)?.parentId;
@@ -473,7 +473,7 @@ export function FieldDesignerModal({
                         setSelectedFieldId(field.id);
                         setMobilePane('inspector');
                       }}
-                      style={depth > 0 ? { marginLeft: Math.min(depth * 14, 42) } : undefined}
+                      style={depth > 0 ? { marginLeft: Math.min(depth * 18, 180) } : undefined}
                       className={`px-3 py-2.5 rounded-xl border flex items-center gap-3 cursor-pointer transition-all ${
                         selected
                           ? 'bg-[var(--bg-surface)] border-[var(--accent)] ring-1 ring-[var(--accent)] shadow-xs'
@@ -2711,6 +2711,19 @@ export function FieldDesignerModal({
                               />
                               Allow repeat &amp; multiple dates (tasks/events style)
                             </label>
+                            <label className="flex items-center gap-2 cursor-pointer pt-1">
+                              <input
+                                type="checkbox"
+                                checked={selectedField.showInReminders !== false}
+                                onChange={(e) =>
+                                  updateField(selectedField.id, {
+                                    showInReminders: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              Show in Reminders section
+                            </label>
                             {selectedField.options?.enableRepeat !== false && (
                               <div className="pt-1">
                                 <label className="block text-[11px] text-[var(--text-muted)] mb-1">
@@ -2873,6 +2886,19 @@ export function FieldDesignerModal({
                             <option value="CASCADE">Cascade (delete child)</option>
                           </select>
                         </div>
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer pt-1">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.openChildDirectly)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                openChildDirectly: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Open child form entry directly (returns to parent on save/discard)</span>
+                        </label>
                       </div>
                     );
                   })()}

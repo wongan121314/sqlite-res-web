@@ -30,7 +30,9 @@ export function computeWorkspaceReminders(
   const out: ReminderEntry[] = [];
 
   libraries.forEach((lib) => {
-    const dateFields = lib.fields.filter((f) => f.type === 'date' || f.type === 'datetime');
+    const dateFields = lib.fields.filter(
+      (f) => (f.type === 'date' || f.type === 'datetime') && f.showInReminders !== false
+    );
     if (dateFields.length === 0) return;
     const rows = recordsByLibrary[lib.id] || [];
     rows.forEach((row) => {

@@ -132,7 +132,7 @@ export type LibraryIconName =
   | 'leaf'
   | 'database';
 
-export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'reports' | 'charts' | 'excel';
+export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'matrix' | 'reports' | 'charts' | 'excel';
 
 export interface LayoutContainerStyle {
   bgColor?: string;
@@ -329,6 +329,7 @@ export interface FieldOptions {
   targetLibraryId?: string;
   displayField?: string;
   onDelete?: 'SET NULL' | 'RESTRICT' | 'CASCADE';
+  openChildDirectly?: boolean;
 
   // Formula (safe AST expression)
   expression?: string;
@@ -485,6 +486,7 @@ export interface FieldDef {
   isTitle?: boolean;
   showInTable?: boolean;
   showInCard?: boolean;
+  showInReminders?: boolean;
   hiddenInForm?: boolean;
   helpText?: string;
   parentId?: string;

@@ -35,6 +35,12 @@ export function SidebarResizeWrapper({
 
   const toggleCollapse = () => setIsCollapsed((prev) => !prev);
 
+  useEffect(() => {
+    const onToggle = () => setIsCollapsed((prev) => !prev);
+    window.addEventListener('fb:toggle-sidebar', onToggle);
+    return () => window.removeEventListener('fb:toggle-sidebar', onToggle);
+  }, []);
+
   return (
     <div className="flex h-full shrink-0 relative">
       {/* Toggleable desktop sidebar container (no drag-resizing) */}

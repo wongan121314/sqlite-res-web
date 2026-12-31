@@ -66,12 +66,25 @@ import {
 interface ExcelWorkspaceViewProps {
   library: LibraryDef;
   records: RecordRow[];
+  initialData?: {
+    title?: string;
+    columns: string[];
+    rows: Array<Record<string, string>>;
+  };
   onNotify?: (message: string) => void;
   onSendToSharedChat?: (payload: string, title?: string) => void;
   onSendToAiAssistant?: (payload: string, title?: string) => void;
 }
 
-type CellBorder = 'none' | 'all' | 'outer' | 'bottom';
+type CellBorder = 'none' | 'all' | 'outer' | 'bottom' | 'top' | 'left' | 'right';
+type BorderLineStyle = 'solid' | 'dashed' | 'dotted' | 'double';
+
+interface BorderSideSet {
+  top?: boolean;
+  right?: boolean;
+  bottom?: boolean;
+  left?: boolean;
+}
 
 type CellFormat = {
   bold?: boolean;
@@ -80,22 +93,54 @@ type CellFormat = {
   strike?: boolean;
   wrap?: boolean;
   border?: CellBorder;
+  borderSides?: BorderSideSet;
+  borderStyle?: BorderLineStyle;
+  borderColor?: string;
+  borderWidth?: 1 | 2 | 3;
+  fontFamily?: 'default' | 'sans' | 'serif' | 'mono';
+  fontSize?: number;
+  vAlign?: 'top' | 'middle' | 'bottom';
   align?: 'left' | 'center' | 'right';
   textColor?: string;
   bgColor?: string;
   numFormat?: 'auto' | 'text' | 'number' | 'integer' | 'currency' | 'percent';
 };
 
-type CondOp = 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq' | 'contains' | 'not_contains' | 'empty';
+type CondOp =
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'between'
+  | 'eq'
+  | 'neq'
+  | 'contains'
+  | 'not_contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'duplicate'
+  | 'unique'
+  | 'above_avg'
+  | 'below_avg'
+  | 'empty'
+  | 'is_not_empty'
+  | 'is_error';
 
 interface CondRule {
   id: string;
   colId: string; // '__all__' or column id
   op: CondOp;
   value: string;
+  value2?: string;
   bgColor: string;
   textColor: string;
 }
+
+const EXCEL_SYMBOLS = [
+  '✓', '✗', '★', '☆', '▲', '▼', '▶', '◀', '→', '←', '↑', '↓',
+  '⚠', '●', '○', '◆', '■', '♥', '€', '£', '¥', '¢', '±', '×',
+  '÷', '≈', '≠', '≤', '≥', '°', '∑', '∞', '√', 'π', 'µ', '™',
+];
 
 interface SheetCol {
   id: string;
@@ -445,7 +490,41 @@ function generateSeriesValue(
   return null;
 }
 
-function buildInitialSheet(library: LibraryDef, records: RecordRow[]): SheetState {
+function buildInitialSheet(
+  library: LibraryDef,
+  records: RecordRow[],
+  initialData?: { title?: string; columns: string[]; rows: Array<Record<string, string>> }
+): SheetState {
+  if (initialData && initialData.columns.length > 0) {
+    const cols: SheetCol[] = initialData.columns.map((hdr) => ({
+      id: uid('xcol'),
+      header: hdr,
+      width: Math.max(120, Math.min(240, hdr.length * 10 + 48)),
+    }));
+    for (let i = 1; i <= 2; i += 1) {
+      cols.push({ id: uid('xcol'), header: `Scratch ${i}`, width: 130 });
+    }
+    const rows: SheetRow[] = initialData.rows.map((r) => {
+      const cells: Record<string, string> = {};
+      cols.forEach((c, ci) => {
+        cells[c.id] = ci < initialData.columns.length ? String(r[initialData.columns[ci]] ?? '') : '';
+      });
+      return { id: uid('xrow'), height: DEFAULT_ROW_HEIGHT, cells };
+    });
+    for (let r = 0; r < 6; r += 1) {
+      const cells: Record<string, string> = {};
+      cols.forEach((c) => { cells[c.id] = ''; });
+      rows.push({ id: uid('xrow'), height: DEFAULT_ROW_HEIGHT, cells });
+    }
+    return {
+      id: uid('sheet'),
+      name: (initialData.title || 'SQL Results').slice(0, 22),
+      cols,
+      rows,
+      formats: {},
+      condRules: [],
+    };
+  }
   const dataFields = library.fields.filter(
     (f) => !isLayoutFieldType(f.type) && f.type !== 'password'
   );
@@ -1079,11 +1158,14 @@ function formatComputed(val: EvalVal, fmt?: CellFormat['numFormat']): string {
 export function ExcelWorkspaceView({
   library,
   records,
+  initialData,
   onNotify,
   onSendToSharedChat,
   onSendToAiAssistant,
 }: ExcelWorkspaceViewProps) {
-  const [sheets, setSheets] = useState<SheetState[]>(() => [buildInitialSheet(library, records)]);
+  const [sheets, setSheets] = useState<SheetState[]>(() => [
+    buildInitialSheet(library, records, initialData),
+  ]);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [undoStack, setUndoStack] = useState<SheetState[][]>([]);
   const [redoStack, setRedoStack] = useState<SheetState[][]>([]);
@@ -1733,6 +1815,117 @@ export function ExcelWorkspaceView({
     [getSelectedCoords, updateActiveSheet]
   );
 
+  const applyBorderToSelection = useCallback(
+    (
+      preset: CellBorder,
+      opts?: { style?: BorderLineStyle; color?: string; width?: 1 | 2 | 3 }
+    ) => {
+      const coords = getSelectedCoords();
+      if (coords.length === 0) return;
+      const rMin = Math.min(...coords.map((p) => p.r));
+      const rMax = Math.max(...coords.map((p) => p.r));
+      const cMin = Math.min(...coords.map((p) => p.c));
+      const cMax = Math.max(...coords.map((p) => p.c));
+      const bStyle = opts?.style;
+      const bColor = opts?.color;
+      const bWidth = opts?.width;
+
+      updateActiveSheet((s) => {
+        const nextFormats = { ...s.formats };
+        for (const { r, c } of coords) {
+          const row = s.rows[r];
+          const col = s.cols[c];
+          if (!row || !col) continue;
+          const k = cellKey(row.id, col.id);
+          const prev = nextFormats[k] || {};
+          let borderSides: BorderSideSet | undefined;
+          if (preset === 'none') borderSides = undefined;
+          else if (preset === 'all') borderSides = { top: true, right: true, bottom: true, left: true };
+          else if (preset === 'outer') {
+            borderSides = {
+              top: r === rMin,
+              bottom: r === rMax,
+              left: c === cMin,
+              right: c === cMax,
+            };
+          } else if (preset === 'top') borderSides = { ...(prev.borderSides || {}), top: true };
+          else if (preset === 'bottom') borderSides = { ...(prev.borderSides || {}), bottom: true };
+          else if (preset === 'left') borderSides = { ...(prev.borderSides || {}), left: true };
+          else if (preset === 'right') borderSides = { ...(prev.borderSides || {}), right: true };
+          nextFormats[k] = {
+            ...prev,
+            border: preset,
+            borderSides,
+            borderStyle: bStyle ?? prev.borderStyle ?? 'solid',
+            borderColor: bColor ?? prev.borderColor ?? '#101828',
+            borderWidth: bWidth ?? prev.borderWidth ?? 1,
+          };
+        }
+        return { ...s, formats: nextFormats };
+      });
+    },
+    [getSelectedCoords, updateActiveSheet]
+  );
+
+  const transformSelectionCase = useCallback(
+    (mode: 'upper' | 'lower' | 'title') => {
+      const coords = getSelectedCoords();
+      updateActiveSheet((s) => {
+        const nextRows = [...s.rows];
+        for (const { r, c } of coords) {
+          const row = nextRows[r];
+          const col = s.cols[c];
+          if (!row || !col) continue;
+          const raw = row.cells[col.id] ?? '';
+          if (!raw || raw.startsWith('=')) continue;
+          const next =
+            mode === 'upper'
+              ? raw.toUpperCase()
+              : mode === 'lower'
+                ? raw.toLowerCase()
+                : raw.replace(/\w\S*/g, (t) => t.charAt(0).toUpperCase() + t.slice(1).toLowerCase());
+          nextRows[r] = { ...row, cells: { ...row.cells, [col.id]: next } };
+        }
+        return { ...s, rows: nextRows };
+      });
+    },
+    [getSelectedCoords, updateActiveSheet]
+  );
+
+  const insertSymbolIntoActiveCell = useCallback(
+    (symbol: string) => {
+      const row = rows[anchor.r];
+      const col = cols[anchor.c];
+      if (!row || !col) return;
+      updateActiveSheet((s) => {
+        const nextRows = [...s.rows];
+        const cur = nextRows[anchor.r]?.cells[col.id] ?? '';
+        nextRows[anchor.r] = {
+          ...nextRows[anchor.r],
+          cells: { ...nextRows[anchor.r].cells, [col.id]: cur ? `${cur}${symbol}` : symbol },
+        };
+        return { ...s, rows: nextRows };
+      });
+    },
+    [anchor, rows, cols, updateActiveSheet]
+  );
+
+  const clearSelectionAll = useCallback(() => {
+    const coords = getSelectedCoords();
+    updateActiveSheet((s) => {
+      const nextRows = [...s.rows];
+      const nextFormats = { ...s.formats };
+      for (const { r, c } of coords) {
+        const row = nextRows[r];
+        const col = s.cols[c];
+        if (!row || !col) continue;
+        nextRows[r] = { ...row, cells: { ...row.cells, [col.id]: '' } };
+        delete nextFormats[cellKey(row.id, col.id)];
+      }
+      return { ...s, rows: nextRows, formats: nextFormats };
+    });
+  }, [getSelectedCoords, updateActiveSheet]);
+
   const clearSelectionContents = useCallback(() => {
     const coords = getSelectedCoords();
     updateActiveSheet((s) => {
@@ -2251,15 +2444,80 @@ export function ExcelWorkspaceView({
     setDirty(true);
   };
 
+  // Precompute duplicate counts & column averages for conditional formatting
+  const condColStats = useMemo(() => {
+    const countsByCol = new Map<string, Map<string, number>>();
+    const avgByCol = new Map<string, number>();
+    const allCounts = new Map<string, number>();
+    const allNums: number[] = [];
+
+    for (const col of cols) {
+      const cmap = new Map<string, number>();
+      const nums: number[] = [];
+      for (const row of rows) {
+        const v = evalCache.get(cellKey(row.id, col.id)) ?? row.cells[col.id] ?? '';
+        const norm = String(v ?? '').trim().toLowerCase();
+        if (norm) {
+          cmap.set(norm, (cmap.get(norm) || 0) + 1);
+          allCounts.set(norm, (allCounts.get(norm) || 0) + 1);
+        }
+        const n = parseNumeric(v);
+        if (n !== null) {
+          nums.push(n);
+          allNums.push(n);
+        }
+      }
+      countsByCol.set(col.id, cmap);
+      if (nums.length > 0) {
+        avgByCol.set(col.id, nums.reduce((a, b) => a + b, 0) / nums.length);
+      }
+    }
+    const globalAvg = allNums.length > 0 ? allNums.reduce((a, b) => a + b, 0) / allNums.length : null;
+    return { countsByCol, avgByCol, allCounts, globalAvg };
+  }, [cols, rows, evalCache]);
+
   // Matches conditional formatting rules
   const matchesCondRule = (rule: CondRule, val: EvalVal, colId: string): boolean => {
     if (rule.colId !== '__all__' && rule.colId !== colId) return false;
     const str = String(val ?? '');
-    if (rule.op === 'empty') return str.trim() === '';
-    if (rule.op === 'contains') return str.toLowerCase().includes(rule.value.toLowerCase());
-    if (rule.op === 'not_contains') return !str.toLowerCase().includes(rule.value.toLowerCase());
+    const norm = str.trim().toLowerCase();
+    const rv = (rule.value || '').toLowerCase();
+    if (rule.op === 'empty') return norm === '';
+    if (rule.op === 'is_not_empty') return norm !== '';
+    if (rule.op === 'is_error') {
+      return /^#(DIV\/0!|ERR!|REF!|VALUE!|NAME\?|N\/A|CYCLE!)$/.test(str);
+    }
+    if (rule.op === 'duplicate') {
+      if (!norm) return false;
+      const cmap = rule.colId === '__all__' ? condColStats.allCounts : condColStats.countsByCol.get(colId);
+      return (cmap?.get(norm) || 0) > 1;
+    }
+    if (rule.op === 'unique') {
+      if (!norm) return false;
+      const cmap = rule.colId === '__all__' ? condColStats.allCounts : condColStats.countsByCol.get(colId);
+      return (cmap?.get(norm) || 0) === 1;
+    }
+    if (rule.op === 'contains') return str.toLowerCase().includes(rv);
+    if (rule.op === 'not_contains') return !str.toLowerCase().includes(rv);
+    if (rule.op === 'starts_with') return str.toLowerCase().startsWith(rv);
+    if (rule.op === 'ends_with') return str.toLowerCase().endsWith(rv);
     const nVal = parseNumeric(val);
+    if (rule.op === 'above_avg') {
+      const avg = rule.colId === '__all__' ? condColStats.globalAvg : condColStats.avgByCol.get(colId);
+      return nVal !== null && avg !== undefined && avg !== null && nVal > avg;
+    }
+    if (rule.op === 'below_avg') {
+      const avg = rule.colId === '__all__' ? condColStats.globalAvg : condColStats.avgByCol.get(colId);
+      return nVal !== null && avg !== undefined && avg !== null && nVal < avg;
+    }
     const nRule = parseNumeric(rule.value);
+    if (rule.op === 'between') {
+      const nRule2 = parseNumeric(rule.value2 ?? '');
+      if (nVal === null || nRule === null || nRule2 === null) return false;
+      const lo = Math.min(nRule, nRule2);
+      const hi = Math.max(nRule, nRule2);
+      return nVal >= lo && nVal <= hi;
+    }
     if (rule.op === 'gt') return nVal !== null && nRule !== null && nVal > nRule;
     if (rule.op === 'gte') return nVal !== null && nRule !== null && nVal >= nRule;
     if (rule.op === 'lt') return nVal !== null && nRule !== null && nVal < nRule;
@@ -2267,12 +2525,12 @@ export function ExcelWorkspaceView({
     if (rule.op === 'eq') {
       return nVal !== null && nRule !== null
         ? nVal === nRule
-        : str.toLowerCase() === rule.value.toLowerCase();
+        : norm === rv.trim();
     }
     if (rule.op === 'neq') {
       return nVal !== null && nRule !== null
         ? nVal !== nRule
-        : str.toLowerCase() !== rule.value.toLowerCase();
+        : norm !== rv.trim();
     }
     return false;
   };
@@ -2849,47 +3107,204 @@ export function ExcelWorkspaceView({
 
                 <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <select
-                    value={activeFmt.border || 'none'}
-                    onChange={(e) => applyFormatToSelection({ border: e.target.value as CellBorder })}
+                    value={activeFmt.fontFamily || 'default'}
+                    onChange={(e) =>
+                      applyFormatToSelection({
+                        fontFamily: e.target.value as CellFormat['fontFamily'],
+                      })
+                    }
                     className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
-                    title="Cell borders"
+                    title="Font family"
                   >
-                    <option value="none">Border: Default</option>
-                    <option value="all">Border: All</option>
-                    <option value="outer">Border: Thick</option>
-                    <option value="bottom">Border: Bottom</option>
+                    <option value="default">Font: Default</option>
+                    <option value="sans">Sans Serif</option>
+                    <option value="serif">Serif</option>
+                    <option value="mono">Monospace</option>
                   </select>
+                  <select
+                    value={activeFmt.fontSize || 12}
+                    onChange={(e) =>
+                      applyFormatToSelection({ fontSize: Number(e.target.value) })
+                    }
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
+                    title="Font size"
+                  >
+                    {[10, 11, 12, 13, 14, 16, 18, 20, 24].map((sz) => (
+                      <option key={sz} value={sz}>{sz}px</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1">
+                  {(['top', 'middle', 'bottom'] as const).map((va) => (
+                    <button
+                      key={va}
+                      type="button"
+                      onClick={() => applyFormatToSelection({ vAlign: va })}
+                      className={`h-7 rounded-md border text-[10.5px] capitalize cursor-pointer ${
+                        (activeFmt.vAlign || 'middle') === va
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                          : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                      title={`Vertical align ${va}`}
+                    >
+                      {va}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1 pt-1">
+                  Borders
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      ['none', 'None'],
+                      ['all', 'All'],
+                      ['outer', 'Outer'],
+                      ['bottom', 'Bottom'],
+                      ['top', 'Top'],
+                      ['left', 'Left'],
+                      ['right', 'Right'],
+                    ] as Array<[CellBorder, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => applyBorderToSelection(id)}
+                      className={`h-7 rounded-md border text-[10px] font-medium cursor-pointer ${
+                        activeFmt.border === id
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                          : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                      title={`Border: ${label}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <label className="h-7 px-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] flex items-center justify-center cursor-pointer" title="Border color">
+                    <input
+                      type="color"
+                      value={activeFmt.borderColor || '#101828'}
+                      onChange={(e) =>
+                        applyBorderToSelection(activeFmt.border && activeFmt.border !== 'none' ? activeFmt.border : 'all', {
+                          color: e.target.value,
+                        })
+                      }
+                      className="w-5 h-5 border-0 p-0 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={activeFmt.borderStyle || 'solid'}
+                    onChange={(e) =>
+                      applyBorderToSelection(
+                        activeFmt.border && activeFmt.border !== 'none' ? activeFmt.border : 'all',
+                        { style: e.target.value as BorderLineStyle }
+                      )
+                    }
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
+                    title="Border line style"
+                  >
+                    <option value="solid">Style: Solid</option>
+                    <option value="dashed">Style: Dashed</option>
+                    <option value="dotted">Style: Dotted</option>
+                    <option value="double">Style: Double</option>
+                  </select>
+                  <select
+                    value={activeFmt.borderWidth || 1}
+                    onChange={(e) =>
+                      applyBorderToSelection(
+                        activeFmt.border && activeFmt.border !== 'none' ? activeFmt.border : 'all',
+                        { width: Number(e.target.value) as 1 | 2 | 3 }
+                      )
+                    }
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
+                    title="Border width"
+                  >
+                    <option value={1}>Width: Thin (1px)</option>
+                    <option value={2}>Width: Medium (2px)</option>
+                    <option value={3}>Width: Thick (3px)</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <select
                     value={activeFmt.numFormat || 'auto'}
                     onChange={(e) =>
                       applyFormatToSelection({ numFormat: e.target.value as CellFormat['numFormat'] })
                     }
-                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)]"
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)] col-span-2"
                     title="Number format"
                   >
-                    <option value="auto">Auto</option>
+                    <option value="auto">Number: Auto</option>
                     <option value="text">Text</option>
-                    <option value="number">Number</option>
-                    <option value="integer">Integer</option>
+                    <option value="number">Number (1,234.56)</option>
+                    <option value="integer">Integer (1,235)</option>
                     <option value="currency">$ Currency</option>
                     <option value="percent">% Percent</option>
                   </select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1 pt-1">
+                  Text Case
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => transformSelectionCase('upper')}
+                    className="h-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[10.5px] font-medium cursor-pointer"
+                  >
+                    UPPER
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => transformSelectionCase('lower')}
+                    className="h-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[10.5px] font-medium cursor-pointer"
+                  >
+                    lower
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => transformSelectionCase('title')}
+                    className="h-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[10.5px] font-medium cursor-pointer"
+                  >
+                    Title
+                  </button>
+                </div>
+
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1 pt-1">
+                  Insert Symbol / Icon
+                </div>
+                <div className="grid grid-cols-9 gap-0.5 p-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                  {EXCEL_SYMBOLS.map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => insertSymbolIntoActiveCell(sym)}
+                      className="h-6 rounded hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] text-[12px] flex items-center justify-center cursor-pointer"
+                      title={`Insert ${sym}`}
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 pt-1 border-t border-[var(--border-subtle)]">
                   <button
                     type="button"
                     onClick={() => {
                       setFormatPainter((fp) => (fp ? null : { ...activeFmt }));
                       setOpenMenu(null);
                     }}
-                    className={`h-8 px-2 rounded-md border text-[11.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`h-8 px-1.5 rounded-md border text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer ${
                       formatPainter
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <Paintbrush className="w-3.5 h-3.5" /> Painter
+                    <Paintbrush className="w-3 h-3" /> Painter
                   </button>
                   <button
                     type="button"
@@ -2897,9 +3312,19 @@ export function ExcelWorkspaceView({
                       applyFormatToSelection('clear');
                       setOpenMenu(null);
                     }}
-                    className="h-8 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="h-8 px-1.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    <Eraser className="w-3.5 h-3.5" /> Clear Style
+                    <Eraser className="w-3 h-3" /> Style
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearSelectionAll();
+                      setOpenMenu(null);
+                    }}
+                    className="h-8 px-1.5 rounded-md border border-[var(--danger)]/40 hover:bg-[var(--danger-soft)] text-[var(--danger)] text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> All
                   </button>
                 </div>
               </div>
@@ -3334,16 +3759,26 @@ export function ExcelWorkspaceView({
                     <option value="gte">&gt;=</option>
                     <option value="lt">&lt; less</option>
                     <option value="lte">&lt;=</option>
+                    <option value="between">between</option>
                     <option value="eq">= equals</option>
                     <option value="neq">!= not equal</option>
                     <option value="contains">contains</option>
                     <option value="not_contains">not contain</option>
+                    <option value="starts_with">starts with</option>
+                    <option value="ends_with">ends with</option>
+                    <option value="duplicate">is duplicate</option>
+                    <option value="unique">is unique</option>
+                    <option value="above_avg">above average</option>
+                    <option value="below_avg">below average</option>
                     <option value="empty">is empty</option>
+                    <option value="is_not_empty">is not empty</option>
+                    <option value="is_error">is error</option>
                   </select>
-                  {rule.op !== 'empty' && (
+                  {!['empty', 'is_not_empty', 'duplicate', 'unique', 'above_avg', 'below_avg', 'is_error'].includes(rule.op) && (
                     <input
                       type="text"
                       value={rule.value}
+                      placeholder={rule.op === 'between' ? 'Min' : 'Value'}
                       onChange={(e) =>
                         updateActiveSheet((s) => ({
                           ...s,
@@ -3353,6 +3788,22 @@ export function ExcelWorkspaceView({
                         }))
                       }
                       className="h-7 px-2 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] w-24 shrink-0"
+                    />
+                  )}
+                  {rule.op === 'between' && (
+                    <input
+                      type="text"
+                      value={rule.value2 || ''}
+                      placeholder="Max"
+                      onChange={(e) =>
+                        updateActiveSheet((s) => ({
+                          ...s,
+                          condRules: s.condRules.map((r) =>
+                            r.id === rule.id ? { ...r, value2: e.target.value } : r
+                          ),
+                        }))
+                      }
+                      className="h-7 px-2 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] w-20 shrink-0"
                     />
                   )}
                   <input
@@ -3661,14 +4112,34 @@ export function ExcelWorkspaceView({
                       : formatComputed(computed, fmt.numFormat);
                     const isErr = typeof computed === 'string' && /^#(DIV\/0!|ERR!|REF!|VALUE!|NAME\?|N\/A|CYCLE!)$/.test(computed);
 
-                    const borderClass =
-                      fmt.border === 'all'
-                        ? 'border border-[var(--text-primary)]/70'
-                        : fmt.border === 'outer'
-                        ? 'border-2 border-[var(--text-primary)]'
-                        : fmt.border === 'bottom'
-                        ? 'border-r border-[var(--border-subtle)] border-b-2 border-b-[var(--text-primary)]'
-                        : 'border-r border-b border-[var(--border-subtle)]';
+                    const hasCustomSides = Boolean(fmt.borderSides);
+                    const bWidthPx = `${fmt.borderWidth || 1}px`;
+                    const bStyleVal = fmt.borderStyle || 'solid';
+                    const bColorVal = fmt.borderColor || 'var(--text-primary)';
+                    const borderInline: React.CSSProperties = {};
+                    if (hasCustomSides && fmt.borderSides) {
+                      if (fmt.borderSides.top) borderInline.borderTop = `${bWidthPx} ${bStyleVal} ${bColorVal}`;
+                      if (fmt.borderSides.bottom) borderInline.borderBottom = `${bWidthPx} ${bStyleVal} ${bColorVal}`;
+                      if (fmt.borderSides.left) borderInline.borderLeft = `${bWidthPx} ${bStyleVal} ${bColorVal}`;
+                      if (fmt.borderSides.right) borderInline.borderRight = `${bWidthPx} ${bStyleVal} ${bColorVal}`;
+                    }
+                    const borderClass = hasCustomSides
+                      ? 'border-r border-b border-[var(--border-subtle)]'
+                      : fmt.border === 'all'
+                      ? 'border border-[var(--text-primary)]/70'
+                      : fmt.border === 'outer'
+                      ? 'border-2 border-[var(--text-primary)]'
+                      : fmt.border === 'bottom'
+                      ? 'border-r border-[var(--border-subtle)] border-b-2 border-b-[var(--text-primary)]'
+                      : 'border-r border-b border-[var(--border-subtle)]';
+                    const fontFamStyle =
+                      fmt.fontFamily === 'serif'
+                        ? 'Georgia, Cambria, "Times New Roman", serif'
+                        : fmt.fontFamily === 'mono'
+                        ? 'ui-monospace, SFMono-Regular, Menlo, monospace'
+                        : fmt.fontFamily === 'sans'
+                        ? 'system-ui, -apple-system, sans-serif'
+                        : undefined;
 
                     // Compute seamless Excel-style perimeter outline around the ENTIRE selected range
                     let rangeBoxShadow: string | undefined;
@@ -3698,6 +4169,8 @@ export function ExcelWorkspaceView({
                           maxWidth: col.width,
                           left: isFrozenCol ? stickyLeft : undefined,
                           top: isFrozenRow ? stickyTop : undefined,
+                          fontFamily: fontFamStyle,
+                          fontSize: fmt.fontSize ? `${fmt.fontSize}px` : undefined,
                           backgroundColor: refColor
                             ? `${refColor}1f`
                             : isFillPreview
@@ -3709,6 +4182,7 @@ export function ExcelWorkspaceView({
                             : bgColor || (isFrozenCol || isFrozenRow ? 'var(--bg-surface)' : undefined),
                           color: isErr ? 'var(--danger)' : textColor || undefined,
                           boxShadow: rangeBoxShadow,
+                          ...borderInline,
                         }}
                         onPointerDown={(e) => handleCellPointerDown(rIdx, cIdx, e)}
                         onPointerEnter={() => {
@@ -3732,7 +4206,13 @@ export function ExcelWorkspaceView({
                             anchorY: e.clientY,
                           });
                         }}
-                        className={`relative px-2 py-0.5 align-middle ${borderClass} ${
+                        className={`relative px-2 py-0.5 ${
+                          fmt.vAlign === 'top'
+                            ? 'align-top'
+                            : fmt.vAlign === 'bottom'
+                            ? 'align-bottom'
+                            : 'align-middle'
+                        } ${borderClass} ${
                           isFrozenCol && isFrozenRow
                             ? 'sticky z-[22]'
                             : isFrozenCol

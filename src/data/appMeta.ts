@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '3.23';
+export const APP_VERSION = '3.24';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -14,6 +14,11 @@ export interface WhatsNewItem {
 }
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
+  {
+    title: 'Matrix View, Google-Style Calendar, Excel Borders & SQL AI/Excel',
+    description:
+      'Analyze records with a full Matrix pivot view, switch Calendar between Day, Week, Month, and Year views, customize Excel borders, fonts, symbols, and duplicate/advanced conditional rules, use live SQL autocomplete with AI & Open in Excel tiles, jump directly to linked child forms with full Back navigation, toggle field Reminders, and navigate faster with keyboard shortcuts.',
+  },
   {
     title: 'Excel Workspace Pro: Live Formula Highlighting, Resizing & Multi-Sheet',
     description:

@@ -139,6 +139,17 @@ interface RecordDrawerProps {
   onAddFieldChoice?: (fieldId: string, newOption: string) => void;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
+  canGoBack?: boolean;
+  backLabel?: string;
+  onBack?: () => void;
+  initialDraftOverride?: Record<string, CellValue>;
+  isChildReturnFlow?: boolean;
+  onOpenDirectChild?: (
+    childLibraryId: string,
+    parentDraft: Record<string, CellValue>,
+    existingChildId?: string,
+    relationFieldKey?: string
+  ) => void;
 }
 
 const INPUT_BASE =
@@ -822,12 +833,22 @@ export function RecordDrawer({
   onAddFieldChoice,
   isFavorite = false,
   onToggleFavorite,
+  canGoBack = false,
+  backLabel,
+  onBack,
+  initialDraftOverride,
+  isChildReturnFlow = false,
+  onOpenDirectChild,
 }: RecordDrawerProps) {
   const existingRows = allRecords[library.id] || [];
+  const presetKey = initialPreset ? JSON.stringify(initialPreset) : '';
+  const overrideKey = initialDraftOverride ? JSON.stringify(initialDraftOverride) : '';
   const [draft, setDraft] = useState<Record<string, CellValue>>(() =>
-    buildInitialDraft(library, record, isNew, existingRows, initialPreset)
+    initialDraftOverride
+      ? { ...initialDraftOverride }
+      : buildInitialDraft(library, record, isNew, existingRows, initialPreset)
   );
-  const [dirty, setDirty] = useState(isNew);
+  const [dirty, setDirty] = useState(isNew || Boolean(initialDraftOverride));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -851,13 +872,18 @@ export function RecordDrawer({
   };
 
   useEffect(() => {
-    setDraft(buildInitialDraft(library, record, isNew, allRecords[library.id] || [], initialPreset));
-    setDirty(isNew);
+    setDraft(
+      initialDraftOverride
+        ? { ...initialDraftOverride }
+        : buildInitialDraft(library, record, isNew, allRecords[library.id] || [], initialPreset)
+    );
+    setDirty(isNew || Boolean(initialDraftOverride));
     setError(null);
     setConfirmDelete(false);
     activeRecordersRef.current = {};
     setActiveRecorderCount(0);
-  }, [library, record?.__id, isNew, initialPreset]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Depend only on identity keys so background library object updates never wipe typed Notes/text
+  }, [library.id, record?.__id, isNew, presetKey, overrideKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSaveRef = useRef<(() => void) | null>(null);
 
@@ -1106,6 +1132,17 @@ export function RecordDrawer({
         className="fixed inset-y-0 right-0 z-50 w-full max-w-[640px] h-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-[var(--bg-surface)] border-l border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden"
       >
         <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[var(--border-default)] flex items-center gap-1.5 sm:gap-2 shrink-0 bg-[var(--bg-surface)] min-w-0">
+          {canGoBack && onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="h-8 px-2 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] inline-flex items-center gap-1 text-[12px] font-medium shrink-0 cursor-pointer"
+              title={backLabel ? `Back to ${backLabel}` : 'Back to previous record'}
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span className="hidden sm:inline max-w-[96px] truncate">{backLabel || 'Back'}</span>
+            </button>
+          )}
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
             style={{ backgroundColor: library.color }}
@@ -1539,7 +1576,9 @@ export function RecordDrawer({
 
             const renderSingleField = (field: FieldDef, insideContainer = false): React.ReactNode => {
               const isFull = isFullWidthField(field);
-              const spanCls = insideContainer ? 'w-full min-w-0' : `${isFull ? 'sm:col-span-2' : 'sm:col-span-1'} min-w-0`;
+              const spanCls = insideContainer
+                ? `${isFull ? 'sm:col-span-full' : ''} w-full min-w-0`
+                : `${isFull ? 'sm:col-span-2' : 'sm:col-span-1'} min-w-0`;
 
               if (field.type === 'layout_spacer') {
                 const h = Math.max(4, Number(field.options?.spacerHeight ?? 24));
@@ -1889,6 +1928,10 @@ export function RecordDrawer({
                 ...(parseSafeInlineCss(field.options?.customCss) || {}),
                 ...fieldStyleToCss(field.options?.fieldStyle),
               } as React.CSSProperties;
+              if (field.options?.fieldStyle?.width && !isFull) {
+                customStyle.width = field.options.fieldStyle.width;
+                customStyle.maxWidth = '100%';
+              }
               const ruleFlags = getFieldRuleFlags(field, draft);
               const isTextCountCapable = ['text', 'textarea', 'email', 'url', 'tel', 'address'].includes(
                 field.type
@@ -1992,6 +2035,7 @@ export function RecordDrawer({
                     onChange={(v) => setVal(field.key, v)}
                     onOpenCalc={() => setCalcFieldKey(field.key)}
                     onJumpToRecord={onJumpToRecord}
+                    onOpenDirectChild={onOpenDirectChild}
                     onAddFieldChoice={onAddFieldChoice}
                     onRegisterActiveRecorder={(fn) => registerActiveRecorder(field.key, fn)}
                   />
@@ -2148,10 +2192,14 @@ export function RecordDrawer({
             {saving ? 'Saving to IndexedDB…' : dirty ? 'Unsaved changes' : 'All changes saved'}
           </div>
           <div className="flex items-center gap-2">
-            {dirty && !isNew && !saving && (
+            {((dirty && !isNew) || (isChildReturnFlow && onBack)) && !saving && (
               <button
                 type="button"
                 onClick={() => {
+                  if (isChildReturnFlow && onBack) {
+                    onBack();
+                    return;
+                  }
                   setDraft(buildInitialDraft(library, record, false, existingRows));
                   setDirty(false);
                   setError(null);
@@ -2225,6 +2273,7 @@ function FieldControl({
   onChange,
   onOpenCalc,
   onJumpToRecord,
+  onOpenDirectChild,
   onAddFieldChoice,
   onRegisterActiveRecorder,
 }: {
@@ -2242,6 +2291,12 @@ function FieldControl({
   onChange: (next: CellValue) => void;
   onOpenCalc: () => void;
   onJumpToRecord: (libraryId: string, recordId: string) => void;
+  onOpenDirectChild?: (
+    childLibraryId: string,
+    parentDraft: Record<string, CellValue>,
+    existingChildId?: string,
+    relationFieldKey?: string
+  ) => void;
   onAddFieldChoice?: (fieldId: string, newOption: string) => void;
   onRegisterActiveRecorder?: (stopAndSave: (() => Promise<MediaAsset | null>) | null) => void;
 }) {
@@ -3501,6 +3556,7 @@ function FieldControl({
       const targetId = field.options?.targetLibraryId;
       const targetLib = allLibraries.find((l) => l.id === targetId);
       const targetRows = targetId ? allRecords[targetId] || [] : [];
+      const openDirect = Boolean(field.options?.openChildDirectly);
       return (
         <div className="flex items-center gap-1.5">
           <select
@@ -3518,7 +3574,25 @@ function FieldControl({
               </option>
             ))}
           </select>
-          {targetLib && strVal && (
+          {targetLib && openDirect && !disabled && onOpenDirectChild && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenDirectChild(
+                  targetLib.id,
+                  draft as Record<string, CellValue>,
+                  strVal || undefined,
+                  field.key
+                )
+              }
+              className="h-[38px] px-2.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+              title={strVal ? `Edit ${targetLib.singularName} directly` : `Create new ${targetLib.singularName} directly`}
+            >
+              {strVal ? <ExternalLink className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{strVal ? 'Open' : 'New'}</span>
+            </button>
+          )}
+          {targetLib && strVal && !openDirect && (
             <button
               type="button"
               onClick={() => onJumpToRecord(targetLib.id, strVal)}

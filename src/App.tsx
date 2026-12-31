@@ -15,6 +15,7 @@ import {
   FileSpreadsheet,
   FileText,
   GanttChart,
+  Grid3x3,
   Info,
   KeyRound,
   LayoutGrid,
@@ -98,6 +99,7 @@ import { FieldDesignerModal } from './components/FieldDesignerModal';
 import { NewLibraryModal } from './components/NewLibraryModal';
 import { LibraryChartsPanel, SavedChartDef } from './components/LibraryChartsPanel';
 import { ExcelWorkspaceView } from './components/ExcelWorkspaceView';
+import { MatrixView } from './components/MatrixView';
 import { DashboardView } from './components/DashboardView';
 import {
   ActivityEntry,
@@ -190,8 +192,12 @@ const PRIMARY_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactN
   { id: 'table', label: 'Table', icon: <Table2 className="w-3.5 h-3.5" /> },
   { id: 'kanban', label: 'Board', icon: <Columns3 className="w-3.5 h-3.5" /> },
   { id: 'gallery', label: 'Cards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+];
+
+const SCHEDULE_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'calendar', label: 'Calendar', icon: <CalendarIcon className="w-3.5 h-3.5" /> },
   { id: 'timeline', label: 'Timeline', icon: <GanttChart className="w-3.5 h-3.5" /> },
+  { id: 'matrix', label: 'Matrix', icon: <Grid3x3 className="w-3.5 h-3.5" /> },
 ];
 
 const TOOL_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
@@ -243,13 +249,27 @@ export default function App() {
   // Session-only unlocked password-protected library IDs
   const [unlockedLibraryIds, setUnlockedLibraryIds] = useState<Set<string>>(() => new Set());
 
-  // Record Inspector Drawer
+  // Record Inspector Drawer + navigation back stack for links & direct-child entry
   const [drawerState, setDrawerState] = useState<{
     libraryId: string;
     recordId: string | null;
     isNew: boolean;
     preset?: Record<string, CellValue>;
+    draftOverride?: Record<string, CellValue>;
+    isChildReturnFlow?: boolean;
   } | null>(null);
+  const [drawerHistory, setDrawerHistory] = useState<
+    Array<{
+      libraryId: string;
+      recordId: string | null;
+      isNew: boolean;
+      preset?: Record<string, CellValue>;
+      draftOverride?: Record<string, CellValue>;
+      isChildReturnFlow?: boolean;
+      relationFieldKey?: string;
+      label?: string;
+    }>
+  >([]);
 
   // Modals
   const [designerLibId, setDesignerLibId] = useState<string | null>(null);
@@ -332,6 +352,7 @@ export default function App() {
   const [driveSyncingLibraryId, setDriveSyncingLibraryId] = useState<string | null>(null);
   const [viewLocked, setViewLocked] = useState(false);
   const [toolsMenuPos, setToolsMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [scheduleMenuPos, setScheduleMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [chatSeedDraft, setChatSeedDraft] = useState<string>('');
   const [aiSeedDraft, setAiSeedDraft] = useState<{
     id: number;
@@ -340,11 +361,14 @@ export default function App() {
   } | null>(null);
 
   useEffect(() => {
-    if (!toolsMenuPos) return;
-    const close = () => setToolsMenuPos(null);
+    if (!toolsMenuPos && !scheduleMenuPos) return;
+    const close = () => {
+      setToolsMenuPos(null);
+      setScheduleMenuPos(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [toolsMenuPos]);
+  }, [toolsMenuPos, scheduleMenuPos]);
 
   const handleSendToSharedChat = useCallback(
     (payload: string, libraryId?: string) => {
@@ -1820,6 +1844,16 @@ export default function App() {
   const handleJumpToRecord = (libraryId: string, recordId: string) => {
     const lib = effectiveLibraries.find((l) => l.id === libraryId);
     if (!lib) return;
+    if (drawerState) {
+      const prevLib = effectiveLibraries.find((l) => l.id === drawerState.libraryId);
+      setDrawerHistory((h) => [
+        ...h,
+        {
+          ...drawerState,
+          label: prevLib?.singularName || prevLib?.name || 'Back',
+        },
+      ]);
+    }
     setActiveLibraryId(lib.id);
     setActiveView(lib.defaultView || 'table');
     setActivePage('library');
@@ -2244,14 +2278,68 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      const isTyping =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+      const inExcel = activeView === 'excel' && activePage === 'library';
+      const key = e.key.toLowerCase();
+
+      if (key === 'k') {
         e.preventDefault();
         setQuickJumpOpen((open) => !open);
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleNavigate('assistant');
+        return;
+      }
+      if (e.shiftKey && key === 'e') {
+        if (activeLibraryId) {
+          e.preventDefault();
+          setActivePage('library');
+          setActiveView('excel');
+        }
+        return;
+      }
+      if (e.shiftKey && key === 'a') {
+        e.preventDefault();
+        setSettingsInitialTab('automations');
+        setSettingsKey((k) => k + 1);
+        handleNavigate('settings');
+        return;
+      }
+      if (e.shiftKey && key === 'r') {
+        if (activeLibraryId) {
+          e.preventDefault();
+          setActivePage('library');
+          setActiveView('reports');
+        }
+        return;
+      }
+      if (isTyping || inExcel) return;
+      if (key === 'b' && !e.shiftKey) {
+        e.preventDefault();
+        window.dispatchEvent(new Event('fb:toggle-sidebar'));
+        return;
+      }
+      if (key === 'n' && !e.shiftKey) {
+        if (activeLibraryId) {
+          e.preventDefault();
+          setDrawerHistory([]);
+          setDrawerState({ libraryId: activeLibraryId, recordId: null, isNew: true });
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [activeLibraryId, activePage, activeView]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const workspaceReminders = useMemo(
     () => computeWorkspaceReminders(libraries, recordsByLibrary),
@@ -4010,12 +4098,44 @@ export default function App() {
                     );
                   })}
                   {(() => {
+                    const activeSched = SCHEDULE_VIEW_TABS.find((t) => t.id === activeView);
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setToolsMenuPos(null);
+                          if (scheduleMenuPos) {
+                            setScheduleMenuPos(null);
+                            return;
+                          }
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          setScheduleMenuPos({
+                            x: Math.max(8, Math.min(window.innerWidth - 180, rect.left)),
+                            y: rect.bottom + 6,
+                          });
+                        }}
+                        className={`h-7 px-2.5 rounded-md text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                          activeSched
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                        title="Calendar, Timeline & Matrix views"
+                      >
+                        {activeSched ? activeSched.icon : <CalendarIcon className="w-3.5 h-3.5" />}
+                        <span>{activeSched ? activeSched.label : 'Views'}</span>
+                        <ChevronDown className="w-3 h-3 opacity-70" />
+                      </button>
+                    );
+                  })()}
+                  {(() => {
                     const activeTool = TOOL_VIEW_TABS.find((t) => t.id === activeView);
                     return (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          setScheduleMenuPos(null);
                           if (toolsMenuPos) {
                             setToolsMenuPos(null);
                             return;
@@ -4193,12 +4313,43 @@ export default function App() {
                   </button>
                 ))}
                 {(() => {
+                  const activeSched = SCHEDULE_VIEW_TABS.find((t) => t.id === activeView);
+                  return (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setToolsMenuPos(null);
+                        if (scheduleMenuPos) {
+                          setScheduleMenuPos(null);
+                          return;
+                        }
+                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        setScheduleMenuPos({
+                          x: Math.max(8, Math.min(window.innerWidth - 180, rect.left)),
+                          y: rect.bottom + 6,
+                        });
+                      }}
+                      className={`h-7 px-2.5 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                        activeSched
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {activeSched ? activeSched.icon : <CalendarIcon className="w-3.5 h-3.5" />}
+                      <span>{activeSched ? activeSched.label : 'Views'}</span>
+                      <ChevronDown className="w-3 h-3 opacity-70" />
+                    </button>
+                  );
+                })()}
+                {(() => {
                   const activeTool = TOOL_VIEW_TABS.find((t) => t.id === activeView);
                   return (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        setScheduleMenuPos(null);
                         if (toolsMenuPos) {
                           setToolsMenuPos(null);
                           return;
@@ -4246,6 +4397,38 @@ export default function App() {
                   <span>Info</span>
                 </button>
               </div>
+
+              {scheduleMenuPos &&
+                createPortal(
+                  <div
+                    style={{ left: scheduleMenuPos.x, top: scheduleMenuPos.y }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="fixed z-[90] w-44 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl py-1 text-[12.5px]"
+                  >
+                    {SCHEDULE_VIEW_TABS.map((t) => {
+                      const active = activeView === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveView(t.id);
+                            setScheduleMenuPos(null);
+                          }}
+                          className={`w-full px-3 py-2 text-left flex items-center gap-2 cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {t.icon}
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>,
+                  document.body
+                )}
 
               {toolsMenuPos &&
                 createPortal(
@@ -4527,6 +4710,22 @@ export default function App() {
                   />
                 )}
 
+                {activeView === 'matrix' && (
+                  <MatrixView
+                    library={activeLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    onOpenRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                    onSendToSharedChat={(payload) =>
+                      handleSendToSharedChat(payload, activeLibrary.id)
+                    }
+                    onSendToAiAssistant={(payload) =>
+                      handleSendToAiAssistant(payload, activeLibrary.id)
+                    }
+                  />
+                )}
+
                 {activeView === 'reports' && (
                   <ReportsView
                     library={activeLibrary}
@@ -4733,20 +4932,91 @@ export default function App() {
           record={drawerRecord}
           isNew={drawerState.isNew}
           initialPreset={drawerState.preset}
+          initialDraftOverride={drawerState.draftOverride}
+          isChildReturnFlow={Boolean(drawerState.isChildReturnFlow)}
+          canGoBack={drawerHistory.length > 0}
+          backLabel={drawerHistory[drawerHistory.length - 1]?.label}
+          onBack={() => {
+            setDrawerHistory((h) => {
+              if (h.length === 0) return h;
+              const prev = h[h.length - 1];
+              setActiveLibraryId(prev.libraryId);
+              setActivePage('library');
+              setDrawerState({
+                libraryId: prev.libraryId,
+                recordId: prev.recordId,
+                isNew: prev.isNew,
+                preset: prev.preset,
+                draftOverride: prev.draftOverride,
+                isChildReturnFlow: prev.isChildReturnFlow,
+              });
+              return h.slice(0, -1);
+            });
+          }}
           siblingIds={drawerRecords.map((r) => r.__id)}
           allLibraries={effectiveLibraries}
           allRecords={effectiveRecordsByLibrary}
-          onClose={() => setDrawerState(null)}
-          onSave={(draft, isNew, existingId) =>
-            handleSaveRecord(drawerLibrary.id, draft, isNew, existingId)
-          }
+          onClose={() => {
+            setDrawerHistory([]);
+            setDrawerState(null);
+          }}
+          onSave={async (draft, isNew, existingId) => {
+            const res = await handleSaveRecord(drawerLibrary.id, draft, isNew, existingId);
+            if (res && res.ok && drawerState.isChildReturnFlow && drawerHistory.length > 0) {
+              const prev = drawerHistory[drawerHistory.length - 1];
+              const patchedDraft =
+                prev.relationFieldKey && res.recordId && prev.draftOverride
+                  ? { ...prev.draftOverride, [prev.relationFieldKey]: res.recordId }
+                  : prev.draftOverride;
+              setDrawerHistory((h) => h.slice(0, -1));
+              setActiveLibraryId(prev.libraryId);
+              setActivePage('library');
+              setDrawerState({
+                libraryId: prev.libraryId,
+                recordId: prev.recordId,
+                isNew: prev.isNew,
+                preset: prev.preset,
+                draftOverride: patchedDraft,
+                isChildReturnFlow: prev.isChildReturnFlow,
+              });
+            } else if (res && res.ok) {
+              setDrawerHistory([]);
+            }
+            return res;
+          }}
           onDelete={(id) => handleDeleteRecord(drawerLibrary.id, id)}
           onDuplicate={(row) => handleDuplicateRecord(drawerLibrary.id, row)}
           onNavigateRecord={(id) =>
             setDrawerState({ libraryId: drawerLibrary.id, recordId: id, isNew: false })
           }
           onJumpToRecord={handleJumpToRecord}
+          onOpenDirectChild={(childLibId, parentDraft, existingChildId, relationFieldKey) => {
+            setDrawerHistory((h) => [
+              ...h,
+              {
+                ...drawerState,
+                draftOverride: parentDraft,
+                relationFieldKey,
+                label: drawerLibrary.singularName || drawerLibrary.name,
+              },
+            ]);
+            setActiveLibraryId(childLibId);
+            setActivePage('library');
+            setDrawerState({
+              libraryId: childLibId,
+              recordId: existingChildId || null,
+              isNew: !existingChildId,
+              isChildReturnFlow: true,
+            });
+          }}
           onAddLinkedChild={(childLibId, fkKey, parentId) => {
+            setDrawerHistory((h) => [
+              ...h,
+              {
+                ...drawerState,
+                label: drawerLibrary.singularName || drawerLibrary.name,
+              },
+            ]);
             setActiveLibraryId(childLibId);
             setActivePage('library');
             setDrawerState({
@@ -4754,6 +5024,7 @@ export default function App() {
               recordId: null,
               isNew: true,
               preset: { [fkKey]: parentId },
+              isChildReturnFlow: true,
             });
           }}
           onAddFieldChoice={(fieldId, newOption) =>
