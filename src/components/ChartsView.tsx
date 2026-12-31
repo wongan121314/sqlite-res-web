@@ -314,7 +314,7 @@ function computeChartData(
     return { label: b.label, value: Math.round(val * 1000) / 1000, group: b.group };
   });
 
-  points.sort((a, b) => a.label.localeCompare(b.label));
+  points.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
   const tx = applySafeTransformScript(points, cfg.transformScript);
   if (tx.error) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [], error: tx.error };
   const sn = Array.from(new Set(tx.points.map((p) => p.group))).sort();

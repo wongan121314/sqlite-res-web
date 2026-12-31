@@ -103,6 +103,12 @@ export function parseFlexibleDate(raw: unknown): Date | null {
     return monday;
   }
 
+  // YYYY (bare 4-digit year — parse in local time so UTC-negative zones don't shift to Dec 31 prior year)
+  const yOnly = s.match(/^(\d{4})$/);
+  if (yOnly) {
+    return new Date(Number(yOnly[1]), 0, 1);
+  }
+
   // Fallback for custom formats (e.g. DD/MM/YYYY or natural text)
   const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (dmy) {

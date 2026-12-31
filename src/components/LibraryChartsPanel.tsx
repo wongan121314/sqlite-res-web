@@ -22,6 +22,7 @@ import {
   SvgChart,
 } from './SvgChart';
 import { resolveFieldDisplayValue } from './LibraryViews';
+import { normalizeDateForField } from '../utils/dateUtils';
 
 export interface SavedChartDef {
   id: string;
@@ -80,12 +81,23 @@ export function aggregateChartData(
 
   if (!xField) return { points: [], scatterPoints: [], boxStats: [], seriesNames: [] };
 
+  const toNumericFieldVal = (f: LibraryDef['fields'][number] | undefined, raw: unknown): number => {
+    if (raw === null || raw === undefined || raw === '') return NaN;
+    if (f?.type === 'year') {
+      const yr = normalizeDateForField(raw, 'year');
+      return /^\d{4}$/.test(yr) ? Number(yr) : NaN;
+    }
+    if (typeof raw === 'number') return raw;
+    const cleaned = String(raw).replace(/[$,\s%]/g, '');
+    return cleaned === '' ? NaN : Number(cleaned);
+  };
+
   if (chart.chartType === 'scatter' || chart.chartType === 'bubble') {
     const sp: ScatterPoint[] = [];
     rows.forEach((row) => {
-      const xv = Number(resolveFieldDisplayValue(xField, row, allLibraries, allRecords));
+      const xv = toNumericFieldVal(xField, resolveFieldDisplayValue(xField, row, allLibraries, allRecords));
       const yv = yField
-        ? Number(resolveFieldDisplayValue(yField, row, allLibraries, allRecords))
+        ? toNumericFieldVal(yField, resolveFieldDisplayValue(yField, row, allLibraries, allRecords))
         : 0;
       if (Number.isFinite(xv) && Number.isFinite(yv)) {
         sp.push({
@@ -100,35 +112,55 @@ export function aggregateChartData(
     return { points: [], scatterPoints: sp, boxStats: [], seriesNames: [lib.name] };
   }
 
+  const isDateAxis = ['date', 'datetime', 'month', 'week', 'year'].includes(xField.type);
+  const isNumericAxis = ['year', 'integer', 'real', 'range', 'rating'].includes(xField.type);
+
   const buckets = new Map<string, number[]>();
   rows.forEach((row) => {
     const rawX = resolveFieldDisplayValue(xField, row, allLibraries, allRecords);
-    const label =
-      rawX === null || rawX === undefined || rawX === ''
-        ? '(Empty)'
-        : typeof rawX === 'object'
-        ? 'Attachment'
-        : String(rawX);
+    let label: string;
+    if (rawX === null || rawX === undefined || rawX === '') {
+      label = '(Empty)';
+    } else if (typeof rawX === 'object') {
+      label = 'Attachment';
+    } else if (isDateAxis) {
+      label = normalizeDateForField(rawX, xField.type === 'datetime' ? 'date' : xField.type) || String(rawX);
+    } else {
+      label = String(rawX);
+    }
     if (!buckets.has(label)) buckets.set(label, []);
     const numY = yField
-      ? Number(resolveFieldDisplayValue(yField, row, allLibraries, allRecords))
+      ? toNumericFieldVal(yField, resolveFieldDisplayValue(yField, row, allLibraries, allRecords))
       : 1;
     buckets.get(label)!.push(Number.isFinite(numY) ? numY : 0);
   });
 
+  const sortByLabel = (a: string, b: string) => {
+    if (a === '(Empty)') return 1;
+    if (b === '(Empty)') return -1;
+    if (isNumericAxis) {
+      const na = Number(a);
+      const nb = Number(b);
+      if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    }
+    return a.localeCompare(b, undefined, { numeric: true });
+  };
+
   if (chart.chartType === 'boxplot') {
-    const boxStats: BoxStat[] = Array.from(buckets.entries()).map(([label, vals]) => {
-      const sorted = [...vals].sort((a, b) => a - b);
-      return {
-        label,
-        min: sorted[0] ?? 0,
-        q1: quantile(sorted, 0.25),
-        median: quantile(sorted, 0.5),
-        q3: quantile(sorted, 0.75),
-        max: sorted[sorted.length - 1] ?? 0,
-        count: sorted.length,
-      };
-    });
+    const boxStats: BoxStat[] = Array.from(buckets.entries())
+      .map(([label, vals]) => {
+        const sorted = [...vals].sort((a, b) => a - b);
+        return {
+          label,
+          min: sorted[0] ?? 0,
+          q1: quantile(sorted, 0.25),
+          median: quantile(sorted, 0.5),
+          q3: quantile(sorted, 0.75),
+          max: sorted[sorted.length - 1] ?? 0,
+          count: sorted.length,
+        };
+      })
+      .sort((a, b) => (isDateAxis || isNumericAxis ? sortByLabel(a.label, b.label) : 0));
     return { points: [], scatterPoints: [], boxStats, seriesNames: [yField?.label || 'Value'] };
   }
 
@@ -140,6 +172,10 @@ export function aggregateChartData(
     else if (chart.agg === 'max') value = vals.length ? Math.max(...vals) : 0;
     return { label, value, group: yField?.label || 'Value' };
   });
+
+  if (isDateAxis || isNumericAxis) {
+    points.sort((a, b) => sortByLabel(a.label, b.label));
+  }
 
   return { points, scatterPoints: [], boxStats: [], seriesNames: [yField?.label || 'Value'] };
 }
@@ -167,7 +203,7 @@ export function LibraryChartsPanel({
     () =>
       activeLib
         ? activeLib.fields.filter((f) =>
-            ['integer', 'real', 'range', 'rating', 'duration', 'formula'].includes(f.type)
+            ['integer', 'real', 'range', 'rating', 'duration', 'formula', 'year'].includes(f.type)
           )
         : [],
     [activeLib]
@@ -197,7 +233,7 @@ export function LibraryChartsPanel({
     libraryId: activeLib?.id || '',
     chartType,
     xFieldKey: currentXKey,
-    yFieldKey: agg === 'count' && chartType !== 'scatter' ? '' : currentYKey,
+    yFieldKey: agg === 'count' && !['scatter', 'bubble', 'boxplot'].includes(chartType) ? '' : currentYKey,
     agg,
     palette,
     showValues,

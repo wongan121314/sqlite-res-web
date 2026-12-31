@@ -51,6 +51,7 @@ import { hashLibraryPassword } from '../utils/security';
 import { LIBRARY_ICON_OPTIONS, LibraryIcon } from './LibraryIcon';
 import { VisualStyleEditor } from './VisualStyleEditor';
 import { FORMULA_FUNCTION_GROUPS } from '../utils/safeFormula';
+import { isDateLikeField } from '../utils/dateUtils';
 import { IconTilePicker } from './IconTilePicker';
 
 interface FieldDesignerModalProps {
@@ -333,7 +334,7 @@ export function FieldDesignerModal({
   }, [paletteSearch]);
 
   const selectFields = draftLib.fields.filter((f) => f.type === 'select');
-  const dateFields = draftLib.fields.filter((f) => f.type === 'date' || f.type === 'datetime');
+  const dateFields = draftLib.fields.filter((f) => isDateLikeField(f));
   const fieldById = useMemo(
     () => new Map(draftLib.fields.map((f) => [f.id, f])),
     [draftLib.fields]

@@ -104,7 +104,7 @@ export function MatrixView({
   );
 
   const numericFields = useMemo(
-    () => dataFields.filter((f) => ['integer', 'real', 'range', 'rating', 'formula', 'rollup'].includes(f.type)),
+    () => dataFields.filter((f) => ['integer', 'real', 'range', 'rating', 'formula', 'rollup', 'year'].includes(f.type)),
     [dataFields]
   );
 
@@ -185,12 +185,16 @@ export function MatrixView({
     const rowLabels = Array.from(rowSet).sort((a, b) => {
       if (sortMode === 'total_desc') return (rowTotals.get(b) || 0) - (rowTotals.get(a) || 0);
       if (sortMode === 'total_asc') return (rowTotals.get(a) || 0) - (rowTotals.get(b) || 0);
-      return a.localeCompare(b);
+      if (a === '(Empty)') return 1;
+      if (b === '(Empty)') return -1;
+      return a.localeCompare(b, undefined, { numeric: true });
     });
     const colLabels = Array.from(colSet).sort((a, b) => {
       if (sortMode === 'total_desc') return (colTotals.get(b) || 0) - (colTotals.get(a) || 0);
       if (sortMode === 'total_asc') return (colTotals.get(a) || 0) - (colTotals.get(b) || 0);
-      return a.localeCompare(b);
+      if (a === '(Empty)') return 1;
+      if (b === '(Empty)') return -1;
+      return a.localeCompare(b, undefined, { numeric: true });
     });
 
     let maxNum = 0;
@@ -200,7 +204,7 @@ export function MatrixView({
     });
 
     return { cellBuckets, rowLabels, colLabels, rowTotals, colTotals, grandTotal, maxNum };
-  }, [filteredRecords, rowKey, colKey, valKey, agg, sortMode, hideEmpty]);
+  }, [filteredRecords, dataFields, rowKey, colKey, valKey, agg, sortMode, hideEmpty]);
 
   const toCsv = () => {
     const rowField = dataFields.find((f) => f.key === rowKey)?.label || rowKey;

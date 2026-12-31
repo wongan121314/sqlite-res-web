@@ -90,6 +90,7 @@ import {
   isDateLikeField,
   matchesDateFilter,
   matchesScheduleExactDate,
+  normalizeDateForField,
   parseDateSchedule,
   parseFlexibleDate,
 } from '../utils/dateUtils';
@@ -4212,7 +4213,7 @@ export function CalendarView({
   const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
 
   const dateFields = useMemo(
-    () => (library ? library.fields.filter((f) => f.type === 'date' || f.type === 'datetime') : []),
+    () => (library ? library.fields.filter((f) => isDateLikeField(f)) : []),
     [library]
   );
   const [selectedFieldKey, setSelectedFieldKey] = useState<string>(
@@ -4223,6 +4224,12 @@ export function CalendarView({
     dateFields.find((f) => f.key === selectedFieldKey) ||
     dateFields.find((f) => f.key === library?.calendarFieldKey) ||
     dateFields[0];
+
+  useEffect(() => {
+    if (activeDateField?.type === 'year') {
+      setCalMode('year');
+    }
+  }, [activeDateField?.key, activeDateField?.type]);
 
   const applyCalendarPreset = (
     preset: 'all' | 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'this_year' | 'last_year'
@@ -4324,13 +4331,76 @@ export function CalendarView({
         mode === 'library' && lib.id === library?.id
           ? activeDateField
           : lib.fields.find((x) => x.key === lib.calendarFieldKey) ||
-            lib.fields.find((x) => x.type === 'date' || x.type === 'datetime');
+            lib.fields.find((x) => isDateLikeField(x));
       if (!f) return;
       const locField = lib.fields.find((x) => /location|venue|room|place/i.test(x.label));
       (allRecords[lib.id] || []).forEach((row) => {
-        const val = row[f.key];
-        if (typeof val !== 'string') return;
+        const rawVal = row[f.key];
+        if (rawVal === null || rawVal === undefined || rawVal === '') return;
+        const val =
+          typeof rawVal === 'string'
+            ? rawVal.trim()
+            : typeof rawVal === 'number' && Number.isFinite(rawVal)
+              ? String(rawVal)
+              : '';
+        if (!val) return;
         const detail = locField && row[locField.key] ? String(row[locField.key]) : mode === 'global' ? lib.name : undefined;
+
+        if (f.type === 'year') {
+          const yr = normalizeDateForField(val, 'year');
+          if (/^\d{4}$/.test(yr)) {
+            const dk = `${yr}-01-01`;
+            if (dateFilter !== 'all' && !matchesDateFilter(dk, dateFilter, '')) return;
+            pushEvent(dk, {
+              library: lib,
+              row,
+              fieldKey: f.key,
+              label: summarizeRecordTitle(lib, row),
+              startMinutes: null,
+              durationMinutes: 60,
+              detail,
+            });
+          }
+          return;
+        }
+
+        if (f.type === 'month') {
+          const ym = normalizeDateForField(val, 'month');
+          if (/^\d{4}-\d{2}$/.test(ym)) {
+            const dk = `${ym}-01`;
+            if (dateFilter !== 'all' && !matchesDateFilter(dk, dateFilter, '')) return;
+            pushEvent(dk, {
+              library: lib,
+              row,
+              fieldKey: f.key,
+              label: summarizeRecordTitle(lib, row),
+              startMinutes: null,
+              durationMinutes: 60,
+              detail,
+            });
+          }
+          return;
+        }
+
+        if (f.type === 'week') {
+          const yw = normalizeDateForField(val, 'week');
+          const wkDt = parseFlexibleDate(yw);
+          if (wkDt) {
+            const dk = `${wkDt.getFullYear()}-${String(wkDt.getMonth() + 1).padStart(2, '0')}-${String(wkDt.getDate()).padStart(2, '0')}`;
+            if (dateFilter !== 'all' && !matchesDateFilter(dk, dateFilter, '')) return;
+            pushEvent(dk, {
+              library: lib,
+              row,
+              fieldKey: f.key,
+              label: summarizeRecordTitle(lib, row),
+              startMinutes: null,
+              durationMinutes: 60,
+              detail,
+            });
+          }
+          return;
+        }
+
         const sched = parseDateSchedule(val);
         if (sched) {
           const isRecurring = Boolean(sched.repeat && sched.repeat.freq !== 'none');
@@ -4408,7 +4478,13 @@ export function CalendarView({
 
   const handleSlotCreate = (dateKey: string, hour?: number) => {
     if (mode !== 'library' || !library || !activeDateField || !onNewRecordForDate) return;
-    if (hour !== undefined && activeDateField.type === 'datetime') {
+    if (activeDateField.type === 'year') {
+      onNewRecordForDate(library.id, activeDateField.key, dateKey.slice(0, 4));
+    } else if (activeDateField.type === 'month') {
+      onNewRecordForDate(library.id, activeDateField.key, dateKey.slice(0, 7));
+    } else if (activeDateField.type === 'week') {
+      onNewRecordForDate(library.id, activeDateField.key, normalizeDateForField(dateKey, 'week'));
+    } else if (hour !== undefined && activeDateField.type === 'datetime') {
       onNewRecordForDate(library.id, activeDateField.key, `${dateKey}T${String(hour).padStart(2, '0')}:00`);
     } else {
       onNewRecordForDate(library.id, activeDateField.key, dateKey);
@@ -4422,7 +4498,7 @@ export function CalendarView({
           No Date field available for Calendar
         </p>
         <p className="text-[13px] text-[var(--text-muted)] max-w-sm">
-          Open Design Mode to add a Date or Date &amp; time field to place records on the calendar.
+          Open Design Mode to add a Date, Date &amp; time, Month, Week, or Year picker field to place records on the calendar.
         </p>
       </div>
     );
@@ -4921,7 +4997,55 @@ export function CalendarView({
 
       {/* YEAR VIEW (12 compact mini-month grids with event dots) */}
       {calMode === 'year' && (
-        <div className="flex-1 overflow-auto p-3 sm:p-6 pb-12 bg-[var(--bg-canvas)]">
+        <div className="flex-1 overflow-auto p-3 sm:p-6 pb-12 bg-[var(--bg-canvas)] space-y-4">
+          {activeDateField?.type === 'year' && (() => {
+            const yearEvents = Object.entries(eventsByDate)
+              .filter(([dk]) => dk.startsWith(`${year}-`))
+              .flatMap(([, list]) => list);
+            return (
+              <div className="max-w-6xl mx-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 shadow-xs">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    {year} records ({activeDateField.label})
+                    <span className="ml-2 text-[11.5px] font-normal text-[var(--text-muted)]">
+                      {yearEvents.length} {yearEvents.length === 1 ? 'entry' : 'entries'}
+                    </span>
+                  </div>
+                  {mode === 'library' && library && onNewRecordForDate && (
+                    <button
+                      type="button"
+                      onClick={() => handleSlotCreate(`${year}-01-01`)}
+                      className="h-7 px-2.5 rounded-lg bg-[var(--accent)] text-white text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
+                    >
+                      + Add for {year}
+                    </button>
+                  )}
+                </div>
+                {yearEvents.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {yearEvents.map((ev, idx) => (
+                      <button
+                        key={`${ev.row.__id}-${idx}`}
+                        type="button"
+                        onClick={() => onOpenRecord(ev.library.id, ev.row)}
+                        className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-primary)] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: ev.library.color || 'var(--accent)' }}
+                        />
+                        <span className="truncate max-w-[220px]">{ev.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[12px] text-[var(--text-muted)]">
+                    No records assigned to {year}.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 max-w-6xl mx-auto">
             {MONTHS.map((mName, mIdx) => {
               const mFirst = new Date(year, mIdx, 1).getDay();
