@@ -1765,7 +1765,7 @@ function CompactCell({
     return <span className="font-mono text-[12px] text-[var(--text-muted)]">BLOB ({raw.bytes} B)</span>;
   }
 
-  if (field.type === 'date' || field.type === 'datetime' || field.type === 'time' || field.type === 'month' || field.type === 'week') {
+  if (field.type === 'date' || field.type === 'datetime' || field.type === 'time' || field.type === 'month' || field.type === 'week' || field.type === 'year') {
     const sched = (field.type === 'date' || field.type === 'datetime') ? parseDateSchedule(raw) : null;
     if (sched) {
       const summary = formatDateScheduleSummary(sched, field);

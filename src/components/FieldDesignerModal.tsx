@@ -1287,6 +1287,19 @@ export function FieldDesignerModal({
                           />
                           Show optional calculator tile
                         </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableNumberPickerTile !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableNumberPickerTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Show number picker tile
+                        </label>
                       </div>
                     </div>
                   )}
@@ -1835,6 +1848,19 @@ export function FieldDesignerModal({
                             className="accent-[var(--accent)]"
                           />
                           Show calculator tile
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedField.options?.enableNumberPickerTile !== false}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableNumberPickerTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          Show number picker tile
                         </label>
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input

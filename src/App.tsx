@@ -113,6 +113,7 @@ import {
   computeChecksum,
 } from './components/WorkspaceSettings';
 import { AboutPage } from './components/AboutPage';
+import { OnboardingModal, ONBOARDING_STORAGE_KEY } from './components/OnboardingModal';
 import {
   AIAssistantView,
   ProposedLibraryFieldEdit,
@@ -246,6 +247,13 @@ export default function App() {
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ViewMode>('table');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [libraryInfoOpen, setLibraryInfoOpen] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
@@ -5053,7 +5061,9 @@ export default function App() {
         )}
 
         {/* ABOUT & SUPPORT */}
-        {activePage === 'about' && <AboutPage />}
+        {activePage === 'about' && (
+          <AboutPage onReplayOnboarding={() => setOnboardingOpen(true)} />
+        )}
 
         {/* AI ASSISTANT */}
         {activePage === 'assistant' && (
@@ -5617,6 +5627,10 @@ export default function App() {
           onClose={() => setConflictsOpen(false)}
         />
       )}
+      <OnboardingModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+      />
     </div>
   );
 }

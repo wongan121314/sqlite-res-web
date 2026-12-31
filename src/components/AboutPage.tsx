@@ -5,15 +5,20 @@
 
 import React, { useState } from 'react';
 import {
+  BookOpen,
   Bug,
   Check,
+  ChevronDown,
   Cloud,
   Copy,
   Database,
+  HelpCircle,
+  Keyboard,
   Lightbulb,
   Lock,
   Mail,
   MessageSquare,
+  Play,
   Send,
   Smartphone,
   Sparkles,
@@ -55,13 +60,74 @@ const KIND_META: Record<
   },
 };
 
-export function AboutPage() {
+const BEGINNER_GUIDE_TOPICS = [
+  {
+    title: '1. Create your first Library & Fields',
+    steps: [
+      'Click + New Library in the left sidebar and pick a template or start from scratch.',
+      'Open Design Form (Field Designer) to add fields such as Text, Number (with optional Calculator & Number Picker tiles), Year Picker, Date, Dropdown, Photos, Signature, or Link to another library.',
+      'Drag fields or use indentation & width settings to lay out your form cleanly.',
+    ],
+  },
+  {
+    title: '2. Add Records, Notes & History',
+    steps: [
+      'Click + New Record (or press Ctrl + N) to create a new entry inside the active library.',
+      'Click any record to view or edit it. Use Revision History to compare past edits and roll back in one click.',
+      'Deleted records go to the Recycle Bin so you can restore them anytime before permanently removing them.',
+    ],
+  },
+  {
+    title: '3. Switch Views, Filters & Saved Views',
+    steps: [
+      'Explore your data in Table, Card Board, Calendar (Day, Week, Month, Year), Timeline, Matrix, and Dashboard views.',
+      'Click any chart bar or slice inside Dashboard view to cross-filter every other widget automatically.',
+      'Save your current filters, sorting, and column visibility as a named Saved View to jump back in one click.',
+    ],
+  },
+  {
+    title: '4. Use Excel Workspace Pro & Formulas',
+    steps: [
+      'Open any library or SQL query output in Excel Workspace Pro (Ctrl + Shift + E). Your field names automatically start on Row 1 while the column bar stays A, B, C...',
+      'Use individual-side borders (Top, Right, Bottom, Left) with custom colors, styles, and widths (1–4px), AutoFilters, merged cells, data validation, and hover notes.',
+      'Start a formula with = (like =SUM(B2:B10), =AVERAGE(C2:C8), or =SPARKLINE(B2:B8)) and drag the bottom-right fill handle to autofill.',
+    ],
+  },
+  {
+    title: '5. Charts, Reports & Sharing',
+    steps: [
+      'Highlight a range or Ctrl+Click multiple cells in Excel Workspace and insert a Bar, Line, Pie, or Scatter chart in the side panel or floating on the sheet.',
+      'Use the X and Y dropdowns (and Swap ⇄ button) inside any chart card to change axes and add custom labels.',
+      'Click Share on any chart to download SVG or PNG, copy Markdown, print, or send straight to Shared Chat or the AI Assistant.',
+    ],
+  },
+  {
+    title: '6. Backups, Offline & Sync',
+    steps: [
+      'Fieldbase stores data locally inside your browser so it keeps working even offline.',
+      'Open Settings to export JSON/CSV/XLSX backups anytime, or optionally connect Google Drive sync.',
+      'If two offline devices edit the same record, Fieldbase shows a side-by-side Conflict Resolution picker when reconnecting.',
+    ],
+  },
+];
+
+const SHORTCUT_ROWS = [
+  ['Ctrl + B', 'Toggle the left sidebar / navigation panel'],
+  ['Ctrl + N / Cmd + N', 'Open the New Record form for the active library'],
+  ['Ctrl + Space / Cmd + Space', 'Open the AI Assistant & Quick Command Bar'],
+  ['Ctrl + Shift + E', 'Open standalone Excel Workspace Pro'],
+  ['Ctrl + Shift + A', 'Open Automations & Macros builder'],
+  ['Ctrl + Shift + R', 'Generate or preview a PDF Report'],
+];
+
+export function AboutPage({ onReplayOnboarding }: { onReplayOnboarding?: () => void } = {}) {
   const [kind, setKind] = useState<RequestKind>('feedback');
   const [summary, setSummary] = useState('');
   const [details, setDetails] = useState('');
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [sentNotice, setSentNotice] = useState(false);
+  const [openGuideIdx, setOpenGuideIdx] = useState<number | null>(0);
 
   const meta = KIND_META[kind];
   const fullSubject = `${meta.subjectPrefix}${summary.trim() ? ` ${summary.trim()}` : ''}`;
@@ -152,6 +218,93 @@ export function AboutPage() {
                 </p>
               </div>
             ))}
+          </div>
+        </section>
+
+        {/* Beginner's Help & Quick Start Guide */}
+        <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <HelpCircle className="w-5 h-5 text-[var(--accent)]" />
+              <div>
+                <h2 className="text-[17px] font-bold text-[var(--text-primary)]">
+                  Beginner&apos;s Help &amp; Quick Start Guide
+                </h2>
+                <p className="text-[12.5px] text-[var(--text-muted)]">
+                  New to Fieldbase? Start with these simple guides or replay the interactive tour.
+                </p>
+              </div>
+            </div>
+            {onReplayOnboarding && (
+              <button
+                type="button"
+                onClick={onReplayOnboarding}
+                className="h-9 px-3.5 rounded-lg bg-[var(--accent-soft)] hover:opacity-90 text-[var(--accent)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" /> Replay Walkthrough
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {BEGINNER_GUIDE_TOPICS.map((topic, idx) => {
+              const isOpen = openGuideIdx === idx;
+              return (
+                <div
+                  key={topic.title}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setOpenGuideIdx(isOpen ? null : idx)}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-hover)]/60 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-[var(--text-primary)]">
+                      <BookOpen className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                      {topic.title}
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {isOpen && (
+                    <ul className="px-4 pb-3.5 pt-1 space-y-2 border-t border-[var(--border-subtle)]">
+                      {topic.steps.map((step) => (
+                        <li
+                          key={step}
+                          className="flex items-start gap-2.5 text-[12.5px] text-[var(--text-secondary)] leading-relaxed"
+                        >
+                          <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-2.5">
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+              <Keyboard className="w-4 h-4 text-[var(--accent)]" />
+              <span>Keyboard Shortcuts Cheat Sheet</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {SHORTCUT_ROWS.map(([keys, desc]) => (
+                <div
+                  key={keys}
+                  className="flex items-center justify-between gap-2 text-[12px] py-1 px-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                >
+                  <span className="text-[var(--text-secondary)] truncate">{desc}</span>
+                  <kbd className="font-mono text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[var(--text-primary)] shrink-0">
+                    {keys}
+                  </kbd>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
 

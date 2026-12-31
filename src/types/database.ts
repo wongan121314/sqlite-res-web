@@ -34,6 +34,7 @@ export type FieldType =
   | 'datetime'
   | 'month'
   | 'week'
+  | 'year'
   | 'color'
   | 'email'
   | 'url'
@@ -361,6 +362,7 @@ export interface FieldOptions {
   enableContactPicker?: boolean;
   enableIconTile?: boolean;
   enableCalculatorTile?: boolean;
+  enableNumberPickerTile?: boolean;
   enableAiAssist?: boolean;
   enableSetEventTile?: boolean;
   enablePasteTile?: boolean;
@@ -750,6 +752,7 @@ export const FIELD_PALETTE: FieldPaletteItem[] = [
   { type: 'duration', label: 'Duration', category: 'Date & Time', defaultSection: 'Schedule', defaultWidth: 'half', description: 'Hours / minutes / seconds stored as seconds' },
   { type: 'month', label: 'Month', category: 'Date & Time', defaultSection: 'Schedule', defaultWidth: 'half', description: 'Year & month picker' },
   { type: 'week', label: 'Week', category: 'Date & Time', defaultSection: 'Schedule', defaultWidth: 'half', description: 'ISO week picker' },
+  { type: 'year', label: 'Year picker', category: 'Date & Time', defaultSection: 'Schedule', defaultWidth: 'half', description: 'Interactive year grid & stepper picker (YYYY)', defaultOptions: { min: 1900, max: 2100, enableNumberPickerTile: true } },
 
   // Contact & Location
   { type: 'email', label: 'Email', category: 'Contact & Location', defaultSection: 'Contact', defaultWidth: 'half', description: 'Validated email with mailto launcher' },

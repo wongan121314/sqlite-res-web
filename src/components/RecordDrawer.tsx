@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
   Calculator,
+  Calendar,
   Camera,
   Check,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Hash,
   Heading2,
   History,
   IndentDecrease,
@@ -2421,6 +2423,7 @@ function FieldControl({
   const showIconTile = Boolean(field.options?.enableIconTile);
   const showAiAssist = field.options?.enableAiAssist !== false;
   const showCalcTile = field.options?.enableCalculatorTile !== false;
+  const showNumberPickerTile = field.options?.enableNumberPickerTile !== false;
   const showPasteTile = Boolean(field.options?.enablePasteTile);
   const showSpellcheckTile = Boolean(field.options?.enableSpellcheckTile);
   const showCaseConvertTile = Boolean(field.options?.enableCaseConvertTile);
@@ -2990,7 +2993,7 @@ function FieldControl({
           field.options?.thousandsSeparator !== false ||
           field.options?.decimalPlaces !== undefined);
       const numTiles =
-        (showPasteTile && !disabled) || (!disabled && showCalcTile) ? (
+        (showPasteTile && !disabled) || (!disabled && showNumberPickerTile) || (!disabled && showCalcTile) ? (
           <>
             {showPasteTile && !disabled && (
               <PasteTileButton
@@ -2999,6 +3002,17 @@ function FieldControl({
                   const cleaned = txt.replace(/[^0-9.-]/g, '');
                   if (cleaned) onChange(cleaned);
                 }}
+              />
+            )}
+            {!disabled && showNumberPickerTile && (
+              <NumberPickerTileButton
+                value={strVal}
+                isInteger={field.type === 'integer'}
+                step={field.options?.step && field.options.step > 0 ? field.options.step : 1}
+                min={field.options?.min}
+                max={field.options?.max}
+                label={field.label}
+                onChange={(next) => onChange(next)}
               />
             )}
             {!disabled && showCalcTile && (
@@ -3078,6 +3092,18 @@ function FieldControl({
                 value={numVal}
                 onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
                 className="w-20 h-8 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] font-mono text-[12.5px] tabular-nums text-right text-[var(--text-primary)]"
+              />
+            )}
+            {!disabled && showNumberPickerTile && (
+              <NumberPickerTileButton
+                value={String(numVal)}
+                isInteger={Number.isInteger(step)}
+                step={step}
+                min={min}
+                max={max}
+                label={field.label}
+                compact
+                onChange={(next) => onChange(next === '' ? '' : Number(next))}
               />
             )}
             {!disabled && showCalcTile && (
@@ -3346,6 +3372,21 @@ function FieldControl({
             </div>
           )}
         </div>
+      );
+    }
+
+    case 'year': {
+      return (
+        <YearPickerField
+          value={strVal}
+          disabled={disabled}
+          min={field.options?.min}
+          max={field.options?.max}
+          placeholder={field.options?.placeholder || String(new Date().getFullYear())}
+          label={field.label}
+          showNumberPickerTile={showNumberPickerTile}
+          onChange={(next) => onChange(next)}
+        />
       );
     }
 
@@ -4248,6 +4289,365 @@ function PhoneFieldWithContactPicker({
       </div>
       {pickerNote && (
         <p className="text-[11px] text-[var(--text-muted)]">{pickerNote}</p>
+      )}
+    </div>
+  );
+}
+function NumberPickerTileButton({
+  value,
+  isInteger,
+  step = 1,
+  min,
+  max,
+  label,
+  compact,
+  onChange,
+}: {
+  value: string;
+  isInteger?: boolean;
+  step?: number;
+  min?: number;
+  max?: number;
+  label: string;
+  compact?: boolean;
+  onChange: (next: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value || '');
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) setDraft(value || '');
+  }, [open, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener('mousedown', onDoc);
+    return () => window.removeEventListener('mousedown', onDoc);
+  }, [open]);
+
+  const clampAndCommit = (raw: string) => {
+    if (raw === '' || raw === '-') {
+      setDraft(raw);
+      onChange(raw === '-' ? '' : '');
+      return;
+    }
+    let n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    if (min !== undefined) n = Math.max(min, n);
+    if (max !== undefined) n = Math.min(max, n);
+    const formatted = isInteger ? String(Math.round(n)) : String(Number(n.toFixed(6)));
+    setDraft(formatted);
+    onChange(formatted);
+  };
+
+  const bump = (delta: number) => {
+    const cur = Number(draft || value || 0);
+    const base = Number.isFinite(cur) ? cur : 0;
+    clampAndCommit(String(base + delta));
+  };
+
+  const pressKey = (k: string) => {
+    if (k === 'clear') {
+      setDraft('');
+      onChange('');
+      return;
+    }
+    if (k === 'back') {
+      const next = draft.slice(0, -1);
+      setDraft(next);
+      onChange(next);
+      return;
+    }
+    if (k === '.' && (isInteger || draft.includes('.'))) return;
+    if (k === '-') {
+      const next = draft.startsWith('-') ? draft.slice(1) : `-${draft}`;
+      setDraft(next);
+      if (next !== '-') onChange(next);
+      return;
+    }
+    const next = `${draft}${k}`;
+    setDraft(next);
+    if (Number.isFinite(Number(next))) onChange(next);
+  };
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`${compact ? 'h-8 w-8 rounded-md' : 'h-[38px] w-[38px] rounded-lg'} border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+          open
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+            : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)]'
+        }`}
+        title="Open number picker"
+        aria-label={`Open number picker for ${label}`}
+      >
+        <Hash className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full mt-1.5 z-[80] w-60 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-3 space-y-2.5">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => bump(-step)}
+              className="h-9 w-9 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
+              title={`Decrease by ${step}`}
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={draft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setDraft(raw);
+                if (raw === '' || Number.isFinite(Number(raw))) onChange(raw);
+              }}
+              className="flex-1 min-w-0 h-9 px-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-center font-mono text-[14px] font-semibold tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              placeholder="0"
+            />
+            <button
+              type="button"
+              onClick={() => bump(step)}
+              className="h-9 w-9 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
+              title={`Increase by ${step}`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {[-10, -5, 5, 10].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => bump(d)}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] text-[11px] font-mono font-semibold cursor-pointer"
+              >
+                {d > 0 ? `+${d}` : d}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {['7', '8', '9', '4', '5', '6', '1', '2', '3', isInteger ? '-' : '.', '0', 'back'].map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => pressKey(k)}
+                className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[13px] font-mono font-medium cursor-pointer"
+              >
+                {k === 'back' ? '⌫' : k === '-' ? '±' : k}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => pressKey('clear')}
+              className="h-7 px-2.5 rounded-md text-[11.5px] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="h-7 px-3 rounded-md bg-[var(--accent)] text-white text-[11.5px] font-semibold cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function YearPickerField({
+  value,
+  disabled,
+  min,
+  max,
+  placeholder,
+  label,
+  showNumberPickerTile,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  min?: number;
+  max?: number;
+  placeholder: string;
+  label: string;
+  showNumberPickerTile?: boolean;
+  onChange: (next: string) => void;
+}) {
+  const currentYear = new Date().getFullYear();
+  const parsed = Number(value);
+  const initialBase = Number.isFinite(parsed) && parsed > 1000 ? parsed : currentYear;
+  const [open, setOpen] = useState(false);
+  const [decadeStart, setDecadeStart] = useState(Math.floor(initialBase / 12) * 12);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener('mousedown', onDoc);
+    return () => window.removeEventListener('mousedown', onDoc);
+  }, [open]);
+
+  const minY = min ?? 1900;
+  const maxY = max ?? 2100;
+  const stepYear = (delta: number) => {
+    const base = Number.isFinite(parsed) && value.trim() !== '' ? parsed : currentYear;
+    const next = Math.min(maxY, Math.max(minY, base + delta));
+    onChange(String(next));
+  };
+  const years = Array.from({ length: 12 }, (_, i) => decadeStart + i);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <div className="flex items-center gap-1.5">
+        {!disabled && (
+          <button
+            type="button"
+            onClick={() => stepYear(-1)}
+            className="h-[38px] w-[34px] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
+            title="Previous year"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
+        <input
+          type="number"
+          min={minY}
+          max={maxY}
+          step={1}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className={`${INPUT_BASE} font-mono tabular-nums text-center`}
+        />
+        {!disabled && (
+          <>
+            <button
+              type="button"
+              onClick={() => stepYear(1)}
+              className="h-[38px] w-[34px] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
+              title="Next year"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDecadeStart(Math.floor(initialBase / 12) * 12);
+                setOpen((v) => !v);
+              }}
+              className={`h-[38px] w-[38px] rounded-lg border flex items-center justify-center shrink-0 cursor-pointer ${
+                open
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--accent)]'
+              }`}
+              title="Open year grid picker"
+              aria-label={`Open year picker for ${label}`}
+            >
+              <Calendar className="w-4 h-4" />
+            </button>
+            {showNumberPickerTile && (
+              <NumberPickerTileButton
+                value={value}
+                isInteger
+                step={1}
+                min={minY}
+                max={maxY}
+                label={label}
+                onChange={(next) => onChange(next)}
+              />
+            )}
+          </>
+        )}
+      </div>
+      {open && !disabled && (
+        <div className="absolute right-0 top-full mt-1.5 z-[80] w-64 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setDecadeStart((d) => d - 12)}
+              className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center cursor-pointer"
+              title="Earlier years"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[12.5px] font-mono font-semibold text-[var(--text-primary)]">
+              {decadeStart} – {decadeStart + 11}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDecadeStart((d) => d + 12)}
+              className="h-7 w-7 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] flex items-center justify-center cursor-pointer"
+              title="Later years"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {years.map((y) => {
+              const outOfRange = y < minY || y > maxY;
+              const isSelected = String(y) === value;
+              const isCurrent = y === currentYear;
+              return (
+                <button
+                  key={y}
+                  type="button"
+                  disabled={outOfRange}
+                  onClick={() => {
+                    onChange(String(y));
+                    setOpen(false);
+                  }}
+                  className={`h-8 rounded-lg text-[12.5px] font-mono font-medium cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
+                    isSelected
+                      ? 'bg-[var(--accent)] text-white font-semibold'
+                      : isCurrent
+                      ? 'border border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]/50'
+                      : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  {y}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                setOpen(false);
+              }}
+              className="h-7 px-2 rounded-md text-[11.5px] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onChange(String(currentYear));
+                setOpen(false);
+              }}
+              className="h-7 px-2.5 rounded-md border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent-soft)] text-[11.5px] font-semibold cursor-pointer"
+            >
+              This Year ({currentYear})
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
