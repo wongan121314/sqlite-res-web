@@ -25,6 +25,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FileText,
   Filter,
   Grid,
   Italic,
@@ -36,6 +37,7 @@ import {
   Palette,
   Pin,
   Plus,
+  Printer,
   Redo2,
   RotateCcw,
   Rows3,
@@ -1189,7 +1191,7 @@ export function ExcelWorkspaceView({
   const [frozenCols, setFrozenCols] = useState(0);
   const [hiddenColIds, setHiddenColIds] = useState<Set<string>>(() => new Set());
   const [openMenu, setOpenMenu] = useState<{
-    id: 'format' | 'insert' | 'view' | 'data';
+    id: 'format' | 'insert' | 'view' | 'data' | 'math';
     x: number;
     y: number;
   } | null>(null);
@@ -1208,6 +1210,14 @@ export function ExcelWorkspaceView({
   const [shareFormat, setShareFormat] = useState<'tsv' | 'csv' | 'markdown'>('tsv');
   const [shareScope, setShareScope] = useState<'selection' | 'sheet'>('selection');
   const [shareCopied, setShareCopied] = useState(false);
+  const [tempReportOpen, setTempReportOpen] = useState(false);
+  const [tempReportScope, setTempReportScope] = useState<'selection' | 'sheet'>('selection');
+  const [tempReportTitle, setTempReportTitle] = useState('');
+  const [tempReportSubtitle, setTempReportSubtitle] = useState('');
+  const [tempReportNotes, setTempReportNotes] = useState('');
+  const [tempReportPageSize, setTempReportPageSize] = useState<'A4' | 'A3' | 'A5' | 'Letter'>('A4');
+  const [tempReportOrientation, setTempReportOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [tempReportShowStats, setTempReportShowStats] = useState(true);
   const [copiedText, setCopiedText] = useState('');
   const [renamingColId, setRenamingColId] = useState<string | null>(null);
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
@@ -1284,13 +1294,13 @@ export function ExcelWorkspaceView({
   }, []);
 
   const toggleRibbonMenu = useCallback(
-    (id: 'format' | 'insert' | 'view' | 'data', el: HTMLElement) => {
+    (id: 'format' | 'insert' | 'view' | 'data' | 'math', el: HTMLElement) => {
       if (openMenu?.id === id) {
         setOpenMenu(null);
         return;
       }
       const rect = el.getBoundingClientRect();
-      const menuW = id === 'format' ? 272 : 230;
+      const menuW = id === 'format' ? 272 : id === 'math' ? 245 : 240;
       setOpenMenu({
         id,
         x: Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left)),
@@ -1755,6 +1765,76 @@ export function ExcelWorkspaceView({
     setEditing(null);
   }, [editing, rows, cols, setCellRaw]);
 
+  const commitEditAndMoveDown = useCallback(
+    (rIdx: number, cIdx: number, openEditor = true) => {
+      const hasEdit = editing && editing.r === rIdx && editing.c === cIdx;
+      const draftVal = hasEdit ? editing.draft : undefined;
+      const isLastRow = rIdx >= rows.length - 1;
+      const nextR = rIdx + 1;
+
+      if (hasEdit || isLastRow) {
+        updateActiveSheet((s) => {
+          const nextRows = [...s.rows];
+          const colId = s.cols[cIdx]?.id;
+          if (hasEdit && colId && nextRows[rIdx] && (nextRows[rIdx].cells[colId] ?? '') !== draftVal) {
+            nextRows[rIdx] = {
+              ...nextRows[rIdx],
+              cells: { ...nextRows[rIdx].cells, [colId]: draftVal ?? '' },
+            };
+          }
+          if (nextR >= nextRows.length) {
+            const cells: Record<string, string> = {};
+            s.cols.forEach((c) => {
+              cells[c.id] = '';
+            });
+            nextRows.push({ id: uid('xrow'), height: DEFAULT_ROW_HEIGHT, cells });
+          }
+          return { ...s, rows: nextRows };
+        });
+      }
+
+      const nextRowObj = rows[nextR];
+      const nextColObj = cols[cIdx];
+      const nextRaw = nextRowObj && nextColObj ? nextRowObj.cells[nextColObj.id] ?? '' : '';
+
+      setExtraCells(new Set());
+      setAnchor({ r: nextR, c: cIdx });
+      setFocus({ r: nextR, c: cIdx });
+      if (openEditor) {
+        setEditing({ r: nextR, c: cIdx, draft: nextRaw });
+        setEditCaret(nextRaw.length);
+        requestAnimationFrame(() => {
+          const el = cellInputRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(nextRaw.length, nextRaw.length);
+          }
+        });
+      } else {
+        setEditing(null);
+      }
+    },
+    [editing, rows, cols, updateActiveSheet]
+  );
+
+  const openTempReport = useCallback(
+    (scope: 'selection' | 'sheet') => {
+      setTempReportScope(scope);
+      const baseTitle = initialData?.title || `${library.name} — ${sheet.name}`;
+      setTempReportTitle(baseTitle);
+      setTempReportSubtitle(
+        scope === 'selection'
+          ? `Temporary Workspace Report · Selected range (${getSelectedCoords().length} cells)`
+          : `Temporary Workspace Report · Full Sheet (${rows.length} rows × ${cols.length} cols)`
+      );
+      setTempReportNotes('');
+      setShareOpen(false);
+      setContextMenu(null);
+      setTempReportOpen(true);
+    },
+    [initialData?.title, library.name, sheet.name, getSelectedCoords, rows.length, cols.length]
+  );
+
   const insertRefIntoFormula = useCallback(
     (refText: string) => {
       if (!editing) return;
@@ -2208,6 +2288,209 @@ export function ExcelWorkspaceView({
     [shareOpen, shareFormat, shareScope, buildFormattedExport]
   );
 
+  const tempReportData = useMemo(() => {
+    if (!tempReportOpen) {
+      return {
+        headers: [] as string[],
+        rows: [] as string[][],
+        stats: [] as Array<{ label: string; sum: number; avg: number; min: number; max: number; count: number }>,
+        markdown: '',
+        csv: '',
+      };
+    }
+
+    let colIndices: number[] = [];
+    let rowIndices: number[] = [];
+    let selectedSet: Set<string> | null = null;
+
+    if (tempReportScope === 'selection') {
+      const coords = getSelectedCoords();
+      if (coords.length > 0) {
+        rowIndices = Array.from(new Set(coords.map((p) => p.r))).sort((a, b) => a - b);
+        colIndices = Array.from(new Set(coords.map((p) => p.c))).sort((a, b) => a - b);
+        selectedSet = new Set(coords.map((p) => `${p.r}:${p.c}`));
+      }
+    }
+    if (rowIndices.length === 0 || colIndices.length === 0) {
+      rowIndices = visibleRowIndices;
+      colIndices = visibleCols.map((vc) => vc.cIdx);
+      selectedSet = null;
+    }
+
+    const headers = colIndices.map((c) => cols[c]?.header ?? colIndexToLetter(c));
+    const reportRows = rowIndices.map((r) => {
+      const row = rows[r];
+      return colIndices.map((c) => {
+        if (!row) return '';
+        if (selectedSet && !selectedSet.has(`${r}:${c}`)) return '';
+        const col = cols[c];
+        if (!col) return '';
+        const k = cellKey(row.id, col.id);
+        const raw = row.cells[col.id] ?? '';
+        const computed = evalCache.get(k) ?? raw;
+        return String(formatComputed(computed, formats[k]?.numFormat));
+      });
+    });
+
+    const stats: Array<{ label: string; sum: number; avg: number; min: number; max: number; count: number }> = [];
+    headers.forEach((label, idx) => {
+      const nums: number[] = [];
+      for (const r of reportRows) {
+        const rawCell = r[idx] ?? '';
+        const cleaned = rawCell.replace(/[$,€£¥%\s]/g, '');
+        if (!cleaned) continue;
+        const n = Number(cleaned);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+      if (nums.length > 0) {
+        const sum = nums.reduce((a, b) => a + b, 0);
+        stats.push({
+          label,
+          sum,
+          avg: sum / nums.length,
+          min: Math.min(...nums),
+          max: Math.max(...nums),
+          count: nums.length,
+        });
+      }
+    });
+
+    const escMd = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+    const markdown = headers.length
+      ? [
+          `# ${tempReportTitle || 'Report'}`,
+          tempReportSubtitle ? `*${tempReportSubtitle}*` : '',
+          tempReportNotes ? `\n${tempReportNotes}\n` : '',
+          `| ${headers.map(escMd).join(' | ')} |`,
+          `| ${headers.map(() => '---').join(' | ')} |`,
+          ...reportRows.map((line) => `| ${line.map(escMd).join(' | ')} |`),
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
+    const escCsv = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+    const csv = headers.length
+      ? [headers.map(escCsv).join(','), ...reportRows.map((line) => line.map(escCsv).join(','))].join('\n')
+      : '';
+
+    return { headers, rows: reportRows, stats, markdown, csv };
+  }, [
+    tempReportOpen,
+    tempReportScope,
+    tempReportTitle,
+    tempReportSubtitle,
+    tempReportNotes,
+    getSelectedCoords,
+    visibleRowIndices,
+    visibleCols,
+    rows,
+    cols,
+    evalCache,
+    formats,
+  ]);
+
+  const handleDownloadTempReportCsv = () => {
+    if (!tempReportData.csv) return;
+    const blob = new Blob([tempReportData.csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(tempReportTitle || 'temp_report').replace(/[^a-z0-9_-]+/gi, '_')}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify?.('Report CSV downloaded');
+  };
+
+  const handlePrintTempReport = () => {
+    const escHtml = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const kpiHtml =
+      tempReportShowStats && tempReportData.stats.length > 0
+        ? `<div class="kpis">
+            <div class="kpi"><div class="kpi-label">Rows</div><div class="kpi-val">${tempReportData.rows.length.toLocaleString()}</div></div>
+            <div class="kpi"><div class="kpi-label">Columns</div><div class="kpi-val">${tempReportData.headers.length.toLocaleString()}</div></div>
+            ${tempReportData.stats
+              .slice(0, 6)
+              .map(
+                (st) =>
+                  `<div class="kpi"><div class="kpi-label">${escHtml(st.label)} (Sum)</div><div class="kpi-val">${Number(st.sum.toFixed(2)).toLocaleString()}</div><div class="kpi-sub">Avg ${Number(st.avg.toFixed(2)).toLocaleString()} · n=${st.count}</div></div>`
+              )
+              .join('')}
+          </div>`
+        : '';
+
+    const html = `<!doctype html><html><head><meta charset="utf-8" /><title>${escHtml(
+      tempReportTitle || 'Temporary Report'
+    )}</title><style>
+      @page { size: ${tempReportPageSize} ${tempReportOrientation}; margin: 14mm; }
+      * { box-sizing: border-box; }
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 0; font-size: 11px; }
+      .header { border-bottom: 2px solid #2563eb; padding-bottom: 10px; margin-bottom: 14px; }
+      .title { font-size: 20px; font-weight: 800; margin: 0 0 3px; }
+      .subtitle { font-size: 12px; color: #475569; margin: 0; }
+      .meta { font-size: 10px; color: #64748b; margin-top: 6px; }
+      .notes { background: #f8fafc; border-left: 3px solid #2563eb; padding: 8px 12px; margin: 12px 0; white-space: pre-wrap; font-size: 11px; }
+      .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 14px; }
+      .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; }
+      .kpi-label { font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; font-weight: 700; }
+      .kpi-val { font-size: 15px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+      .kpi-sub { font-size: 9px; color: #64748b; margin-top: 2px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10px; }
+      thead { display: table-header-group; }
+      tr { page-break-inside: avoid; }
+      th { background: #f1f5f9; color: #0f172a; text-align: left; font-weight: 700; border: 1px solid #cbd5e1; padding: 5px 6px; }
+      td { border: 1px solid #e2e8f0; padding: 4px 6px; vertical-align: top; word-break: break-word; }
+      tbody tr:nth-child(even) { background: #f8fafc; }
+      .footer { margin-top: 14px; padding-top: 8px; border-top: 1px solid #e2e8f0; font-size: 9px; color: #64748b; display: flex; justify-content: space-between; }
+    </style></head><body>
+      <div class="header">
+        <div class="title">${escHtml(tempReportTitle || 'Temporary Report')}</div>
+        ${tempReportSubtitle ? `<div class="subtitle">${escHtml(tempReportSubtitle)}</div>` : ''}
+        <div class="meta">Generated ${escHtml(new Date().toLocaleString())} · Source: ${escHtml(library.name)} / ${escHtml(sheet.name)}</div>
+      </div>
+      ${tempReportNotes ? `<div class="notes">${escHtml(tempReportNotes)}</div>` : ''}
+      ${kpiHtml}
+      <table>
+        <thead><tr>${tempReportData.headers.map((h) => `<th>${escHtml(h)}</th>`).join('')}</tr></thead>
+        <tbody>${tempReportData.rows
+          .map((row) => `<tr>${row.map((cell) => `<td>${escHtml(cell)}</td>`).join('')}</tr>`)
+          .join('')}</tbody>
+      </table>
+      <div class="footer"><span>Temporary Report Workspace (read-only snapshot)</span><span>${tempReportData.rows.length} rows × ${tempReportData.headers.length} columns</span></div>
+    </body></html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const cleanup = () => {
+      setTimeout(() => {
+        iframe.remove();
+      }, 1500);
+    };
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        // ignore print errors in sandboxed iframes
+      } finally {
+        cleanup();
+      }
+    };
+    iframe.srcdoc = html;
+    onNotify?.(`Preparing ${tempReportPageSize} ${tempReportOrientation} report for print/PDF`);
+  };
+
   const handleCopy = useCallback(
     async (cut = false) => {
       const txt = buildFormattedExport('tsv', 'selection', true);
@@ -2323,36 +2606,41 @@ export function ExcelWorkspaceView({
     });
   };
 
-  const handleAutoSum = () => {
-    // Look up contiguous numeric cells directly above
-    let startR = anchor.r - 1;
-    while (startR >= 0) {
-      const v = evalCache.get(cellKey(rows[startR].id, cols[anchor.c].id));
-      if (parseNumeric(v) === null) break;
-      startR -= 1;
-    }
-    const letter = colIndexToLetter(anchor.c);
-    let formula = '';
-    if (startR < anchor.r - 1) {
-      formula = `=SUM(${letter}${startR + 2}:${letter}${anchor.r})`;
-    } else {
-      // Otherwise look left
-      let startC = anchor.c - 1;
-      while (startC >= 0) {
-        const v = evalCache.get(cellKey(rows[anchor.r].id, cols[startC].id));
+  const handleAutoMath = useCallback(
+    (fnName = 'SUM') => {
+      // Look up contiguous numeric cells directly above
+      let startR = anchor.r - 1;
+      while (startR >= 0) {
+        const v = evalCache.get(cellKey(rows[startR].id, cols[anchor.c].id));
         if (parseNumeric(v) === null) break;
-        startC -= 1;
+        startR -= 1;
       }
-      if (startC < anchor.c - 1) {
-        formula = `=SUM(${colIndexToLetter(startC + 1)}${anchor.r + 1}:${colIndexToLetter(anchor.c - 1)}${anchor.r + 1})`;
+      const letter = colIndexToLetter(anchor.c);
+      let formula = '';
+      if (startR < anchor.r - 1) {
+        formula = `=${fnName}(${letter}${startR + 2}:${letter}${anchor.r})`;
       } else {
-        formula = `=SUM(${letter}1:${letter}${Math.max(1, anchor.r)})`;
+        // Otherwise look left
+        let startC = anchor.c - 1;
+        while (startC >= 0) {
+          const v = evalCache.get(cellKey(rows[anchor.r].id, cols[startC].id));
+          if (parseNumeric(v) === null) break;
+          startC -= 1;
+        }
+        if (startC < anchor.c - 1) {
+          formula = `=${fnName}(${colIndexToLetter(startC + 1)}${anchor.r + 1}:${colIndexToLetter(anchor.c - 1)}${anchor.r + 1})`;
+        } else {
+          formula = `=${fnName}(${letter}1:${letter}${Math.max(1, anchor.r)})`;
+        }
       }
-    }
-    setEditing({ r: anchor.r, c: anchor.c, draft: formula });
-    setEditCaret(formula.length);
-    requestAnimationFrame(() => formulaInputRef.current?.focus());
-  };
+      setEditing({ r: anchor.r, c: anchor.c, draft: formula });
+      setEditCaret(formula.length);
+      requestAnimationFrame(() => formulaInputRef.current?.focus());
+    },
+    [anchor.r, anchor.c, evalCache, rows, cols]
+  );
+
+  const handleAutoSum = useCallback(() => handleAutoMath('SUM'), [handleAutoMath]);
 
   const handleReplaceAll = () => {
     const q = findQuery;
@@ -2953,11 +3241,18 @@ export function ExcelWorkspaceView({
           </button>
           <button
             type="button"
-            onClick={handleAutoSum}
-            className="h-7 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="AutoSum adjacent numbers"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleRibbonMenu('math', e.currentTarget);
+            }}
+            className={`h-7 px-2 rounded-md border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              openMenu?.id === 'math'
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                : 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+            }`}
+            title="Insert formula function (SUM, AVERAGE, COUNT, MIN, MAX, MEDIAN...)"
           >
-            <Sigma className="w-3 h-3" /> Sum
+            <Sigma className="w-3 h-3" /> Sum <ChevronDown className="w-3 h-3 opacity-75" />
           </button>
           <button
             type="button"
@@ -3008,8 +3303,8 @@ export function ExcelWorkspaceView({
           <div
             style={{ left: openMenu.x, top: openMenu.y }}
             onClick={(e) => e.stopPropagation()}
-            className={`fixed z-[85] ${
-              openMenu.id === 'format' ? 'w-[272px]' : 'w-[230px]'
+            className={`fixed z-[130] ${
+              openMenu.id === 'format' ? 'w-[272px]' : openMenu.id === 'math' ? 'w-[245px]' : 'w-[240px]'
             } max-h-[min(78vh,460px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl p-2 text-[12px]`}
           >
             {openMenu.id === 'format' && (
@@ -3380,16 +3675,72 @@ export function ExcelWorkspaceView({
                   onClick={() => { setFrozenRows((v) => (v === 1 ? 0 : 1)); setOpenMenu(null); }}
                   className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${frozenRows === 1 ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--bg-hover)]'}`}
                 >
-                  <span className="inline-flex items-center gap-2"><Pin className="w-3.5 h-3.5" /> Freeze top row</span>
+                  <span className="inline-flex items-center gap-2"><Pin className="w-3.5 h-3.5" /> Freeze top row (Row 1)</span>
                   {frozenRows === 1 && <Check className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rPos = visibleRowIndices.indexOf(anchor.r);
+                    const targetCount = rPos >= 0 ? rPos + 1 : 0;
+                    setFrozenRows((v) => (v === targetCount ? 0 : targetCount));
+                    setOpenMenu(null);
+                    if (targetCount > 0) {
+                      onNotify?.(
+                        frozenRows === targetCount
+                          ? 'Unfroze rows'
+                          : `Froze entire row${targetCount > 1 ? `s 1–${anchor.r + 1}` : ` ${anchor.r + 1}`}`
+                      );
+                    }
+                  }}
+                  className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${
+                    frozenRows > 0 && frozenRows === visibleRowIndices.indexOf(anchor.r) + 1
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                      : 'hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Rows3 className="w-3.5 h-3.5" /> Freeze entire row (1–{anchor.r + 1})
+                  </span>
+                  {frozenRows > 0 && frozenRows === visibleRowIndices.indexOf(anchor.r) + 1 && (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => { setFrozenCols((v) => (v === 1 ? 0 : 1)); setOpenMenu(null); }}
                   className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${frozenCols === 1 ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium' : 'hover:bg-[var(--bg-hover)]'}`}
                 >
-                  <span className="inline-flex items-center gap-2"><Pin className="w-3.5 h-3.5" /> Freeze 1st column</span>
+                  <span className="inline-flex items-center gap-2"><Pin className="w-3.5 h-3.5" /> Freeze 1st column (Col A)</span>
                   {frozenCols === 1 && <Check className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cPos = visibleCols.findIndex((x) => x.cIdx === anchor.c);
+                    const targetCount = cPos >= 0 ? cPos + 1 : 0;
+                    setFrozenCols((v) => (v === targetCount ? 0 : targetCount));
+                    setOpenMenu(null);
+                    if (targetCount > 0) {
+                      onNotify?.(
+                        frozenCols === targetCount
+                          ? 'Unfroze columns'
+                          : `Froze entire column${targetCount > 1 ? `s A–${colIndexToLetter(anchor.c)}` : ` ${colIndexToLetter(anchor.c)}`}`
+                      );
+                    }
+                  }}
+                  className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between gap-2 cursor-pointer ${
+                    frozenCols > 0 && frozenCols === visibleCols.findIndex((x) => x.cIdx === anchor.c) + 1
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                      : 'hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Columns3 className="w-3.5 h-3.5" /> Freeze entire column (A–{colIndexToLetter(anchor.c)})
+                  </span>
+                  {frozenCols > 0 && frozenCols === visibleCols.findIndex((x) => x.cIdx === anchor.c) + 1 && (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -3501,6 +3852,44 @@ export function ExcelWorkspaceView({
                 </button>
               </div>
             )}
+
+            {openMenu.id === 'math' && (
+              <div className="flex flex-col gap-0.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-2 pt-0.5 pb-1">
+                  Quick Functions (Auto-Range)
+                </div>
+                {[
+                  { fn: 'SUM', label: 'SUM', desc: 'Total of numeric cells' },
+                  { fn: 'AVERAGE', label: 'AVERAGE', desc: 'Arithmetic mean' },
+                  { fn: 'COUNT', label: 'COUNT', desc: 'Count numbers only' },
+                  { fn: 'COUNTA', label: 'COUNTA', desc: 'Count non-empty cells' },
+                  { fn: 'COUNTBLANK', label: 'COUNTBLANK', desc: 'Count blank cells' },
+                  { fn: 'MIN', label: 'MIN', desc: 'Smallest number' },
+                  { fn: 'MAX', label: 'MAX', desc: 'Largest number' },
+                  { fn: 'MEDIAN', label: 'MEDIAN', desc: 'Middle value' },
+                  { fn: 'PRODUCT', label: 'PRODUCT', desc: 'Multiply values' },
+                  { fn: 'STDEV', label: 'STDEV', desc: 'Standard deviation' },
+                ].map((item) => (
+                  <button
+                    key={item.fn}
+                    type="button"
+                    onClick={() => {
+                      handleAutoMath(item.fn);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--accent-soft)] text-left flex items-center justify-between gap-2 cursor-pointer group"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Sigma className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span className="font-mono font-bold text-[11.5px] text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                        {item.label}
+                      </span>
+                    </span>
+                    <span className="text-[10px] text-[var(--text-faint)] truncate">{item.desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>,
           document.body
         )}
@@ -3539,10 +3928,7 @@ export function ExcelWorkspaceView({
               }
               if (e.key === 'Enter') {
                 e.preventDefault();
-                commitEdit();
-                const nr = Math.min(rows.length - 1, anchor.r + 1);
-                setAnchor({ r: nr, c: anchor.c });
-                setFocus({ r: nr, c: anchor.c });
+                commitEditAndMoveDown(anchor.r, anchor.c, true);
               } else if (e.key === 'Escape') {
                 setEditing(null);
               }
@@ -3886,6 +4272,18 @@ export function ExcelWorkspaceView({
                 return (
                   <th
                     key={col.id}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setExtraCells(new Set());
+                      setAnchor({ r: 0, c: cIdx });
+                      setFocus({ r: Math.max(0, rows.length - 1), c: cIdx });
+                      setContextMenu({
+                        x: Math.max(8, Math.min(window.innerWidth - 232, e.clientX)),
+                        y: e.clientY,
+                        anchorY: e.clientY,
+                      });
+                    }}
                     style={{
                       width: col.width,
                       minWidth: col.width,
@@ -4011,6 +4409,18 @@ export function ExcelWorkspaceView({
                         setAnchor({ r: rIdx, c: 0 });
                         setFocus({ r: rIdx, c: Math.max(0, cols.length - 1) });
                       }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setExtraCells(new Set());
+                      setAnchor({ r: rIdx, c: 0 });
+                      setFocus({ r: rIdx, c: Math.max(0, cols.length - 1) });
+                      setContextMenu({
+                        x: Math.max(8, Math.min(window.innerWidth - 232, e.clientX)),
+                        y: e.clientY,
+                        anchorY: e.clientY,
+                      });
                     }}
                     style={{ top: stickyTop }}
                     className={`relative sticky left-0 ${isFrozenRow ? 'z-[25]' : 'z-10'} w-10 min-w-[40px] border-r border-b border-[var(--border-default)] text-center font-mono text-[10.5px] cursor-pointer ${
@@ -4254,10 +4664,7 @@ export function ExcelWorkspaceView({
                               }
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                commitEdit();
-                                const nr = Math.min(rows.length - 1, rIdx + 1);
-                                setAnchor({ r: nr, c: cIdx });
-                                setFocus({ r: nr, c: cIdx });
+                                commitEditAndMoveDown(rIdx, cIdx, true);
                               } else if (e.key === 'Tab') {
                                 e.preventDefault();
                                 commitEdit();
@@ -4447,312 +4854,635 @@ export function ExcelWorkspaceView({
         </div>
       </div>
 
-      {/* Context Menu (Right-click or "..." button, auto-clamped & flips upward near bottom) */}
-      {contextMenu && (
-        <div
-          ref={menuRef}
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-52 max-h-[min(82vh,480px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl py-1 text-[12px]"
-        >
-          <button
-            type="button"
-            onClick={() => { void handleCopy(true); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+      {/* Context Menu (Portaled above all overlays, auto-clamped & flips upward near bottom) */}
+      {contextMenu &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-[130] w-56 max-h-[min(82vh,490px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl py-1 text-[12px]"
           >
-            <Scissors className="w-3.5 h-3.5" /> Cut
-          </button>
-          <button
-            type="button"
-            onClick={() => { void handleCopy(false); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <ClipboardCopy className="w-3.5 h-3.5" /> Copy
-          </button>
-          <button
-            type="button"
-            onClick={() => { void handlePaste(); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <ClipboardPaste className="w-3.5 h-3.5" /> Paste
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShareScope('selection');
-              setShareCopied(false);
-              setShareOpen(true);
-              setContextMenu(null);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] font-medium flex items-center gap-2 cursor-pointer"
-          >
-            <Share2 className="w-3.5 h-3.5" /> Share selection…
-          </button>
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          <button
-            type="button"
-            onClick={() => { insertRowAt(anchor.r); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Rows3 className="w-3.5 h-3.5" /> Insert row above
-          </button>
-          <button
-            type="button"
-            onClick={() => { insertRowAt(anchor.r + 1); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Rows3 className="w-3.5 h-3.5" /> Insert row below
-          </button>
-          <button
-            type="button"
-            onClick={() => { deleteSelectedRows(); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--danger-soft)] text-[var(--danger)] flex items-center gap-2 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> Delete row(s)
-          </button>
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          <button
-            type="button"
-            onClick={() => { insertColAt(anchor.c); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Columns3 className="w-3.5 h-3.5" /> Insert column left
-          </button>
-          <button
-            type="button"
-            onClick={() => { insertColAt(anchor.c + 1); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Columns3 className="w-3.5 h-3.5" /> Insert column right
-          </button>
-          <button
-            type="button"
-            onClick={() => { deleteSelectedCols(); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--danger-soft)] text-[var(--danger)] flex items-center gap-2 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> Delete column(s)
-          </button>
-          <button
-            type="button"
-            onClick={() => { hideSelectedCols(); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <EyeOff className="w-3.5 h-3.5" /> Hide column(s)
-          </button>
-          {hiddenColIds.size > 0 && (
             <button
               type="button"
-              onClick={() => { showAllCols(); setContextMenu(null); }}
-              className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] flex items-center gap-2 cursor-pointer"
+              onClick={() => { void handleCopy(true); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
             >
-              <Eye className="w-3.5 h-3.5" /> Show all hidden ({hiddenColIds.size})
+              <Scissors className="w-3.5 h-3.5" /> Cut
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              const rPos = visibleRowIndices.indexOf(anchor.r);
-              const cPos = visibleCols.findIndex((x) => x.cIdx === anchor.c);
-              setFrozenRows(rPos >= 0 ? rPos + 1 : 0);
-              setFrozenCols(cPos >= 0 ? cPos + 1 : 0);
-              setContextMenu(null);
-              onNotify?.(`Frozen up to ${colIndexToLetter(anchor.c)}${anchor.r + 1}`);
-            }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Pin className="w-3.5 h-3.5" /> Freeze up to here
-          </button>
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          {activeCol && (
-            <>
+            <button
+              type="button"
+              onClick={() => { void handleCopy(false); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <ClipboardCopy className="w-3.5 h-3.5" /> Copy
+            </button>
+            <button
+              type="button"
+              onClick={() => { void handlePaste(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" /> Paste
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShareScope('selection');
+                setShareCopied(false);
+                setShareOpen(true);
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] font-medium flex items-center gap-2 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" /> Share selection…
+            </button>
+            <button
+              type="button"
+              onClick={() => openTempReport('selection')}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] font-medium flex items-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" /> Create report (temp)…
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => { insertRowAt(anchor.r); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Rows3 className="w-3.5 h-3.5" /> Insert row above
+            </button>
+            <button
+              type="button"
+              onClick={() => { insertRowAt(anchor.r + 1); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Rows3 className="w-3.5 h-3.5" /> Insert row below
+            </button>
+            <button
+              type="button"
+              onClick={() => { deleteSelectedRows(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--danger-soft)] text-[var(--danger)] flex items-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete row(s)
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => { insertColAt(anchor.c); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Columns3 className="w-3.5 h-3.5" /> Insert column left
+            </button>
+            <button
+              type="button"
+              onClick={() => { insertColAt(anchor.c + 1); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Columns3 className="w-3.5 h-3.5" /> Insert column right
+            </button>
+            <button
+              type="button"
+              onClick={() => { deleteSelectedCols(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--danger-soft)] text-[var(--danger)] flex items-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete column(s)
+            </button>
+            <button
+              type="button"
+              onClick={() => { hideSelectedCols(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <EyeOff className="w-3.5 h-3.5" /> Hide column(s)
+            </button>
+            {hiddenColIds.size > 0 && (
               <button
                 type="button"
-                onClick={() => { toggleSortCol(activeCol.id, 'asc'); setContextMenu(null); }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+                onClick={() => { showAllCols(); setContextMenu(null); }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] flex items-center gap-2 cursor-pointer"
               >
-                <ArrowDownAZ className="w-3.5 h-3.5" /> Sort A → Z
+                <Eye className="w-3.5 h-3.5" /> Show all hidden ({hiddenColIds.size})
               </button>
+            )}
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => {
+                const rPos = visibleRowIndices.indexOf(anchor.r);
+                const targetCount = rPos >= 0 ? rPos + 1 : 0;
+                setFrozenRows((v) => (v === targetCount ? 0 : targetCount));
+                setContextMenu(null);
+                onNotify?.(
+                  frozenRows === targetCount ? 'Unfroze rows' : `Froze entire row(s) 1–${anchor.r + 1}`
+                );
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Rows3 className="w-3.5 h-3.5" /> Freeze entire row (1–{anchor.r + 1})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const cPos = visibleCols.findIndex((x) => x.cIdx === anchor.c);
+                const targetCount = cPos >= 0 ? cPos + 1 : 0;
+                setFrozenCols((v) => (v === targetCount ? 0 : targetCount));
+                setContextMenu(null);
+                onNotify?.(
+                  frozenCols === targetCount
+                    ? 'Unfroze columns'
+                    : `Froze entire column(s) A–${colIndexToLetter(anchor.c)}`
+                );
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Columns3 className="w-3.5 h-3.5" /> Freeze entire column (A–{colIndexToLetter(anchor.c)})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const rPos = visibleRowIndices.indexOf(anchor.r);
+                const cPos = visibleCols.findIndex((x) => x.cIdx === anchor.c);
+                setFrozenRows(rPos >= 0 ? rPos + 1 : 0);
+                setFrozenCols(cPos >= 0 ? cPos + 1 : 0);
+                setContextMenu(null);
+                onNotify?.(`Frozen up to ${colIndexToLetter(anchor.c)}${anchor.r + 1}`);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Pin className="w-3.5 h-3.5" /> Freeze up to here
+            </button>
+            {(frozenRows > 0 || frozenCols > 0) && (
               <button
                 type="button"
-                onClick={() => { toggleSortCol(activeCol.id, 'desc'); setContextMenu(null); }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+                onClick={() => { setFrozenRows(0); setFrozenCols(0); setContextMenu(null); }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] text-[var(--danger)] flex items-center gap-2 cursor-pointer"
               >
-                <ArrowUpZA className="w-3.5 h-3.5" /> Sort Z → A
+                <X className="w-3.5 h-3.5" /> Unfreeze all panes
               </button>
-              <button
-                type="button"
-                onClick={() => { handleAutoFitCol(activeCol.id); setContextMenu(null); }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-              >
-                <Grid className="w-3.5 h-3.5" /> Auto-fit column
-              </button>
-            </>
-          )}
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          <button
-            type="button"
-            onClick={() => { clearSelectionContents(); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Eraser className="w-3.5 h-3.5" /> Clear contents
-          </button>
-          <button
-            type="button"
-            onClick={() => { applyFormatToSelection('clear'); setContextMenu(null); }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
-          >
-            <Eraser className="w-3.5 h-3.5" /> Clear formatting
-          </button>
-        </div>
-      )}
+            )}
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            {activeCol && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => { toggleSortCol(activeCol.id, 'asc'); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowDownAZ className="w-3.5 h-3.5" /> Sort A → Z
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { toggleSortCol(activeCol.id, 'desc'); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowUpZA className="w-3.5 h-3.5" /> Sort Z → A
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { handleAutoFitCol(activeCol.id); setContextMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+                >
+                  <Grid className="w-3.5 h-3.5" /> Auto-fit column
+                </button>
+              </>
+            )}
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => { clearSelectionContents(); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5" /> Clear contents
+            </button>
+            <button
+              type="button"
+              onClick={() => { applyFormatToSelection('clear'); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5" /> Clear formatting
+            </button>
+          </div>,
+          document.body
+        )}
 
-      {/* Share Selection / Sheet Modal */}
-      {shareOpen && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-3 sm:p-4"
-          onClick={() => setShareOpen(false)}
-        >
+      {/* Share Selection / Sheet Modal (Portaled above all overlays) */}
+      {shareOpen &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl flex flex-col max-h-[85vh] overflow-hidden"
+            className="fixed inset-0 z-[140] bg-black/45 flex items-center justify-center p-3 sm:p-4"
+            onClick={() => setShareOpen(false)}
           >
-            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Share2 className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                <h3 className="font-semibold text-[14px] text-[var(--text-primary)] truncate">
-                  Share Spreadsheet Data
-                </h3>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl flex flex-col max-h-[85vh] overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Share2 className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <h3 className="font-semibold text-[14px] text-[var(--text-primary)] truncate">
+                    Share Spreadsheet Data
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareOpen(false)}
+                  className="w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShareOpen(false)}
-                className="w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="p-4 flex flex-col gap-3 overflow-y-auto">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+              <div className="p-4 flex flex-col gap-3 overflow-y-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+                    <button
+                      type="button"
+                      onClick={() => { setShareScope('selection'); setShareCopied(false); }}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
+                        shareScope === 'selection'
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      Selected ({getSelectedCoords().length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShareScope('sheet'); setShareCopied(false); }}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
+                        shareScope === 'sheet'
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      Full Sheet
+                    </button>
+                  </div>
+
+                  <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
+                    {(['tsv', 'csv', 'markdown'] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => { setShareFormat(fmt); setShareCopied(false); }}
+                        className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
+                          shareFormat === fmt
+                            ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {fmt === 'tsv' ? 'Text' : fmt === 'csv' ? 'CSV' : 'Markdown'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <textarea
+                  readOnly
+                  value={sharePayload}
+                  rows={9}
+                  className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none resize-y"
+                />
+              </div>
+
+              <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
+                <button
+                  type="button"
+                  onClick={() => openTempReport(shareScope)}
+                  className="h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-[12px] font-medium text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" /> Create Report (Temp)
+                </button>
+                {onSendToSharedChat && (
                   <button
                     type="button"
-                    onClick={() => { setShareScope('selection'); setShareCopied(false); }}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
-                      shareScope === 'selection'
+                    onClick={() => {
+                      const label = `${library.name} — ${sheet.name} (${shareScope === 'selection' ? 'Selection' : 'Sheet'})`;
+                      onSendToSharedChat(`${label}\n\n${sharePayload}`, label);
+                      setShareOpen(false);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" /> Shared Chat
+                  </button>
+                )}
+                {onSendToAiAssistant && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const label = `${library.name} — ${sheet.name}`;
+                      onSendToAiAssistant(
+                        `Analyze this spreadsheet data from ${label}:\n\n${sharePayload}`,
+                        label
+                      );
+                      setShareOpen(false);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> AI Assistant
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(sharePayload);
+                      setShareCopied(true);
+                      onNotify?.('Copied to clipboard');
+                    } catch {
+                      onNotify?.('Select text above to copy manually');
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {shareCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {shareCopied ? 'Copied' : 'Copy'}
+                </button>
+                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.share({
+                          title: `${library.name} — ${sheet.name}`,
+                          text: sharePayload,
+                        });
+                      } catch {
+                        // user dismissed share sheet
+                      }
+                    }}
+                    className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:opacity-95 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" /> Share
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Temporary Report Workspace Modal */}
+      {tempReportOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[150] bg-black/50 flex items-center justify-center p-2 sm:p-4"
+            onClick={() => setTempReportOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-5xl rounded-2xl border border-[var(--border-default)] bg-[var(--bg-canvas)] shadow-2xl flex flex-col max-h-[92vh] overflow-hidden"
+            >
+              {/* Header */}
+              <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-[14px] text-[var(--text-primary)] truncate">
+                      Temporary Report Workspace
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)] truncate">
+                      Read-only snapshot from spreadsheet — changes here never modify your database
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTempReportOpen(false)}
+                  className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Controls Bar (scrollable single row on mobile) */}
+              <div className="px-3 sm:px-4 py-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+                <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11px] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setTempReportScope('selection')}
+                    className={`px-2 py-1 rounded-md cursor-pointer font-medium whitespace-nowrap ${
+                      tempReportScope === 'selection'
                         ? 'bg-[var(--accent)] text-white'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     Selected ({getSelectedCoords().length})
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setShareScope('sheet'); setShareCopied(false); }}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
-                      shareScope === 'sheet'
+                    onClick={() => setTempReportScope('sheet')}
+                    className={`px-2 py-1 rounded-md cursor-pointer font-medium whitespace-nowrap ${
+                      tempReportScope === 'sheet'
                         ? 'bg-[var(--accent)] text-white'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     Full Sheet
                   </button>
                 </div>
 
-                <div className="inline-flex rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11.5px]">
-                  {(['tsv', 'csv', 'markdown'] as const).map((fmt) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      onClick={() => { setShareFormat(fmt); setShareCopied(false); }}
-                      className={`px-2.5 py-1 rounded-md cursor-pointer font-medium ${
-                        shareFormat === fmt
-                          ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {fmt === 'tsv' ? 'Text' : fmt === 'csv' ? 'CSV' : 'Markdown'}
-                    </button>
-                  ))}
+                <select
+                  value={tempReportPageSize}
+                  onChange={(e) => setTempReportPageSize(e.target.value as 'A4' | 'A3' | 'A5' | 'Letter')}
+                  className="h-7 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)] outline-none shrink-0 cursor-pointer"
+                >
+                  <option value="A4">Page: A4</option>
+                  <option value="A3">Page: A3</option>
+                  <option value="A5">Page: A5</option>
+                  <option value="Letter">Page: Letter</option>
+                </select>
+
+                <select
+                  value={tempReportOrientation}
+                  onChange={(e) => setTempReportOrientation(e.target.value as 'portrait' | 'landscape')}
+                  className="h-7 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-primary)] outline-none shrink-0 cursor-pointer"
+                >
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                </select>
+
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] px-2 h-7 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] shrink-0 cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={tempReportShowStats}
+                    onChange={(e) => setTempReportShowStats(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  KPI Summary
+                </label>
+              </div>
+
+              {/* Scrollable Report Editor + Live Paper Preview */}
+              <div className="flex-1 overflow-y-auto p-3 sm:p-5 flex flex-col gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={tempReportTitle}
+                    onChange={(e) => setTempReportTitle(e.target.value)}
+                    placeholder="Report title"
+                    className="h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[13px] font-semibold text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <input
+                    type="text"
+                    value={tempReportSubtitle}
+                    onChange={(e) => setTempReportSubtitle(e.target.value)}
+                    placeholder="Subtitle (optional)"
+                    className="h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <textarea
+                    value={tempReportNotes}
+                    onChange={(e) => setTempReportNotes(e.target.value)}
+                    placeholder="Add executive summary, notes, or takeaways..."
+                    rows={2}
+                    className="sm:col-span-2 px-3 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
+                  />
+                </div>
+
+                {/* Live Paper Preview */}
+                <div className="rounded-xl border border-[var(--border-default)] bg-white text-slate-900 shadow-sm p-4 sm:p-6">
+                  <div className="border-b-2 border-blue-600 pb-3 mb-4">
+                    <h4 className="text-[18px] sm:text-[20px] font-extrabold text-slate-900">
+                      {tempReportTitle || 'Untitled Report'}
+                    </h4>
+                    {tempReportSubtitle && (
+                      <p className="text-[12px] text-slate-600 mt-0.5">{tempReportSubtitle}</p>
+                    )}
+                    <p className="text-[10.5px] text-slate-500 mt-1.5">
+                      Generated {new Date().toLocaleString()} · {tempReportPageSize} {tempReportOrientation} · {tempReportData.rows.length} rows × {tempReportData.headers.length} columns
+                    </p>
+                  </div>
+
+                  {tempReportNotes && (
+                    <div className="mb-4 px-3 py-2 rounded-r-md border-l-4 border-blue-600 bg-slate-50 text-[12px] text-slate-700 whitespace-pre-wrap">
+                      {tempReportNotes}
+                    </div>
+                  )}
+
+                  {tempReportShowStats && tempReportData.stats.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Rows</div>
+                        <div className="text-[16px] font-extrabold text-slate-900 mt-0.5">
+                          {tempReportData.rows.length.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Columns</div>
+                        <div className="text-[16px] font-extrabold text-slate-900 mt-0.5">
+                          {tempReportData.headers.length.toLocaleString()}
+                        </div>
+                      </div>
+                      {tempReportData.stats.slice(0, 6).map((st) => (
+                        <div key={st.label} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 min-w-0">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+                            {st.label} (Sum)
+                          </div>
+                          <div className="text-[16px] font-extrabold text-slate-900 mt-0.5 truncate">
+                            {Number(st.sum.toFixed(2)).toLocaleString()}
+                          </div>
+                          <div className="text-[9.5px] text-slate-500">
+                            Avg {Number(st.avg.toFixed(2)).toLocaleString()} · n={st.count}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          {tempReportData.headers.map((h, i) => (
+                            <th
+                              key={`${h}-${i}`}
+                              className="px-2.5 py-2 text-left font-bold text-slate-800 border-b border-r last:border-r-0 border-slate-200 whitespace-nowrap"
+                            >
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {tempReportData.rows.map((row, ri) => (
+                          <tr key={ri} className={ri % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
+                            {row.map((cell, ci) => (
+                              <td
+                                key={ci}
+                                className="px-2.5 py-1.5 text-slate-700 border-b border-r last:border-r-0 border-slate-200 align-top max-w-[260px] break-words"
+                              >
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
 
-              <textarea
-                readOnly
-                value={sharePayload}
-                rows={9}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none resize-y"
-              />
-            </div>
-
-            <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
-              {onSendToSharedChat && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const label = `${library.name} — ${sheet.name} (${shareScope === 'selection' ? 'Selection' : 'Sheet'})`;
-                    onSendToSharedChat(`${label}\n\n${sharePayload}`, label);
-                    setShareOpen(false);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" /> Shared Chat
-                </button>
-              )}
-              {onSendToAiAssistant && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const label = `${library.name} — ${sheet.name}`;
-                    onSendToAiAssistant(
-                      `Analyze this spreadsheet data from ${label}:\n\n${sharePayload}`,
-                      label
-                    );
-                    setShareOpen(false);
-                  }}
-                  className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] hover:opacity-90 text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" /> AI Assistant
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(sharePayload);
-                    setShareCopied(true);
-                    onNotify?.('Copied to clipboard');
-                  } catch {
-                    onNotify?.('Select text above to copy manually');
-                  }
-                }}
-                className="h-8 px-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {shareCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                {shareCopied ? 'Copied' : 'Copy'}
-              </button>
-              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+              {/* Footer Actions */}
+              <div className="px-4 py-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-end gap-2 shrink-0">
+                {onSendToSharedChat && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendToSharedChat(tempReportData.markdown, tempReportTitle || 'Temp Report');
+                      setTempReportOpen(false);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" /> Shared Chat
+                  </button>
+                )}
+                {onSendToAiAssistant && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendToAiAssistant(
+                        `Review this report and highlight key insights:\n\n${tempReportData.markdown}`,
+                        tempReportTitle || 'Temp Report'
+                      );
+                      setTempReportOpen(false);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> AI Insights
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {
                     try {
-                      await navigator.share({
-                        title: `${library.name} — ${sheet.name}`,
-                        text: sharePayload,
-                      });
+                      await navigator.clipboard.writeText(tempReportData.markdown);
+                      onNotify?.('Report Markdown copied');
                     } catch {
-                      // user dismissed share sheet
+                      onNotify?.('Could not copy report');
                     }
                   }}
+                  className="h-8 px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Copy Markdown
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadTempReportCsv}
+                  className="h-8 px-3 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintTempReport}
                   className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:opacity-95 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Share2 className="w-3.5 h-3.5" /> Share
+                  <Printer className="w-3.5 h-3.5" /> Print / PDF
                 </button>
-              )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
