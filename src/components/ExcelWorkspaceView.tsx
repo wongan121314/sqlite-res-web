@@ -31,13 +31,16 @@ import {
   FileText,
   Filter,
   Grid,
+  GripHorizontal,
   Italic,
   Lock,
+  Maximize2,
   MessageSquare,
   MoreHorizontal,
   MousePointer2,
   Paintbrush,
   Palette,
+  PanelRight,
   Pin,
   Plus,
   Printer,
@@ -187,6 +190,12 @@ interface EmbeddedChartDef {
   c1: number;
   r2: number;
   c2: number;
+  cells?: CellCoord[];
+  placement?: 'panel' | 'workspace';
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
 }
 
 interface SheetState {
@@ -1231,7 +1240,7 @@ export function ExcelWorkspaceView({
   const [frozenCols, setFrozenCols] = useState(0);
   const [hiddenColIds, setHiddenColIds] = useState<Set<string>>(() => new Set());
   const [openMenu, setOpenMenu] = useState<{
-    id: 'format' | 'insert' | 'view' | 'data' | 'math';
+    id: 'format' | 'insert' | 'view' | 'data' | 'math' | 'chart';
     x: number;
     y: number;
   } | null>(null);
@@ -1254,6 +1263,16 @@ export function ExcelWorkspaceView({
     message: string;
   } | null>(null);
   const [chartsPanelOpen, setChartsPanelOpen] = useState(false);
+  const [chartDrag, setChartDrag] = useState<{
+    chartId: string;
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
   const [sortState, setSortState] = useState<{ colId: string; dir: 'asc' | 'desc' } | null>(null);
   const [condOpen, setCondOpen] = useState(false);
@@ -1821,27 +1840,97 @@ export function ExcelWorkspaceView({
     onNotify?.('Unmerged selected cells.');
   };
 
-  const handleAddChartFromSelection = (type: EmbeddedChartDef['type'] = 'bar') => {
-    if (selRange.r1 === selRange.r2 && selRange.c1 === selRange.c2) {
-      onNotify?.('Select a range (e.g. labels + numbers) first to chart.');
+  const handleAddChartFromSelection = (
+    type: EmbeddedChartDef['type'] = 'bar',
+    placement: 'panel' | 'workspace' = 'panel'
+  ) => {
+    const selectedCoords = getSelectedCoords();
+    if (selectedCoords.length < 2) {
+      onNotify?.('Select 2 or more cells (drag or Ctrl+Click) to create a chart.');
       return;
     }
+    const isMulti = extraCells.size > 0;
+    const minR = Math.min(...selectedCoords.map((pt) => pt.r));
+    const maxR = Math.max(...selectedCoords.map((pt) => pt.r));
+    const minC = Math.min(...selectedCoords.map((pt) => pt.c));
+    const maxC = Math.max(...selectedCoords.map((pt) => pt.c));
+    const existingFloating = (sheet.charts || []).filter((c) => c.placement === 'workspace').length;
+    const stagger = (existingFloating % 5) * 28;
+    const titleBase = isMulti
+      ? `${cols[maxC]?.header || 'Selection'} (${selectedCoords.length})`
+      : cols[maxC]?.header || 'Series';
     const chart: EmbeddedChartDef = {
       id: uid('cht'),
-      title: `${cols[selRange.c2]?.header || 'Series'} Chart`,
+      title: `${titleBase} Chart`,
       type,
-      r1: selRange.r1,
-      c1: selRange.c1,
-      r2: selRange.r2,
-      c2: selRange.c2,
+      r1: minR,
+      c1: minC,
+      r2: maxR,
+      c2: maxC,
+      cells: isMulti ? selectedCoords : undefined,
+      placement,
+      x: placement === 'workspace' ? 24 + stagger : undefined,
+      y: placement === 'workspace' ? 24 + stagger : undefined,
+      w: placement === 'workspace' ? 320 : undefined,
+      h: placement === 'workspace' ? 220 : undefined,
     };
     updateActiveSheet((s) => ({
       ...s,
       charts: [...(s.charts || []), chart],
     }));
-    setChartsPanelOpen(true);
-    onNotify?.('Added live range chart beside the grid.');
+    if (placement === 'panel') {
+      setChartsPanelOpen(true);
+      onNotify?.(
+        isMulti
+          ? `Added chart from ${selectedCoords.length} multi-selected cells to side panel.`
+          : 'Added live range chart to side panel.'
+      );
+    } else {
+      onNotify?.(
+        isMulti
+          ? `Inserted chart from ${selectedCoords.length} multi-selected cells onto workspace.`
+          : 'Inserted floating chart onto workspace — drag header to move.'
+      );
+    }
   };
+
+  useEffect(() => {
+    if (!chartDrag) return;
+    const onMove = (e: PointerEvent) => {
+      const dx = e.clientX - chartDrag.startX;
+      const dy = e.clientY - chartDrag.startY;
+      updateActiveSheet(
+        (s) => ({
+          ...s,
+          charts: (s.charts || []).map((c) => {
+            if (c.id !== chartDrag.chartId) return c;
+            if (chartDrag.mode === 'move') {
+              return {
+                ...c,
+                x: Math.max(4, Math.round(chartDrag.origX + dx)),
+                y: Math.max(4, Math.round(chartDrag.origY + dy)),
+              };
+            }
+            return {
+              ...c,
+              w: Math.max(220, Math.min(720, Math.round(chartDrag.origW + dx))),
+              h: Math.max(180, Math.min(540, Math.round(chartDrag.origH + dy))),
+            };
+          }),
+        }),
+        false
+      );
+    };
+    const onUp = () => setChartDrag(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [chartDrag]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleOpenNoteEditor = () => {
     const row = rows[anchor.r];
@@ -3395,11 +3484,27 @@ export function ExcelWorkspaceView({
           />
           <button
             type="button"
-            onClick={() => handleAddChartFromSelection('bar')}
-            className="h-6 px-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="Create live chart from selected cell range"
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              setOpenMenu((cur) =>
+                cur?.id === 'chart'
+                  ? null
+                  : {
+                      id: 'chart',
+                      x: Math.max(8, Math.min(window.innerWidth - 260, rect.left)),
+                      y: Math.min(rect.bottom + 6, window.innerHeight - 300),
+                    }
+              );
+            }}
+            className={`h-6 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              openMenu?.id === 'chart'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+            }`}
+            title="Insert chart from range or multi-selected cells (side panel or workspace)"
           >
-            <BarChart3 className="w-3 h-3" /> Chart
+            <BarChart3 className="w-3 h-3" /> Chart <ChevronDown className="w-2.5 h-2.5 opacity-70" />
           </button>
           <button
             type="button"
@@ -4236,14 +4341,61 @@ export function ExcelWorkspaceView({
                 <button type="button" onClick={() => { handleOpenNoteEditor(); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
                   <StickyNote className="w-3.5 h-3.5" /> Add / edit cell note…
                 </button>
-                <button type="button" onClick={() => { handleAddChartFromSelection('bar'); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
-                  <BarChart3 className="w-3.5 h-3.5" /> Insert live range chart
+                <button type="button" onClick={() => { handleAddChartFromSelection('bar', 'panel'); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <PanelRight className="w-3.5 h-3.5" /> Chart selection → Side panel
+                </button>
+                <button type="button" onClick={() => { handleAddChartFromSelection('bar', 'workspace'); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left flex items-center gap-2 cursor-pointer">
+                  <Maximize2 className="w-3.5 h-3.5" /> Chart selection → Workspace
                 </button>
                 {Object.keys(colFilters).length > 0 && (
                   <button type="button" onClick={() => { setColFilters({}); setOpenMenu(null); }} className="w-full px-2.5 py-1.5 rounded-md hover:bg-[var(--danger-soft)] text-[var(--danger)] text-left flex items-center gap-2 cursor-pointer">
                     <Filter className="w-3.5 h-3.5" /> Clear all column filters
                   </button>
                 )}
+              </div>
+            )}
+
+            {openMenu.id === 'chart' && (
+              <div className="flex flex-col gap-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1">
+                  Insert to Side Panel
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(['bar', 'line', 'pie', 'scatter'] as const).map((t) => (
+                    <button
+                      key={`panel-${t}`}
+                      type="button"
+                      onClick={() => {
+                        handleAddChartFromSelection(t, 'panel');
+                        setOpenMenu(null);
+                      }}
+                      className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:border-[var(--accent)] text-[11.5px] font-medium capitalize inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <PanelRight className="w-3 h-3 opacity-70" /> {t}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] px-1 pt-1 border-t border-[var(--border-subtle)]">
+                  Insert on Workspace (Floating)
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(['bar', 'line', 'pie', 'scatter'] as const).map((t) => (
+                    <button
+                      key={`ws-${t}`}
+                      type="button"
+                      onClick={() => {
+                        handleAddChartFromSelection(t, 'workspace');
+                        setOpenMenu(null);
+                      }}
+                      className="h-7 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 hover:bg-[var(--accent-soft)] text-[var(--accent)] text-[11.5px] font-medium capitalize inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Maximize2 className="w-3 h-3 opacity-80" /> {t}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[10px] text-[var(--text-faint)] px-1 leading-snug">
+                  Works with dragged ranges and Ctrl+Click / Multi-selected cells.
+                </div>
               </div>
             )}
 
@@ -4634,7 +4786,7 @@ export function ExcelWorkspaceView({
       )}
 
       {/* Spreadsheet Grid + Optional Live Charts Side Panel */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row min-w-0 overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row min-w-0 overflow-hidden">
       <div
         ref={gridContainerRef}
         tabIndex={0}
@@ -5215,240 +5367,413 @@ export function ExcelWorkspaceView({
         </table>
       </div>
 
-      {/* Live Embedded Range Charts Side Panel */}
-      {(chartsPanelOpen || (sheet.charts?.length || 0) > 0) && (
-        <aside
-          className={`border-t lg:border-t-0 lg:border-l border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-col shrink-0 overflow-hidden transition-all ${
-            chartsPanelOpen ? 'h-64 lg:h-auto lg:w-[320px] xl:w-[360px]' : 'h-8 lg:h-auto lg:w-9'
-          }`}
-        >
-          {!chartsPanelOpen ? (
-            <button
-              type="button"
-              onClick={() => setChartsPanelOpen(true)}
-              className="w-full h-full flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer lg:flex-col"
-              title="Open embedded charts panel"
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span className="lg:[writing-mode:vertical-rl]">Charts ({sheet.charts?.length || 0})</span>
-            </button>
-          ) : (
-            <>
-              <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                  <BarChart3 className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>Charts ({sheet.charts?.length || 0})</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleAddChartFromSelection('bar')}
-                    className="h-6 px-2 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-semibold hover:opacity-90 cursor-pointer"
-                    title="Add chart from currently selected range"
-                  >
-                    + Range
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChartsPanelOpen(false)}
-                    className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
-                    title="Collapse charts panel"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                {(sheet.charts || []).length === 0 ? (
-                  <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
-                    Select a range of labels and numbers on the grid, then click <strong>+ Range</strong> to drop a live updating chart here.
-                  </p>
-                ) : (
-                  (sheet.charts || []).map((cht) => {
-                    const rStart = Math.max(0, Math.min(cht.r1, cht.r2));
-                    const rEnd = Math.min(rows.length - 1, Math.max(cht.r1, cht.r2));
-                    const cStart = Math.max(0, Math.min(cht.c1, cht.c2));
-                    const cEnd = Math.min(cols.length - 1, Math.max(cht.c1, cht.c2));
-                    const multiCol = cEnd > cStart;
-                    const pts: Array<{ label: string; value: number; xVal: number }> = [];
-                    for (let r = rStart; r <= rEnd; r += 1) {
-                      const row = rows[r];
-                      if (!row) continue;
-                      const lblRaw = evalCache.get(cellKey(row.id, cols[cStart].id)) ?? row.cells[cols[cStart].id] ?? `R${r + 1}`;
-                      const vRaw = evalCache.get(cellKey(row.id, cols[cEnd].id)) ?? row.cells[cols[cEnd].id] ?? 0;
-                      const vNum = parseNumeric(vRaw) ?? 0;
-                      const xNum = multiCol ? parseNumeric(lblRaw) ?? pts.length + 1 : pts.length + 1;
-                      pts.push({ label: String(lblRaw || `R${r + 1}`).slice(0, 14), value: vNum, xVal: xNum });
+      {/* Shared Chart Series + Floating Workspace Overlay & Side Panel */}
+      {(() => {
+        const allCharts = sheet.charts || [];
+        const panelCharts = allCharts.filter((c) => c.placement !== 'workspace');
+        const workspaceCharts = allCharts.filter((c) => c.placement === 'workspace');
+        const palette = ['#2563eb', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#f97316'];
+
+        const computeSeries = (cht: EmbeddedChartDef) => {
+          const pts: Array<{ label: string; value: number; xVal: number }> = [];
+          let sourceBadge = '';
+          if (cht.cells && cht.cells.length > 0) {
+            const validCells = cht.cells.filter((pt) => rows[pt.r] && cols[pt.c]);
+            const byRow = new Map<number, number[]>();
+            const uniqueCols = Array.from(new Set(validCells.map((pt) => pt.c))).sort((a, b) => a - b);
+            validCells.forEach((pt) => {
+              const list = byRow.get(pt.r) || [];
+              list.push(pt.c);
+              byRow.set(pt.r, list);
+            });
+            const rowEntries = Array.from(byRow.entries()).sort((a, b) => a[0] - b[0]);
+            const allRowsPaired = uniqueCols.length >= 2 && rowEntries.every(([, cs]) => cs.length >= 2);
+            if (allRowsPaired) {
+              const lblC = uniqueCols[0];
+              const valC = uniqueCols[uniqueCols.length - 1];
+              rowEntries.forEach(([r]) => {
+                const row = rows[r];
+                if (!row || !cols[lblC] || !cols[valC]) return;
+                const lblRaw = evalCache.get(cellKey(row.id, cols[lblC].id)) ?? row.cells[cols[lblC].id] ?? `R${r + 1}`;
+                const vRaw = evalCache.get(cellKey(row.id, cols[valC].id)) ?? row.cells[cols[valC].id] ?? 0;
+                const vNum = parseNumeric(vRaw) ?? 0;
+                const xNum = parseNumeric(lblRaw) ?? pts.length + 1;
+                pts.push({ label: String(lblRaw || `R${r + 1}`).slice(0, 14), value: vNum, xVal: xNum });
+              });
+            } else {
+              const sorted = [...validCells].sort((a, b) => a.r - b.r || a.c - b.c);
+              sorted.forEach((pt, idx) => {
+                const row = rows[pt.r];
+                const col = cols[pt.c];
+                if (!row || !col) return;
+                const vRaw = evalCache.get(cellKey(row.id, col.id)) ?? row.cells[col.id] ?? '';
+                const vNum = parseNumeric(vRaw);
+                if (vNum === null) return;
+                const firstCol = cols[0];
+                const rowLbl =
+                  pt.c !== 0 && firstCol
+                    ? String(evalCache.get(cellKey(row.id, firstCol.id)) ?? row.cells[firstCol.id] ?? '').trim()
+                    : '';
+                const lbl = rowLbl || `${colIndexToLetter(pt.c)}${pt.r + 1}`;
+                pts.push({ label: lbl.slice(0, 14), value: vNum, xVal: idx + 1 });
+              });
+            }
+            sourceBadge = `${validCells.length} multi-selected cells`;
+          } else {
+            const rStart = Math.max(0, Math.min(cht.r1, cht.r2));
+            const rEnd = Math.min(rows.length - 1, Math.max(cht.r1, cht.r2));
+            const cStart = Math.max(0, Math.min(cht.c1, cht.c2));
+            const cEnd = Math.min(cols.length - 1, Math.max(cht.c1, cht.c2));
+            const multiCol = cEnd > cStart;
+            for (let r = rStart; r <= rEnd; r += 1) {
+              const row = rows[r];
+              if (!row) continue;
+              const lblRaw = evalCache.get(cellKey(row.id, cols[cStart].id)) ?? row.cells[cols[cStart].id] ?? `R${r + 1}`;
+              const vRaw = evalCache.get(cellKey(row.id, cols[cEnd].id)) ?? row.cells[cols[cEnd].id] ?? 0;
+              const vNum = parseNumeric(vRaw) ?? 0;
+              const xNum = multiCol ? parseNumeric(lblRaw) ?? pts.length + 1 : pts.length + 1;
+              pts.push({ label: String(lblRaw || `R${r + 1}`).slice(0, 14), value: vNum, xVal: xNum });
+            }
+            sourceBadge = `${colIndexToLetter(cStart)}${rStart + 1}:${colIndexToLetter(cEnd)}${rEnd + 1}`;
+          }
+          return { pts, sourceBadge };
+        };
+
+        const renderChartCard = (cht: EmbeddedChartDef, isFloating: boolean) => {
+          const { pts, sourceBadge } = computeSeries(cht);
+          const maxV = Math.max(1, ...pts.map((p) => Math.abs(p.value)));
+          const totalV = pts.reduce((a, b) => a + Math.max(0, b.value), 0) || 1;
+          return (
+            <div
+              key={cht.id}
+              style={
+                isFloating
+                  ? {
+                      left: cht.x ?? 24,
+                      top: cht.y ?? 24,
+                      width: cht.w ?? 320,
+                      height: cht.h ?? 220,
                     }
-                    const maxV = Math.max(1, ...pts.map((p) => Math.abs(p.value)));
-                    const totalV = pts.reduce((a, b) => a + Math.max(0, b.value), 0) || 1;
-                    const palette = ['#2563eb', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#f97316'];
-                    return (
-                      <div key={cht.id} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={cht.title}
-                            onChange={(e) =>
-                              updateActiveSheet((s) => ({
-                                ...s,
-                                charts: (s.charts || []).map((c) => (c.id === cht.id ? { ...c, title: e.target.value } : c)),
-                              }), false)
+                  : undefined
+              }
+              className={
+                isFloating
+                  ? 'absolute z-30 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/95 backdrop-blur-xs shadow-2xl p-2.5 flex flex-col gap-1.5 overflow-hidden select-none'
+                  : 'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2'
+              }
+            >
+              <div
+                onPointerDown={
+                  isFloating
+                    ? (e) => {
+                        const target = e.target as HTMLElement;
+                        if (target.closest('input, select, button')) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setChartDrag({
+                          chartId: cht.id,
+                          mode: 'move',
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          origX: cht.x ?? 24,
+                          origY: cht.y ?? 24,
+                          origW: cht.w ?? 320,
+                          origH: cht.h ?? 220,
+                        });
+                      }
+                    : undefined
+                }
+                className={`flex items-center gap-1 shrink-0 ${isFloating ? 'cursor-grab active:cursor-grabbing' : ''}`}
+              >
+                {isFloating && (
+                  <GripHorizontal className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0" />
+                )}
+                <input
+                  type="text"
+                  value={cht.title}
+                  onChange={(e) =>
+                    updateActiveSheet(
+                      (s) => ({
+                        ...s,
+                        charts: (s.charts || []).map((c) => (c.id === cht.id ? { ...c, title: e.target.value } : c)),
+                      }),
+                      false
+                    )
+                  }
+                  className="flex-1 min-w-0 bg-transparent text-[12px] font-semibold text-[var(--text-primary)] outline-none border-b border-transparent focus:border-[var(--accent)]"
+                />
+                <select
+                  value={cht.type}
+                  onChange={(e) =>
+                    updateActiveSheet((s) => ({
+                      ...s,
+                      charts: (s.charts || []).map((c) =>
+                        c.id === cht.id ? { ...c, type: e.target.value as EmbeddedChartDef['type'] } : c
+                      ),
+                    }))
+                  }
+                  className="h-6 px-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[10.5px] outline-none cursor-pointer"
+                >
+                  <option value="bar">Bar</option>
+                  <option value="line">Line</option>
+                  <option value="pie">Pie</option>
+                  <option value="scatter">Scatter</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPlacement = isFloating ? 'panel' : 'workspace';
+                    updateActiveSheet((s) => ({
+                      ...s,
+                      charts: (s.charts || []).map((c) =>
+                        c.id === cht.id
+                          ? {
+                              ...c,
+                              placement: nextPlacement,
+                              x: c.x ?? 24,
+                              y: c.y ?? 24,
+                              w: c.w ?? 320,
+                              h: c.h ?? 220,
                             }
-                            className="flex-1 min-w-0 bg-transparent text-[12px] font-semibold text-[var(--text-primary)] outline-none border-b border-transparent focus:border-[var(--accent)]"
+                          : c
+                      ),
+                    }));
+                    if (nextPlacement === 'panel') setChartsPanelOpen(true);
+                  }}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer"
+                  title={isFloating ? 'Dock chart in side panel' : 'Float chart onto workspace'}
+                >
+                  {isFloating ? <PanelRight className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateActiveSheet((s) => ({
+                      ...s,
+                      charts: (s.charts || []).filter((c) => c.id !== cht.id),
+                    }))
+                  }
+                  className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer"
+                  title="Remove chart"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="text-[10px] font-mono text-[var(--text-faint)] shrink-0 truncate">
+                {sourceBadge} · {pts.length} pts
+              </div>
+              <div className={isFloating ? 'flex-1 min-h-0 flex items-center justify-center' : ''}>
+                {pts.length === 0 ? (
+                  <div className="h-28 flex items-center justify-center text-[11px] text-[var(--text-faint)]">
+                    No numeric data
+                  </div>
+                ) : cht.type === 'bar' ? (
+                  <svg viewBox="0 0 260 120" className={isFloating ? 'w-full h-full' : 'w-full h-32'}>
+                    {pts.slice(0, 16).map((p, i) => {
+                      const count = Math.min(pts.length, 16);
+                      const bw = Math.max(6, 236 / count - 4);
+                      const x = 14 + i * (236 / count);
+                      const bh = Math.max(2, (Math.max(0, p.value) / maxV) * 86);
+                      const y = 96 - bh;
+                      return (
+                        <g key={i}>
+                          <rect x={x} y={y} width={bw} height={bh} rx="2" fill={palette[i % palette.length]}>
+                            <title>{`${p.label}: ${p.value}`}</title>
+                          </rect>
+                          {count <= 8 && (
+                            <text x={x + bw / 2} y={110} fontSize="8" textAnchor="middle" fill="var(--text-muted)">
+                              {p.label.slice(0, 6)}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </svg>
+                ) : cht.type === 'line' ? (
+                  <svg viewBox="0 0 260 120" className={isFloating ? 'w-full h-full' : 'w-full h-32'}>
+                    {(() => {
+                      const linePts = pts.map((p, i) => {
+                        const x = pts.length === 1 ? 130 : 14 + (i / (pts.length - 1)) * 232;
+                        const y = 96 - (Math.max(0, p.value) / maxV) * 82;
+                        return { x, y, p };
+                      });
+                      return (
+                        <>
+                          <polyline
+                            fill="none"
+                            stroke="var(--accent)"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={linePts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
                           />
-                          <select
-                            value={cht.type}
-                            onChange={(e) =>
-                              updateActiveSheet((s) => ({
-                                ...s,
-                                charts: (s.charts || []).map((c) =>
-                                  c.id === cht.id ? { ...c, type: e.target.value as EmbeddedChartDef['type'] } : c
-                                ),
-                              }))
-                            }
-                            className="h-6 px-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[10.5px] outline-none cursor-pointer"
-                          >
-                            <option value="bar">Bar</option>
-                            <option value="line">Line</option>
-                            <option value="pie">Pie</option>
-                            <option value="scatter">Scatter</option>
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateActiveSheet((s) => ({
-                                ...s,
-                                charts: (s.charts || []).filter((c) => c.id !== cht.id),
-                              }))
-                            }
-                            className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--text-faint)] hover:text-[var(--danger)] cursor-pointer"
-                            title="Remove chart"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
+                          {linePts.map((pt, i) => (
+                            <circle key={i} cx={pt.x} cy={pt.y} r="3" fill="var(--accent)">
+                              <title>{`${pt.p.label}: ${pt.p.value}`}</title>
+                            </circle>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </svg>
+                ) : cht.type === 'pie' ? (
+                  <div className="flex items-center gap-2 w-full h-full">
+                    <svg viewBox="0 0 110 110" className={isFloating ? 'h-full max-w-[55%] shrink-0' : 'w-28 h-28 shrink-0'}>
+                      {(() => {
+                        let acc = 0;
+                        const cx = 55;
+                        const cy = 55;
+                        const r = 46;
+                        return pts.slice(0, 10).map((p, i) => {
+                          const frac = Math.max(0, p.value) / totalV;
+                          if (frac <= 0) return null;
+                          const a1 = acc * Math.PI * 2 - Math.PI / 2;
+                          acc += frac;
+                          const a2 = acc * Math.PI * 2 - Math.PI / 2;
+                          const x1 = cx + Math.cos(a1) * r;
+                          const y1 = cy + Math.sin(a1) * r;
+                          const x2 = cx + Math.cos(a2) * r;
+                          const y2 = cy + Math.sin(a2) * r;
+                          const large = frac > 0.5 ? 1 : 0;
+                          const d =
+                            frac >= 0.999
+                              ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
+                              : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
+                          return (
+                            <path key={i} d={d} fill={palette[i % palette.length]} stroke="var(--bg-canvas)" strokeWidth="1">
+                              <title>{`${p.label}: ${p.value} (${(frac * 100).toFixed(1)}%)`}</title>
+                            </path>
+                          );
+                        });
+                      })()}
+                    </svg>
+                    <div className="min-w-0 flex-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
+                      {pts.slice(0, 8).map((p, i) => (
+                        <div key={i} className="flex items-center gap-1 min-w-0">
+                          <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: palette[i % palette.length] }} />
+                          <span className="truncate text-[var(--text-secondary)]">{p.label}</span>
                         </div>
-                        <div className="text-[10px] font-mono text-[var(--text-faint)]">
-                          {colIndexToLetter(cStart)}{rStart + 1}:{colIndexToLetter(cEnd)}{rEnd + 1} · {pts.length} pts
-                        </div>
-                        {pts.length === 0 ? (
-                          <div className="h-28 flex items-center justify-center text-[11px] text-[var(--text-faint)]">No numeric data</div>
-                        ) : cht.type === 'bar' ? (
-                          <svg viewBox="0 0 260 120" className="w-full h-32">
-                            {pts.slice(0, 16).map((p, i) => {
-                              const count = Math.min(pts.length, 16);
-                              const bw = Math.max(6, (236 / count) - 4);
-                              const x = 14 + i * (236 / count);
-                              const bh = Math.max(2, (Math.max(0, p.value) / maxV) * 86);
-                              const y = 96 - bh;
-                              return (
-                                <g key={i}>
-                                  <rect x={x} y={y} width={bw} height={bh} rx="2" fill={palette[i % palette.length]}>
-                                    <title>{`${p.label}: ${p.value}`}</title>
-                                  </rect>
-                                  {count <= 8 && (
-                                    <text x={x + bw / 2} y={110} fontSize="8" textAnchor="middle" fill="var(--text-muted)">
-                                      {p.label.slice(0, 6)}
-                                    </text>
-                                  )}
-                                </g>
-                              );
-                            })}
-                          </svg>
-                        ) : cht.type === 'line' ? (
-                          <svg viewBox="0 0 260 120" className="w-full h-32">
-                            {(() => {
-                              const linePts = pts.map((p, i) => {
-                                const x = pts.length === 1 ? 130 : 14 + (i / (pts.length - 1)) * 232;
-                                const y = 96 - (Math.max(0, p.value) / maxV) * 82;
-                                return { x, y, p };
-                              });
-                              return (
-                                <>
-                                  <polyline
-                                    fill="none"
-                                    stroke="var(--accent)"
-                                    strokeWidth="2.2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    points={linePts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
-                                  />
-                                  {linePts.map((pt, i) => (
-                                    <circle key={i} cx={pt.x} cy={pt.y} r="3" fill="var(--accent)">
-                                      <title>{`${pt.p.label}: ${pt.p.value}`}</title>
-                                    </circle>
-                                  ))}
-                                </>
-                              );
-                            })()}
-                          </svg>
-                        ) : cht.type === 'pie' ? (
-                          <div className="flex items-center gap-2">
-                            <svg viewBox="0 0 110 110" className="w-28 h-28 shrink-0">
-                              {(() => {
-                                let acc = 0;
-                                const cx = 55;
-                                const cy = 55;
-                                const r = 46;
-                                return pts.slice(0, 10).map((p, i) => {
-                                  const frac = Math.max(0, p.value) / totalV;
-                                  if (frac <= 0) return null;
-                                  const a1 = acc * Math.PI * 2 - Math.PI / 2;
-                                  acc += frac;
-                                  const a2 = acc * Math.PI * 2 - Math.PI / 2;
-                                  const x1 = cx + Math.cos(a1) * r;
-                                  const y1 = cy + Math.sin(a1) * r;
-                                  const x2 = cx + Math.cos(a2) * r;
-                                  const y2 = cy + Math.sin(a2) * r;
-                                  const large = frac > 0.5 ? 1 : 0;
-                                  const d = frac >= 0.999
-                                    ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
-                                    : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
-                                  return (
-                                    <path key={i} d={d} fill={palette[i % palette.length]} stroke="var(--bg-canvas)" strokeWidth="1">
-                                      <title>{`${p.label}: ${p.value} (${(frac * 100).toFixed(1)}%)`}</title>
-                                    </path>
-                                  );
-                                });
-                              })()}
-                            </svg>
-                            <div className="min-w-0 flex-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
-                              {pts.slice(0, 8).map((p, i) => (
-                                <div key={i} className="flex items-center gap-1 min-w-0">
-                                  <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: palette[i % palette.length] }} />
-                                  <span className="truncate text-[var(--text-secondary)]">{p.label}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ) : (
-                          <svg viewBox="0 0 260 120" className="w-full h-32">
-                            {(() => {
-                              const xs = pts.map((p) => p.xVal);
-                              const minX = Math.min(...xs);
-                              const maxX = Math.max(...xs);
-                              const spanX = maxX - minX || 1;
-                              return pts.map((p, i) => {
-                                const x = 18 + ((p.xVal - minX) / spanX) * 224;
-                                const y = 96 - (Math.max(0, p.value) / maxV) * 80;
-                                return (
-                                  <circle key={i} cx={x} cy={y} r="4" fill={palette[i % palette.length]} opacity="0.85">
-                                    <title>{`${p.label}: (${p.xVal}, ${p.value})`}</title>
-                                  </circle>
-                                );
-                              });
-                            })()}
-                          </svg>
-                        )}
-                      </div>
-                    );
-                  })
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <svg viewBox="0 0 260 120" className={isFloating ? 'w-full h-full' : 'w-full h-32'}>
+                    {(() => {
+                      const xs = pts.map((p) => p.xVal);
+                      const minX = Math.min(...xs);
+                      const maxX = Math.max(...xs);
+                      const spanX = maxX - minX || 1;
+                      return pts.map((p, i) => {
+                        const x = 18 + ((p.xVal - minX) / spanX) * 224;
+                        const y = 96 - (Math.max(0, p.value) / maxV) * 80;
+                        return (
+                          <circle key={i} cx={x} cy={y} r="4" fill={palette[i % palette.length]} opacity="0.85">
+                            <title>{`${p.label}: (${p.xVal}, ${p.value})`}</title>
+                          </circle>
+                        );
+                      });
+                    })()}
+                  </svg>
                 )}
               </div>
-            </>
-          )}
-        </aside>
-      )}
+              {isFloating && (
+                <div
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setChartDrag({
+                      chartId: cht.id,
+                      mode: 'resize',
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: cht.x ?? 24,
+                      origY: cht.y ?? 24,
+                      origW: cht.w ?? 320,
+                      origH: cht.h ?? 220,
+                    });
+                  }}
+                  title="Drag to resize chart"
+                  className="absolute right-0.5 bottom-0.5 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 text-[var(--text-faint)] hover:text-[var(--accent)] touch-none"
+                >
+                  <svg viewBox="0 0 10 10" className="w-2.5 h-2.5">
+                    <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </div>
+              )}
+            </div>
+          );
+        };
+
+        return (
+          <>
+            {workspaceCharts.map((cht) => renderChartCard(cht, true))}
+
+            {(chartsPanelOpen || panelCharts.length > 0) && (
+              <aside
+                className={`border-t lg:border-t-0 lg:border-l border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-col shrink-0 overflow-hidden transition-all ${
+                  chartsPanelOpen ? 'h-64 lg:h-auto lg:w-[320px] xl:w-[360px]' : 'h-8 lg:h-auto lg:w-9'
+                }`}
+              >
+                {!chartsPanelOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => setChartsPanelOpen(true)}
+                    className="w-full h-full flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer lg:flex-col"
+                    title="Open embedded charts panel"
+                  >
+                    <BarChart3 className="w-4 h-4 shrink-0" />
+                    <span className="lg:[writing-mode:vertical-rl]">Charts ({panelCharts.length})</span>
+                  </button>
+                ) : (
+                  <>
+                    <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                        <BarChart3 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>Charts ({panelCharts.length})</span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleAddChartFromSelection('bar', 'panel')}
+                          className="h-6 px-2 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10.5px] font-semibold hover:opacity-90 cursor-pointer"
+                          title="Add chart from range or multi-selected cells"
+                        >
+                          + Panel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddChartFromSelection('bar', 'workspace')}
+                          className="h-6 px-2 rounded border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[10.5px] font-semibold cursor-pointer"
+                          title="Insert floating chart onto the workspace canvas"
+                        >
+                          + Sheet
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChartsPanelOpen(false)}
+                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
+                          title="Collapse charts panel"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                      {panelCharts.length === 0 ? (
+                        <p className="text-[12px] text-[var(--text-muted)] leading-relaxed">
+                          Drag a range or <strong>Ctrl+Click</strong> multiple cells, then click <strong>+ Panel</strong> to dock here or <strong>+ Sheet</strong> to float directly on the workspace.
+                        </p>
+                      ) : (
+                        panelCharts.map((cht) => renderChartCard(cht, false))
+                      )}
+                    </div>
+                  </>
+                )}
+              </aside>
+            )}
+          </>
+        );
+      })()}
       </div>
 
       {/* Bottom Sheet Tabs + Live Selection Stats Bar (single scrollable row on mobile) */}
@@ -5789,10 +6114,17 @@ export function ExcelWorkspaceView({
             </button>
             <button
               type="button"
-              onClick={() => { handleAddChartFromSelection('bar'); setContextMenu(null); }}
+              onClick={() => { handleAddChartFromSelection('bar', 'panel'); setContextMenu(null); }}
               className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
             >
-              <BarChart3 className="w-3.5 h-3.5" /> Chart selected range
+              <PanelRight className="w-3.5 h-3.5" /> Chart selection → Side panel
+            </button>
+            <button
+              type="button"
+              onClick={() => { handleAddChartFromSelection('bar', 'workspace'); setContextMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" /> Chart selection → Workspace
             </button>
             <div className="my-1 border-t border-[var(--border-subtle)]" />
             {activeCol && (
