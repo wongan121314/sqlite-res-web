@@ -31,14 +31,18 @@ import {
   FlowWorkflow,
   buildStarterTemplates,
   fkUid,
+  getTriggerPayloadVars,
 } from './types';
 import { BlockIcon } from './BlockIcon';
 import {
+  PendingConfirmPrompt,
   PendingInputPrompt,
   RunResult,
   RunnerState,
   createRunner,
+  evalCondition,
   runUntilPauseOrEnd,
+  submitRunnerConfirm,
   submitRunnerInput,
 } from './evaluator';
 
@@ -63,14 +67,24 @@ export function QuickInsertSheet({
     return () => window.clearTimeout(t);
   }, []);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<FlowCategory, number> = { actions: 0, logic: 0, data: 0, tools: 0 };
+    BLOCK_CATALOG.forEach((m) => {
+      counts[m.category] += 1;
+    });
+    return counts;
+  }, []);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (q) {
+      if (q === 'branching') return BLOCK_CATALOG.filter((m) => m.branching);
       return BLOCK_CATALOG.filter(
         (m) =>
           m.label.toLowerCase().includes(q) ||
           m.description.toLowerCase().includes(q) ||
-          m.category.toLowerCase().includes(q)
+          m.category.toLowerCase().includes(q) ||
+          m.type.toLowerCase().includes(q)
       );
     }
     return BLOCK_CATALOG.filter((m) => m.category === category);
@@ -124,13 +138,32 @@ export function QuickInsertSheet({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search all 22 blocks..."
+              placeholder={`Search all ${BLOCK_CATALOG.length} blocks (e.g. loop, math, regex, confirm)...`}
               className={`w-full h-11 pl-9 pr-3 rounded-xl border text-[13.5px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
                 isDark
                   ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-500'
                   : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
               }`}
             />
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {['branching', 'loop', 'math', 'text', 'list', 'validate'].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => setSearch(search.toLowerCase() === chip ? '' : chip)}
+                className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold capitalize shrink-0 cursor-pointer ${
+                  search.toLowerCase() === chip
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : isDark
+                      ? 'border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {chip}
+              </button>
+            ))}
           </div>
 
           {!search.trim() && (
@@ -143,7 +176,7 @@ export function QuickInsertSheet({
                     key={cat}
                     type="button"
                     onClick={() => setCategory(cat)}
-                    className={`h-10 rounded-xl border text-[12px] font-semibold transition-colors cursor-pointer ${
+                    className={`h-10 rounded-xl border text-[11.5px] font-semibold transition-colors cursor-pointer ${
                       active
                         ? th.tabActive
                         : isDark
@@ -151,7 +184,7 @@ export function QuickInsertSheet({
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    {th.label}
+                    {th.label} <span className="opacity-75 font-mono text-[10.5px]">{categoryCounts[cat]}</span>
                   </button>
                 );
               })}
@@ -213,8 +246,16 @@ const OP_OPTIONS = [
   ['<=', '<= less or equal'],
   ['contains', 'contains'],
   ['not_contains', 'does not contain'],
+  ['starts_with', 'starts with'],
+  ['ends_with', 'ends with'],
+  ['matches_regex', 'matches regex'],
+  ['in_list', 'is in list (a, b)'],
+  ['not_in_list', 'not in list (a, b)'],
   ['empty', 'is empty'],
   ['not_empty', 'is not empty'],
+  ['is_true', 'is true'],
+  ['is_false', 'is false'],
+  ['is_number', 'is number'],
 ];
 
 const CONFIG_LABELS: Record<string, string> = {
@@ -228,28 +269,54 @@ const CONFIG_LABELS: Record<string, string> = {
   saveAs: 'Save result as variable',
   text: 'Text',
   event: 'Event Name',
+  eventName: 'Event Name to Emit',
+  payload: 'Event Payload',
   detail: 'Detail',
   duration: 'Duration',
   unit: 'Unit',
   left: 'Left value',
   op: 'Operator',
   right: 'Right value',
+  left2: 'Second left value',
+  op2: 'Second operator',
+  right2: 'Second right value',
+  logicOp: 'Combine with',
   value: 'Value',
+  extra: 'Extra parameter (decimals / min,max / min len)',
   count: 'Repeat count (max 25)',
+  maxIter: 'Max iterations (safety cap, max 25)',
   indexVar: 'Loop index variable',
+  itemVar: 'Current item variable',
+  errorVar: 'Save error message as',
+  loopAction: 'Loop control action',
+  resultName: 'Return variable name',
   reason: 'Stop reason',
   prompt: 'Prompt shown to user',
   varName: 'Variable name',
   inputType: 'Input type',
   defaultValue: 'Default value',
   mode: 'Transform mode',
-  listVar: 'List variable name',
+  mathFn: 'Math function',
+  textFn: 'Text function',
+  listFn: 'List function',
+  arg1: 'Argument 1 (search / sep / start / index)',
+  arg2: 'Argument 2 (replace / end / pad)',
+  listVar: 'List variable or comma-separated values',
   item: 'Item to append',
   template: 'JSON template',
+  pattern: 'Regex pattern',
+  dateValue: 'Base date (blank = today)',
+  amount: 'Amount (or 2nd date for diff_days)',
+  dateUnit: 'Date operation / unit',
+  source: 'JSON object or key=value pairs',
+  key: 'Lookup key',
+  fallback: 'Fallback value if missing',
   prefix: 'ID prefix',
   format: 'Format',
   min: 'Min',
   max: 'Max',
+  encodeMode: 'Encode / Decode mode',
+  validateKind: 'Validation rule',
 };
 
 export function NodeInspectorSheet({
@@ -391,25 +458,44 @@ export function NodeInspectorSheet({
           {configKeys.map((key) => {
             const val = config[key] ?? '';
             const labelText = CONFIG_LABELS[key] || key;
-            const isOp = key === 'op' && (block.type === 'if_else' || block.type === 'compare');
+            const isOp =
+              (key === 'op' &&
+                ['if_else', 'compare', 'while_loop', 'multi_condition'].includes(block.type)) ||
+              (key === 'op2' && block.type === 'multi_condition');
+            const isLogicOp = key === 'logicOp' && block.type === 'multi_condition';
+            const isLoopAction = key === 'loopAction' && block.type === 'break_continue';
             const isMathOp = key === 'op' && block.type === 'math_calc';
+            const isMathFn = key === 'mathFn' && block.type === 'advanced_math';
+            const isTextFn = key === 'textFn' && block.type === 'string_ops';
+            const isListFn = key === 'listFn' && block.type === 'list_ops';
+            const isDateUnit = key === 'dateUnit' && block.type === 'date_calc';
+            const isEncodeMode = key === 'encodeMode' && block.type === 'hash_encode';
+            const isValidateKind = key === 'validateKind' && block.type === 'validate_value';
             const isMethod = key === 'method' && block.type === 'http_request';
             const isUnit = key === 'unit' && block.type === 'delay';
             const isFormat = key === 'format' && block.type === 'timestamp';
             const isMode = key === 'mode' && block.type === 'format_text';
             const isInputType = key === 'inputType' && block.type === 'user_input';
+            const isSelect =
+              isOp ||
+              isLogicOp ||
+              isLoopAction ||
+              isMathOp ||
+              isMathFn ||
+              isTextFn ||
+              isListFn ||
+              isDateUnit ||
+              isEncodeMode ||
+              isValidateKind ||
+              isMethod ||
+              isUnit ||
+              isFormat ||
+              isMode ||
+              isInputType;
             const showVarChips =
               upstreamVars.length > 0 &&
-              !isOp &&
-              !isMathOp &&
-              !isMethod &&
-              !isUnit &&
-              !isFormat &&
-              !isMode &&
-              !isInputType &&
-              key !== 'varName' &&
-              key !== 'saveAs' &&
-              key !== 'indexVar';
+              !isSelect &&
+              !['varName', 'saveAs', 'indexVar', 'itemVar', 'errorVar', 'resultName'].includes(key);
 
             return (
               <div key={key} className="space-y-1.5">
@@ -417,7 +503,7 @@ export function NodeInspectorSheet({
                   {labelText}
                 </label>
                 {showVarChips && (
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
                     {upstreamVars.map((v) => (
                       <button
                         key={v}
@@ -442,6 +528,17 @@ export function NodeInspectorSheet({
                       </option>
                     ))}
                   </select>
+                ) : isLogicOp ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="AND">AND (both must be true)</option>
+                    <option value="OR">OR (either can be true)</option>
+                    <option value="XOR">XOR (only one true)</option>
+                  </select>
+                ) : isLoopAction ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="break">Break (exit loop immediately)</option>
+                    <option value="continue">Continue (skip to next iteration)</option>
+                  </select>
                 ) : isMathOp ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
                     <option value="+">+ Add</option>
@@ -450,6 +547,69 @@ export function NodeInspectorSheet({
                     <option value="/">÷ Divide</option>
                     <option value="%">% Modulo</option>
                     <option value="^">^ Power</option>
+                  </select>
+                ) : isMathFn ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="round">Round (extra = decimals)</option>
+                    <option value="floor">Floor (round down)</option>
+                    <option value="ceil">Ceil (round up)</option>
+                    <option value="abs">Absolute value</option>
+                    <option value="sqrt">Square root</option>
+                    <option value="min">Min (list or extra)</option>
+                    <option value="max">Max (list or extra)</option>
+                    <option value="avg">Average (comma-separated)</option>
+                    <option value="clamp">Clamp (extra = min,max)</option>
+                  </select>
+                ) : isTextFn ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="replace">Replace (arg1 → arg2)</option>
+                    <option value="slice">Slice (arg1=start, arg2=end)</option>
+                    <option value="split_pick">Split &amp; Pick (arg1=sep, arg2=idx)</option>
+                    <option value="concat">Concat (text + arg1 + arg2)</option>
+                    <option value="pad_start">Pad Start (arg1=len, arg2=char)</option>
+                    <option value="slugify">Slugify (url-safe)</option>
+                    <option value="title_case">Title Case</option>
+                    <option value="contains_count">Count occurrences of arg1</option>
+                  </select>
+                ) : isListFn ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="length">Length (item count)</option>
+                    <option value="sort_asc">Sort A → Z / 0 → 9</option>
+                    <option value="sort_desc">Sort Z → A / 9 → 0</option>
+                    <option value="unique">Unique (deduplicate)</option>
+                    <option value="reverse">Reverse order</option>
+                    <option value="join">Join (arg1 = separator)</option>
+                    <option value="get_index">Get item at index (arg1)</option>
+                    <option value="remove_item">Remove matching item (arg1)</option>
+                    <option value="sum">Sum numbers</option>
+                    <option value="avg">Average numbers</option>
+                  </select>
+                ) : isDateUnit ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="days">Days (+/−)</option>
+                    <option value="hours">Hours (+/−)</option>
+                    <option value="months">Months (+/−)</option>
+                    <option value="years">Years (+/−)</option>
+                    <option value="diff_days">Diff in days (amount = 2nd date)</option>
+                  </select>
+                ) : isEncodeMode ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="base64_encode">Base64 Encode</option>
+                    <option value="base64_decode">Base64 Decode</option>
+                    <option value="url_encode">URL Encode</option>
+                    <option value="url_decode">URL Decode</option>
+                    <option value="json_escape">JSON Escape</option>
+                  </select>
+                ) : isValidateKind ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="email">Email address</option>
+                    <option value="url">URL (http/https)</option>
+                    <option value="number">Number</option>
+                    <option value="integer">Whole integer</option>
+                    <option value="phone">Phone number</option>
+                    <option value="date">Valid date</option>
+                    <option value="json">Valid JSON</option>
+                    <option value="min_length">Min length (extra = length)</option>
                   </select>
                 ) : isMethod ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
@@ -641,6 +801,7 @@ export function WorkflowsManagerModal({
   onRenameOrTrigger,
   onDelete,
   onExportJson,
+  onEditStartTrigger,
   onSwitchClassic,
 }: {
   workflows: FlowWorkflow[];
@@ -653,6 +814,7 @@ export function WorkflowsManagerModal({
   onRenameOrTrigger: (id: string, name: string, trigger: string) => void;
   onDelete: (id: string) => void;
   onExportJson: () => void;
+  onEditStartTrigger?: () => void;
   onSwitchClassic?: () => void;
 }) {
   const templates = useMemo(() => buildStarterTemplates(), []);
@@ -728,16 +890,32 @@ export function WorkflowsManagerModal({
                   }`}
                 />
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={onExportJson}
-                  className={`h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                    isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-700' : 'border-slate-300 text-slate-700 hover:bg-white'
-                  }`}
-                >
-                  <Download className="w-3.5 h-3.5" /> Export JSON
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onExportJson}
+                    className={`h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-700' : 'border-slate-300 text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export JSON
+                  </button>
+                  {onEditStartTrigger && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onEditStartTrigger();
+                      }}
+                      className={`h-9 px-3 rounded-lg border text-[12px] font-semibold cursor-pointer ${
+                        isDark ? 'border-amber-600/70 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50' : 'border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      Edit Start Trigger
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => onRenameOrTrigger(active.id, editName.trim() || active.name, editTrigger.trim() || 'Manual Run')}
@@ -878,11 +1056,82 @@ export function PreviewRunnerModal({
   onClose: () => void;
 }) {
   const runnerRef = useRef<RunnerState | null>(null);
+  const triggerVars = useMemo(
+    () => getTriggerPayloadVars(workflow.triggerConfig),
+    [workflow.triggerConfig]
+  );
+  const [seedVars, setSeedVars] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    const cfg = workflow.triggerConfig;
+    const vars = getTriggerPayloadVars(cfg);
+    vars.forEach((v) => {
+      if (v === 'event.type') init[v] = cfg?.eventType || 'manual';
+      else if (v === 'event.library') init[v] = cfg?.libraryName || 'Orders';
+      else if (v === 'event.field') init[v] = cfg?.fieldLabel || cfg?.fieldKey || 'status';
+      else if (v === 'event.recordId') init[v] = 'rec_1042';
+      else if (v === 'event.timestamp') init[v] = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      else if (v === 'event.user') init[v] = 'demo_user';
+      else if (v === 'event.value') init[v] = cfg?.filterValue || 'Approved';
+      else if (v === 'event.oldValue') init[v] = 'Pending';
+      else if (v === 'event.target') init[v] = cfg?.targetValue || 'Dashboard';
+      else if (v === 'event.count') init[v] = '12';
+      else if (v === 'event.status') init[v] = 'ok';
+      else init[v] = '';
+    });
+    return init;
+  });
+  const [showSeed, setShowSeed] = useState(workflow.triggerConfig?.mode === 'auto');
   const [result, setResult] = useState<RunResult | null>(null);
   const [inputVal, setInputVal] = useState('');
+  const [filterSkipped, setFilterSkipped] = useState(false);
 
-  const startRun = () => {
-    const st = createRunner(workflow.blocks);
+  const startRun = (customSeed?: Record<string, string>) => {
+    const seeds = customSeed ?? seedVars;
+    const cfg = workflow.triggerConfig;
+    // Simulate trigger enabled/filter check
+    if (cfg && cfg.mode === 'auto' && cfg.enabled === false) {
+      setFilterSkipped(true);
+      setResult({
+        status: 'stopped',
+        vars: { ...seeds },
+        outputs: ['Start trigger is currently Paused — enable it to run automatically.'],
+        trace: [
+          {
+            step: 1,
+            blockId: '__start__',
+            label: 'Start Trigger',
+            type: 'start',
+            status: 'skipped',
+            detail: 'Paused — event ignored',
+          },
+        ],
+      });
+      return;
+    }
+    if (cfg && cfg.mode === 'auto' && cfg.filterEnabled && cfg.filterOp) {
+      const ok = evalCondition(seeds['event.value'] ?? '', cfg.filterOp, cfg.filterValue ?? '', seeds);
+      if (!ok) {
+        setFilterSkipped(true);
+        setResult({
+          status: 'stopped',
+          vars: { ...seeds },
+          outputs: [`Event skipped: "${seeds['event.value'] ?? ''}" did not match ${cfg.filterOp} ${cfg.filterValue ?? ''}`],
+          trace: [
+            {
+              step: 1,
+              blockId: '__start__',
+              label: 'Start Filter',
+              type: 'start',
+              status: 'skipped',
+              detail: `Filter failed (${seeds['event.value'] ?? ''} ${cfg.filterOp} ${cfg.filterValue ?? ''})`,
+            },
+          ],
+        });
+        return;
+      }
+    }
+    setFilterSkipped(false);
+    const st = createRunner(workflow.blocks, seeds);
     runnerRef.current = st;
     const res = runUntilPauseOrEnd(st);
     setResult(res);
@@ -897,6 +1146,13 @@ export function PreviewRunnerModal({
   const handleSubmitInput = (prompt: PendingInputPrompt) => {
     if (!runnerRef.current) return;
     const res = submitRunnerInput(runnerRef.current, prompt, inputVal);
+    setResult(res);
+    setInputVal(res.pendingInput?.defaultValue || '');
+  };
+
+  const handleConfirm = (prompt: PendingConfirmPrompt, ok: boolean) => {
+    if (!runnerRef.current) return;
+    const res = submitRunnerConfirm(runnerRef.current, prompt, ok);
     setResult(res);
     setInputVal(res.pendingInput?.defaultValue || '');
   };
@@ -927,21 +1183,25 @@ export function PreviewRunnerModal({
               <div className={`text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                 {result?.status === 'paused_input'
                   ? 'Waiting for input…'
-                  : result?.status === 'stopped'
-                    ? 'Stopped early'
-                    : 'Finished'}
+                  : result?.status === 'paused_confirm'
+                    ? 'Waiting for confirmation…'
+                    : filterSkipped
+                      ? 'Skipped by trigger rule'
+                      : result?.status === 'stopped'
+                        ? 'Stopped / Returned'
+                        : 'Finished'}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={startRun}
+              onClick={() => startRun()}
               className={`h-9 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
                 isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
               }`}
             >
-              <RotateCcw className="w-3.5 h-3.5" /> Restart
+              <RotateCcw className="w-3.5 h-3.5" /> Run
             </button>
             <button
               type="button"
@@ -956,6 +1216,52 @@ export function PreviewRunnerModal({
         </div>
 
         <div className="p-4 overflow-y-auto space-y-4 flex-1">
+          {/* Simulated Start trigger payload editor */}
+          {triggerVars.length > 0 && (
+            <div className={`rounded-xl border overflow-hidden ${isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-slate-50'}`}>
+              <button
+                type="button"
+                onClick={() => setShowSeed((s) => !s)}
+                className="w-full px-3 py-2 flex items-center justify-between text-[11.5px] font-bold uppercase tracking-wider cursor-pointer"
+              >
+                <span className="truncate">
+                  Trigger Data ({workflow.trigger})
+                </span>
+                <span className="text-blue-500 normal-case font-semibold">
+                  {showSeed ? 'Hide' : 'Edit & test'}
+                </span>
+              </button>
+              {showSeed && (
+                <div className="px-3 pb-3 space-y-2 border-t border-slate-200 dark:border-slate-700 pt-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {triggerVars.map((k) => (
+                      <label key={k} className="block">
+                        <span className="block text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                          {k}
+                        </span>
+                        <input
+                          type="text"
+                          value={seedVars[k] ?? ''}
+                          onChange={(e) => setSeedVars((prev) => ({ ...prev, [k]: e.target.value }))}
+                          className={`w-full h-8 px-2 rounded-lg border font-mono text-[11.5px] outline-none ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                          }`}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => startRun(seedVars)}
+                    className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11.5px] font-bold cursor-pointer"
+                  >
+                    Re-run with this trigger data
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Interactive input prompt */}
           {result?.status === 'paused_input' && result.pendingInput && (
             <form
@@ -987,6 +1293,40 @@ export function PreviewRunnerModal({
                 Continue
               </button>
             </form>
+          )}
+
+          {/* Interactive confirm prompt */}
+          {result?.status === 'paused_confirm' && result.pendingConfirm && (
+            <div
+              className={`p-3.5 rounded-xl border-2 border-blue-500 space-y-3 ${
+                isDark ? 'bg-blue-950/30' : 'bg-blue-50'
+              }`}
+            >
+              <div>
+                <div className="text-[14px] font-bold">{result.pendingConfirm.title}</div>
+                <div className={`text-[13px] mt-1 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                  {result.pendingConfirm.message}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleConfirm(result.pendingConfirm!, false)}
+                  className={`h-11 rounded-xl border text-[13px] font-semibold cursor-pointer ${
+                    isDark ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Cancel (No)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirm(result.pendingConfirm!, true)}
+                  className="h-11 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[13px] font-semibold cursor-pointer"
+                >
+                  Confirm (Yes)
+                </button>
+              </div>
+            </div>
           )}
 
           {/* Outputs */}
@@ -1052,7 +1392,7 @@ export function PreviewRunnerModal({
                   >
                     {t.status === 'skipped' ? (
                       <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                    ) : t.status === 'stopped' ? (
+                    ) : t.status === 'stopped' || t.status === 'error' ? (
                       <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
                     ) : (
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />

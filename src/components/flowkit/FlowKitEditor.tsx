@@ -6,6 +6,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Check,
   ChevronDown,
@@ -28,16 +29,22 @@ import {
   UnfoldVertical,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
+import type { LibraryDef } from '../../types/database';
 import {
   BLOCK_META_MAP,
   CATEGORY_THEMES,
   FlowBlock,
   FlowBlockType,
   FlowWorkflow,
+  StartTriggerConfig,
   buildBlankWorkflow,
   createBlock,
+  formatTriggerSummary,
   getBlockSummary,
+  getDefaultTriggerConfig,
+  getTriggerPayloadVars,
 } from './types';
 import {
   InsertSlot,
@@ -64,6 +71,8 @@ import {
   QuickInsertSheet,
   WorkflowsManagerModal,
 } from './FlowKitSheets';
+import { StartTriggerSheet } from './StartTriggerSheet';
+import { WorkflowsHomeList } from './WorkflowsHomeList';
 
 const STORAGE_WORKFLOWS_KEY = 'fb_v2_flowkit_workflows_v1';
 const STORAGE_ACTIVE_KEY = 'fb_v2_flowkit_active_v1';
@@ -461,8 +470,10 @@ const TreeBlockRow = memo(function TreeBlockRow({
 /* Main FlowKitEditor Component                                               */
 /* -------------------------------------------------------------------------- */
 export function FlowKitEditor({
+  libraries = [],
   onSwitchClassic,
 }: {
+  libraries?: LibraryDef[];
   onSwitchClassic?: () => void;
 }) {
   const reducedMotion = usePrefersReducedMotion();
@@ -470,12 +481,15 @@ export function FlowKitEditor({
   const [initial] = useState(() => loadInitialWorkflows());
   const [workflows, setWorkflows] = useState<FlowWorkflow[]>(initial.workflows);
   const [activeId, setActiveId] = useState<string>(initial.activeId);
+  const [viewMode, setViewMode] = useState<'list' | 'canvas'>('list');
+  const [previewTarget, setPreviewTarget] = useState<FlowWorkflow | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(loadInitialTheme);
   const isDark = theme === 'dark';
 
+  const fallbackWorkflow = useMemo(() => buildBlankWorkflow('Untitled Flow'), []);
   const activeWorkflow = useMemo(
-    () => workflows.find((w) => w.id === activeId) || workflows[0],
-    [workflows, activeId]
+    () => workflows.find((w) => w.id === activeId) || workflows[0] || fallbackWorkflow,
+    [workflows, activeId, fallbackWorkflow]
   );
 
   // Editing working copy of blocks for active workflow + undo/redo stack
@@ -498,8 +512,19 @@ export function FlowKitEditor({
   // Sheets / Modals
   const [insertSlot, setInsertSlot] = useState<InsertSlot | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingStart, setEditingStart] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+
+  const isStartSelected = selectedId === START_NODE_ID;
+  const activeTriggerConfig = useMemo(
+    () => activeWorkflow.triggerConfig || getDefaultTriggerConfig(activeWorkflow.trigger),
+    [activeWorkflow.trigger, activeWorkflow.triggerConfig]
+  );
+  const startPayloadVars = useMemo(
+    () => getTriggerPayloadVars(activeTriggerConfig),
+    [activeTriggerConfig]
+  );
 
   const deleteTimerRef = useRef<number | null>(null);
   const blankTimerRef = useRef<number | null>(null);
@@ -649,9 +674,29 @@ export function FlowKitEditor({
     [blocks, commitBlocks, flashJustAdded, insertSlot]
   );
 
+  // Save Start trigger configuration
+  const handleSaveStartTrigger = useCallback(
+    (nextCfg: StartTriggerConfig, summary: string) => {
+      const next = workflows.map((w) =>
+        w.id === activeId
+          ? {
+              ...w,
+              trigger: summary,
+              triggerConfig: nextCfg,
+              updatedAt: new Date().toISOString(),
+            }
+          : w
+      );
+      persistWorkflows(next, activeId);
+      setEditingStart(false);
+      setDirty(true);
+    },
+    [activeId, persistWorkflows, workflows]
+  );
+
   // Move / Indent / Outdent
   const selectedFound = useMemo(
-    () => (selectedId ? findBlock(blocks, selectedId) : null),
+    () => (selectedId && selectedId !== START_NODE_ID ? findBlock(blocks, selectedId) : null),
     [blocks, selectedId]
   );
   const canIndent = useMemo(() => canIndentBlock(blocks, selectedId), [blocks, selectedId]);
@@ -750,8 +795,8 @@ export function FlowKitEditor({
     [blocks, editingId]
   );
   const editingUpstreamVars = useMemo(
-    () => (editingId ? collectUpstreamVariables(blocks, editingId) : []),
-    [blocks, editingId]
+    () => (editingId ? collectUpstreamVariables(blocks, editingId, startPayloadVars) : []),
+    [blocks, editingId, startPayloadVars]
   );
 
   const handleSaveEditedBlock = useCallback(
@@ -771,29 +816,46 @@ export function FlowKitEditor({
     [blocks, commitBlocks, selectedId]
   );
 
-  // Workflows Manager actions
-  const switchToWorkflow = useCallback(
-    (wf: FlowWorkflow) => {
-      setActiveId(wf.id);
-      setBlocks(wf.blocks);
-      setPast([]);
-      setFuture([]);
+  // Workflows Manager & List actions
+  const switchToWorkflow = useCallback((wf: FlowWorkflow) => {
+    setActiveId(wf.id);
+    setBlocks(wf.blocks);
+    setPast([]);
+    setFuture([]);
+    setDirty(false);
+    setSelectedId(null);
+    setCollapsedIds(new Set());
+    setManagerOpen(false);
+    setViewMode('canvas');
+    try {
+      localStorage.setItem(STORAGE_ACTIVE_KEY, wf.id);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleBackToList = useCallback(() => {
+    // Auto-save current canvas changes before returning to the list
+    if (dirty && workflows.some((w) => w.id === activeId)) {
+      const now = new Date().toISOString();
+      const next = workflows.map((w) =>
+        w.id === activeId ? { ...w, blocks, updatedAt: now } : w
+      );
+      persistWorkflows(next, activeId);
       setDirty(false);
-      setSelectedId(null);
-      setCollapsedIds(new Set());
-      setManagerOpen(false);
-      try {
-        localStorage.setItem(STORAGE_ACTIVE_KEY, wf.id);
-      } catch {
-        // ignore
-      }
-    },
-    []
-  );
+    }
+    setSelectedId(null);
+    setEditingId(null);
+    setEditingStart(false);
+    setInsertSlot(null);
+    setManagerOpen(false);
+    setPreviewOpen(false);
+    setViewMode('list');
+  }, [activeId, blocks, dirty, persistWorkflows, workflows]);
 
   const handleCreateBlankWorkflow = useCallback(
-    (name: string) => {
-      const wf = buildBlankWorkflow(name);
+    (name?: string) => {
+      const wf = buildBlankWorkflow(name?.trim() || `Workflow ${workflows.length + 1}`);
       const next = [wf, ...workflows];
       persistWorkflows(next, wf.id);
       setBlocks([]);
@@ -803,8 +865,41 @@ export function FlowKitEditor({
       setSelectedId(null);
       setCollapsedIds(new Set());
       setManagerOpen(false);
+      setViewMode('canvas');
     },
     [persistWorkflows, workflows]
+  );
+
+  const handleDuplicateWorkflow = useCallback(
+    (wf: FlowWorkflow) => {
+      const copy: FlowWorkflow = {
+        ...wf,
+        id: buildBlankWorkflow().id,
+        name: `${wf.name} (Copy)`,
+        updatedAt: new Date().toISOString(),
+        blocks: wf.blocks.map(cloneBlockWithNewIds),
+        triggerConfig: wf.triggerConfig ? { ...wf.triggerConfig } : undefined,
+      };
+      const next = [copy, ...workflows];
+      persistWorkflows(next, activeId || copy.id);
+    },
+    [activeId, persistWorkflows, workflows]
+  );
+
+  const handleToggleWorkflowEnabled = useCallback(
+    (id: string) => {
+      const next = workflows.map((w) => {
+        if (w.id !== id) return w;
+        const cfg = w.triggerConfig || getDefaultTriggerConfig(w.trigger);
+        return {
+          ...w,
+          triggerConfig: { ...cfg, enabled: cfg.enabled === false },
+          updatedAt: new Date().toISOString(),
+        };
+      });
+      persistWorkflows(next, activeId);
+    },
+    [activeId, persistWorkflows, workflows]
   );
 
   const handleLoadTemplate = useCallback(
@@ -814,6 +909,7 @@ export function FlowKitEditor({
         id: buildBlankWorkflow().id,
         updatedAt: new Date().toISOString(),
         blocks: tpl.blocks.map(cloneBlockWithNewIds),
+        triggerConfig: tpl.triggerConfig ? { ...tpl.triggerConfig } : undefined,
       };
       const next = [fresh, ...workflows];
       persistWorkflows(next, fresh.id);
@@ -824,6 +920,7 @@ export function FlowKitEditor({
       setSelectedId(null);
       setCollapsedIds(new Set());
       setManagerOpen(false);
+      setViewMode('canvas');
     },
     [persistWorkflows, workflows]
   );
@@ -840,19 +937,30 @@ export function FlowKitEditor({
 
   const handleDeleteWorkflow = useCallback(
     (id: string) => {
-      if (workflows.length <= 1) return;
       const next = workflows.filter((w) => w.id !== id);
-      const nextActive = id === activeId ? next[0] : next.find((w) => w.id === activeId) || next[0];
-      persistWorkflows(next, nextActive.id);
+      const nextActiveId = next[0]?.id || '';
+      setWorkflows(next);
+      setActiveId(nextActiveId);
+      try {
+        localStorage.setItem(STORAGE_WORKFLOWS_KEY, JSON.stringify(next));
+        localStorage.setItem(STORAGE_ACTIVE_KEY, nextActiveId);
+      } catch {
+        // ignore
+      }
       if (id === activeId) {
-        setBlocks(nextActive.blocks);
+        if (next[0]) {
+          setBlocks(next[0].blocks);
+        } else {
+          setBlocks([]);
+          setViewMode('list');
+        }
         setPast([]);
         setFuture([]);
         setDirty(false);
         setSelectedId(null);
       }
     },
-    [activeId, persistWorkflows, workflows]
+    [activeId, workflows]
   );
 
   const handleExportJson = useCallback(() => {
@@ -886,6 +994,7 @@ export function FlowKitEditor({
 
       if (e.key === 'Escape') {
         if (previewOpen) setPreviewOpen(false);
+        else if (editingStart) setEditingStart(false);
         else if (editingId) setEditingId(null);
         else if (insertSlot) setInsertSlot(null);
         else if (managerOpen) setManagerOpen(false);
@@ -893,7 +1002,7 @@ export function FlowKitEditor({
         return;
       }
 
-      if (isInput || previewOpen || editingId || insertSlot || managerOpen) return;
+      if (isInput || previewOpen || editingStart || editingId || insertSlot || managerOpen) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -903,7 +1012,7 @@ export function FlowKitEditor({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingId, handleRedo, handleSave, handleUndo, insertSlot, managerOpen, previewOpen]);
+  }, [editingId, editingStart, handleRedo, handleSave, handleUndo, insertSlot, managerOpen, previewOpen]);
 
   // Cleanup timers
   useEffect(() => {
@@ -928,6 +1037,33 @@ export function FlowKitEditor({
     ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
 
+  if (viewMode === 'list') {
+    return (
+      <>
+        <WorkflowsHomeList
+          workflows={workflows}
+          isDark={isDark}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onEdit={switchToWorkflow}
+          onCreateNew={handleCreateBlankWorkflow}
+          onLoadTemplate={handleLoadTemplate}
+          onDuplicate={handleDuplicateWorkflow}
+          onDelete={handleDeleteWorkflow}
+          onToggleEnabled={handleToggleWorkflowEnabled}
+          onPreview={(wf) => setPreviewTarget(wf)}
+          onSwitchClassic={onSwitchClassic}
+        />
+        {previewTarget && (
+          <PreviewRunnerModal
+            workflow={previewTarget}
+            isDark={isDark}
+            onClose={() => setPreviewTarget(null)}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <div
       className={`flex flex-col rounded-2xl border overflow-hidden min-h-[72vh] ${
@@ -945,18 +1081,28 @@ export function FlowKitEditor({
         } backdrop-blur`}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="hidden sm:inline text-[14px] font-extrabold tracking-tight text-amber-500 shrink-0">
-            FlowKit /
-          </span>
+          <button
+            type="button"
+            onClick={handleBackToList}
+            className={`h-10 px-2.5 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+              isDark
+                ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+            title="Save and return to workflows list"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Workflows</span>
+          </button>
           <button
             type="button"
             onClick={() => setManagerOpen(true)}
-            className={`h-10 px-2.5 rounded-xl border text-[13.5px] font-bold inline-flex items-center gap-1.5 max-w-[190px] sm:max-w-[280px] cursor-pointer ${
+            className={`h-10 px-2.5 rounded-xl border text-[13.5px] font-bold inline-flex items-center gap-1.5 max-w-[175px] sm:max-w-[260px] cursor-pointer ${
               isDark
                 ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
                 : 'border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100'
             }`}
-            title="Switch workflow or load template"
+            title="Switch workflow, rename, export, or load template"
           >
             <span className="truncate">
               {activeWorkflow.name}
@@ -967,11 +1113,14 @@ export function FlowKitEditor({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Contextual Edit button ONLY when a block is selected */}
+          {/* Contextual Edit button ONLY when a block or Start node is selected */}
           {selectedId && (
             <button
               type="button"
-              onClick={() => setEditingId(selectedId)}
+              onClick={() => {
+                if (isStartSelected) setEditingStart(true);
+                else setEditingId(selectedId);
+              }}
               className={`h-10 px-3 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                 isDark
                   ? 'border-blue-500/70 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60'
@@ -979,7 +1128,7 @@ export function FlowKitEditor({
               }`}
             >
               <Pencil className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline">Edit</span>
+              <span className="hidden xs:inline">{isStartSelected ? 'Edit Start' : 'Edit'}</span>
             </button>
           )}
 
@@ -1102,7 +1251,10 @@ export function FlowKitEditor({
 
         <button
           type="button"
-          onClick={() => selectedId && setEditingId(selectedId)}
+          onClick={() => {
+            if (isStartSelected) setEditingStart(true);
+            else if (selectedId) setEditingId(selectedId);
+          }}
           disabled={!selectedId}
           className={`${actionBtnBase} ${actionBtnNeutral}`}
         >
@@ -1112,7 +1264,7 @@ export function FlowKitEditor({
         <button
           type="button"
           onClick={handleCopy}
-          disabled={!selectedId}
+          disabled={!selectedId || isStartSelected}
           className={`${actionBtnBase} ${actionBtnNeutral}`}
         >
           <Copy className="w-4 h-4" /> Copy
@@ -1134,7 +1286,7 @@ export function FlowKitEditor({
         <button
           type="button"
           onClick={handleToggleMute}
-          disabled={!selectedId}
+          disabled={!selectedId || isStartSelected}
           className={`${actionBtnBase} ${
             selectedFound?.block.muted
               ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
@@ -1155,7 +1307,7 @@ export function FlowKitEditor({
         <button
           type="button"
           onClick={handleDeleteSelected}
-          disabled={!selectedId}
+          disabled={!selectedId || isStartSelected}
           className={`${actionBtnBase} ${
             confirmDelete
               ? 'border-red-600 bg-red-600 text-white'
@@ -1228,20 +1380,78 @@ export function FlowKitEditor({
               {startCollapsed ? <Plus className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
             </button>
 
-            <div className="h-[46px] px-4 rounded-xl bg-amber-500 border-2 border-amber-600 text-slate-950 shadow-md flex items-center gap-2.5 shrink-0">
-              <span className="w-7 h-7 rounded-lg bg-slate-950 text-amber-400 flex items-center justify-center shrink-0">
-                <Play className="w-3.5 h-3.5 fill-current" />
+            <button
+              type="button"
+              onClick={() => setSelectedId(START_NODE_ID)}
+              className={`h-[48px] px-3.5 rounded-xl border-2 text-slate-950 shadow-md flex items-center gap-2.5 shrink-0 cursor-pointer transition-shadow ${
+                activeTriggerConfig.mode === 'auto'
+                  ? activeTriggerConfig.enabled === false
+                    ? 'bg-slate-300 border-slate-500 border-dashed opacity-80'
+                    : 'bg-emerald-500 border-emerald-600 text-white'
+                  : activeTriggerConfig.enabled === false
+                    ? 'bg-amber-300 border-amber-500 border-dashed opacity-80'
+                    : 'bg-amber-500 border-amber-600'
+              } ${
+                isStartSelected
+                  ? isDark
+                    ? 'ring-2 ring-blue-400 ring-offset-2 ring-offset-slate-950'
+                    : 'ring-2 ring-blue-600 ring-offset-2 ring-offset-slate-100'
+                  : ''
+              }`}
+              title="Tap to select Start trigger, then tap Edit to switch Manual / Auto events"
+            >
+              <span
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeTriggerConfig.mode === 'auto' && activeTriggerConfig.enabled !== false
+                    ? 'bg-white text-emerald-700'
+                    : 'bg-slate-950 text-amber-400'
+                }`}
+              >
+                {activeTriggerConfig.mode === 'auto' ? (
+                  <Zap className="w-3.5 h-3.5 fill-current" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                )}
               </span>
               <span className="text-[14px] font-extrabold tracking-tight">Start</span>
-              <span className="text-[11.5px] font-mono font-semibold bg-amber-400/80 px-2 py-0.5 rounded-md">
-                {activeWorkflow.trigger}
+              <span
+                className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                  activeTriggerConfig.mode === 'auto' && activeTriggerConfig.enabled !== false
+                    ? 'bg-emerald-950/25 text-white'
+                    : 'bg-slate-950/15 text-slate-950'
+                }`}
+              >
+                {activeTriggerConfig.enabled === false
+                  ? 'PAUSED'
+                  : activeTriggerConfig.mode === 'auto'
+                    ? 'AUTO'
+                    : 'MANUAL'}
+              </span>
+              <span
+                className={`text-[11.5px] font-mono font-semibold px-2 py-0.5 rounded-md ${
+                  activeTriggerConfig.mode === 'auto' && activeTriggerConfig.enabled !== false
+                    ? 'bg-emerald-700/60 text-white'
+                    : 'bg-amber-400/80 text-slate-950'
+                }`}
+              >
+                {formatTriggerSummary(activeTriggerConfig, activeWorkflow.trigger)}
               </span>
               {startCollapsed && totalBlockCount > 0 && (
                 <span className="text-[11.5px] font-mono font-bold">
                   ({totalBlockCount} hidden)
                 </span>
               )}
-            </div>
+            </button>
+
+            {isStartSelected && (
+              <button
+                type="button"
+                onClick={() => setEditingStart(true)}
+                className="h-10 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-[12px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Edit Start
+              </button>
+            )}
           </div>
 
           {/* Root dotted vertical connector line + children + final "+" slot */}
@@ -1325,6 +1535,7 @@ export function FlowKitEditor({
           onRenameOrTrigger={handleRenameOrTrigger}
           onDelete={handleDeleteWorkflow}
           onExportJson={handleExportJson}
+          onEditStartTrigger={() => setEditingStart(true)}
           onSwitchClassic={
             onSwitchClassic
               ? () => {
@@ -1333,6 +1544,18 @@ export function FlowKitEditor({
                 }
               : undefined
           }
+        />
+      )}
+
+      {/* Editable Start Trigger dialog (Manual or Auto with 24 event types) */}
+      {editingStart && (
+        <StartTriggerSheet
+          initialConfig={activeTriggerConfig}
+          fallbackLabel={activeWorkflow.trigger}
+          libraries={libraries}
+          isDark={isDark}
+          onClose={() => setEditingStart(false)}
+          onSave={handleSaveStartTrigger}
         />
       )}
 

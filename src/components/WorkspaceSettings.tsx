@@ -1107,7 +1107,10 @@ export function WorkspaceSettings({
         {/* AUTOMATIONS & MACROS TAB */}
         {tab === 'automations' && (
           automationEditorMode === 'flowkit' ? (
-            <FlowKitEditor onSwitchClassic={() => setAutomationEditorMode('classic')} />
+            <FlowKitEditor
+              libraries={libraries}
+              onSwitchClassic={() => setAutomationEditorMode('classic')}
+            />
           ) : (
             <div className="space-y-3">
               <div className="flex items-center justify-between">

@@ -14,24 +14,121 @@ export type FlowBlockType =
   | 'share'
   | 'log_event'
   | 'delay'
+  | 'confirm_dialog'
+  | 'copy_clipboard'
+  | 'emit_event'
   // Logic (Amber)
   | 'if_else'
   | 'choice_branch'
   | 'repeat_loop'
+  | 'while_loop'
+  | 'for_each'
+  | 'try_catch'
+  | 'multi_condition'
+  | 'break_continue'
+  | 'return_value'
   | 'stop_flow'
   | 'compare'
   // Data (Emerald)
   | 'user_input'
   | 'set_variable'
   | 'math_calc'
+  | 'advanced_math'
   | 'format_text'
+  | 'string_ops'
   | 'list_append'
+  | 'list_ops'
   | 'transform_json'
+  | 'regex_extract'
+  | 'date_calc'
+  | 'map_lookup'
   // Tools (Violet)
   | 'generate_id'
   | 'timestamp'
   | 'random_value'
+  | 'hash_encode'
+  | 'validate_value'
   | 'comment_note';
+
+export type StartTriggerMode = 'manual' | 'auto';
+
+export type StartEventCategory = 'data' | 'app' | 'schedule' | 'external';
+
+export type StartEventType =
+  // Record & Data
+  | 'record_created'
+  | 'record_updated'
+  | 'record_deleted'
+  | 'field_changed'
+  | 'record_opened'
+  | 'bulk_import'
+  | 'threshold_reached'
+  | 'status_changed'
+  // App & UI
+  | 'app_opened'
+  | 'screen_viewed'
+  | 'button_clicked'
+  | 'form_submitted'
+  | 'search_performed'
+  | 'file_uploaded'
+  // Schedule & Time
+  | 'schedule_interval'
+  | 'schedule_daily'
+  | 'schedule_weekly'
+  | 'schedule_monthly'
+  | 'schedule_date_field'
+  // Communication & External
+  | 'chat_message'
+  | 'webhook_received'
+  | 'online_reconnected'
+  | 'sync_completed'
+  | 'custom_event';
+
+export interface StartEventMeta {
+  type: StartEventType;
+  label: string;
+  category: StartEventCategory;
+  description: string;
+  needsLibrary?: boolean;
+  needsField?: boolean;
+  needsCondition?: boolean;
+  needsSchedule?: 'interval' | 'daily' | 'weekly' | 'monthly' | 'date_field';
+  needsTarget?: string; // placeholder label for target input (screen/button/webhook/event name)
+  payloadVars: string[];
+}
+
+export interface StartTriggerConfig {
+  mode: StartTriggerMode;
+  enabled: boolean;
+  // Manual options
+  manualLabel?: string;
+  requireConfirm?: boolean;
+  manualInputs?: string; // comma-separated var names
+  shortcutHint?: string;
+  // Auto event options
+  eventType?: StartEventType;
+  libraryId?: string;
+  libraryName?: string;
+  fieldKey?: string;
+  fieldLabel?: string;
+  // Optional filter condition
+  filterEnabled?: boolean;
+  filterOp?: string;
+  filterValue?: string;
+  // Target details
+  targetValue?: string; // screen name, button ID, webhook path, custom event name
+  // Schedule details
+  intervalValue?: string;
+  intervalUnit?: 'minutes' | 'hours' | 'days';
+  timeOfDay?: string; // HH:MM
+  dayOfWeek?: string; // Mon..Sun
+  dayOfMonth?: string; // 1..31
+  daysOffset?: string; // -3..7
+  // Execution controls
+  cooldownSeconds?: string;
+  runOncePerRecord?: boolean;
+  description?: string;
+}
 
 export interface FlowBranch {
   id: string;
@@ -53,6 +150,7 @@ export interface FlowWorkflow {
   id: string;
   name: string;
   trigger: string;
+  triggerConfig?: StartTriggerConfig;
   description?: string;
   updatedAt: string;
   blocks: FlowBlock[];
@@ -134,6 +232,301 @@ export const CATEGORY_THEMES: Record<FlowCategory, CategoryTheme> = {
 
 export const FLOW_CATEGORIES: FlowCategory[] = ['actions', 'logic', 'data', 'tools'];
 
+export const START_EVENT_CATEGORIES: { id: StartEventCategory; label: string }[] = [
+  { id: 'data', label: 'Records & Data' },
+  { id: 'app', label: 'App & UI' },
+  { id: 'schedule', label: 'Schedule' },
+  { id: 'external', label: 'External & Sync' },
+];
+
+export const START_EVENT_CATALOG: StartEventMeta[] = [
+  // Records & Data
+  {
+    type: 'record_created',
+    label: 'Record Created',
+    category: 'data',
+    description: 'Fires when a new entry is added to a library',
+    needsLibrary: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'record_updated',
+    label: 'Record Updated',
+    category: 'data',
+    description: 'Fires whenever an existing entry is saved/edited',
+    needsLibrary: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'record_deleted',
+    label: 'Record Deleted',
+    category: 'data',
+    description: 'Fires when a record is moved to Trash or deleted',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'field_changed',
+    label: 'Field Value Changed',
+    category: 'data',
+    description: 'Fires when a specific field changes value',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'status_changed',
+    label: 'Status Transition',
+    category: 'data',
+    description: 'Fires when a status or choice field reaches a target value',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'threshold_reached',
+    label: 'Number Threshold',
+    category: 'data',
+    description: 'Fires when a numeric field crosses a threshold',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value'],
+  },
+  {
+    type: 'record_opened',
+    label: 'Record Opened',
+    category: 'data',
+    description: 'Fires when a user opens an entry form or detail view',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user'],
+  },
+  {
+    type: 'bulk_import',
+    label: 'Records Imported',
+    category: 'data',
+    description: 'Fires after CSV, JSON, or Excel rows are imported',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.count', 'event.user', 'event.timestamp'],
+  },
+
+  // App & UI
+  {
+    type: 'app_opened',
+    label: 'App Opened',
+    category: 'app',
+    description: 'Fires when the workspace loads or resumes',
+    payloadVars: ['event.type', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'screen_viewed',
+    label: 'Screen / View Opened',
+    category: 'app',
+    description: 'Fires when navigating to a specific screen or view',
+    needsTarget: 'Screen or View name (e.g. Dashboard)',
+    payloadVars: ['event.type', 'event.target', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'button_clicked',
+    label: 'Button / Action Clicked',
+    category: 'app',
+    description: 'Fires when a named button or quick action is tapped',
+    needsTarget: 'Button or action ID (e.g. approve_btn)',
+    payloadVars: ['event.type', 'event.target', 'event.recordId', 'event.user'],
+  },
+  {
+    type: 'form_submitted',
+    label: 'Form Submitted',
+    category: 'app',
+    description: 'Fires when a user submits a record form',
+    needsLibrary: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.user'],
+  },
+  {
+    type: 'search_performed',
+    label: 'Search Performed',
+    category: 'app',
+    description: 'Fires when a search query is executed',
+    needsTarget: 'Optional query filter',
+    payloadVars: ['event.type', 'event.value', 'event.library', 'event.timestamp'],
+  },
+  {
+    type: 'file_uploaded',
+    label: 'File Uploaded',
+    category: 'app',
+    description: 'Fires when an image, PDF, or attachment is added',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.timestamp'],
+  },
+
+  // Schedule & Time
+  {
+    type: 'schedule_interval',
+    label: 'Every N Interval',
+    category: 'schedule',
+    description: 'Runs automatically on a repeating timer',
+    needsSchedule: 'interval',
+    payloadVars: ['event.type', 'event.timestamp', 'event.runCount'],
+  },
+  {
+    type: 'schedule_daily',
+    label: 'Daily at Time',
+    category: 'schedule',
+    description: 'Runs once every day at a chosen time',
+    needsSchedule: 'daily',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'schedule_weekly',
+    label: 'Weekly on Day',
+    category: 'schedule',
+    description: 'Runs on a chosen weekday and time',
+    needsSchedule: 'weekly',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'schedule_monthly',
+    label: 'Monthly on Day',
+    category: 'schedule',
+    description: 'Runs once per month on a chosen day',
+    needsSchedule: 'monthly',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'schedule_date_field',
+    label: 'On Date Field Due',
+    category: 'schedule',
+    description: 'Runs before, on, or after a record date/reminder field',
+    needsLibrary: true,
+    needsField: true,
+    needsSchedule: 'date_field',
+    payloadVars: ['event.type', 'event.library', 'event.field', 'event.recordId', 'event.value', 'event.timestamp'],
+  },
+
+  // External & Sync
+  {
+    type: 'chat_message',
+    label: 'New Chat Message',
+    category: 'external',
+    description: 'Fires when a new message arrives in shared library chat',
+    needsLibrary: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.value', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'webhook_received',
+    label: 'Webhook / API Event',
+    category: 'external',
+    description: 'Fires when an external webhook or HTTP trigger hits this flow',
+    needsTarget: 'Webhook path or key (e.g. /hooks/order)',
+    payloadVars: ['event.type', 'event.target', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'online_reconnected',
+    label: 'Back Online',
+    category: 'external',
+    description: 'Fires when the device reconnects after being offline',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'sync_completed',
+    label: 'Sync Completed',
+    category: 'external',
+    description: 'Fires after cloud / Google Drive sync finishes',
+    payloadVars: ['event.type', 'event.status', 'event.timestamp'],
+  },
+  {
+    type: 'custom_event',
+    label: 'Custom Event',
+    category: 'external',
+    description: 'Fires when another workflow emits a matching event name',
+    needsTarget: 'Custom event name (e.g. order_ready)',
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.target', 'event.value', 'event.timestamp'],
+  },
+];
+
+export const START_EVENT_MAP: Record<StartEventType, StartEventMeta> = Object.fromEntries(
+  START_EVENT_CATALOG.map((e) => [e.type, e])
+) as Record<StartEventType, StartEventMeta>;
+
+export function getDefaultTriggerConfig(existingLabel?: string): StartTriggerConfig {
+  return {
+    mode: 'manual',
+    enabled: true,
+    manualLabel: existingLabel || 'Manual Run',
+    requireConfirm: false,
+    manualInputs: '',
+    shortcutHint: '',
+    eventType: 'record_created',
+    filterEnabled: false,
+    filterOp: '==',
+    filterValue: '',
+    targetValue: '',
+    intervalValue: '15',
+    intervalUnit: 'minutes',
+    timeOfDay: '09:00',
+    dayOfWeek: 'Mon',
+    dayOfMonth: '1',
+    daysOffset: '0',
+    cooldownSeconds: '0',
+    runOncePerRecord: false,
+    description: '',
+  };
+}
+
+export function formatTriggerSummary(cfg: StartTriggerConfig | undefined, fallback = 'Manual Run'): string {
+  if (!cfg) return fallback;
+  if (cfg.mode === 'manual') {
+    return (cfg.manualLabel || '').trim() || 'Manual Run';
+  }
+  const ev = cfg.eventType ? START_EVENT_MAP[cfg.eventType] : undefined;
+  const base = ev ? ev.label : 'Auto Event';
+  if (cfg.eventType === 'schedule_interval') {
+    return `Every ${cfg.intervalValue || '15'} ${cfg.intervalUnit || 'minutes'}`;
+  }
+  if (cfg.eventType === 'schedule_daily') {
+    return `Daily @ ${cfg.timeOfDay || '09:00'}`;
+  }
+  if (cfg.eventType === 'schedule_weekly') {
+    return `Weekly ${cfg.dayOfWeek || 'Mon'} @ ${cfg.timeOfDay || '09:00'}`;
+  }
+  if (cfg.eventType === 'schedule_monthly') {
+    return `Monthly day ${cfg.dayOfMonth || '1'} @ ${cfg.timeOfDay || '09:00'}`;
+  }
+  if (cfg.eventType === 'schedule_date_field') {
+    const off = Number(cfg.daysOffset || 0);
+    const when = off === 0 ? 'on date' : off < 0 ? `${Math.abs(off)}d before` : `${off}d after`;
+    const where = cfg.fieldLabel || cfg.fieldKey || cfg.libraryName || 'date';
+    return `${where} (${when})`;
+  }
+  const details: string[] = [];
+  if (cfg.libraryName) details.push(cfg.libraryName);
+  if (cfg.fieldLabel || cfg.fieldKey) details.push(cfg.fieldLabel || cfg.fieldKey || '');
+  if (cfg.targetValue) details.push(cfg.targetValue);
+  if (cfg.filterEnabled && cfg.filterOp) {
+    details.push(`${cfg.filterOp}${cfg.filterValue ? ` ${cfg.filterValue}` : ''}`);
+  }
+  return details.length > 0 ? `${base} · ${details.join(' ')}` : base;
+}
+
+export function getTriggerPayloadVars(cfg: StartTriggerConfig | undefined): string[] {
+  if (!cfg) return [];
+  if (cfg.mode === 'manual') {
+    return (cfg.manualInputs || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  const ev = cfg.eventType ? START_EVENT_MAP[cfg.eventType] : undefined;
+  return ev ? ev.payloadVars : ['event.type', 'event.value', 'event.timestamp'];
+}
+
 export function fkUid(prefix = 'blk'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-3)}`;
 }
@@ -189,6 +582,32 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     description: 'Pause before running the next block',
     defaultConfig: { duration: '2', unit: 'seconds' },
   },
+  {
+    type: 'confirm_dialog',
+    label: 'Confirm Prompt',
+    category: 'actions',
+    description: 'Ask Yes/No and branch on the user choice',
+    defaultConfig: { title: 'Confirm action', message: 'Are you sure you want to continue?' },
+    branching: true,
+    createDefaultBranches: () => [
+      { id: fkUid('br'), label: 'Confirmed (Yes)', children: [] },
+      { id: fkUid('br'), label: 'Cancelled (No)', children: [] },
+    ],
+  },
+  {
+    type: 'copy_clipboard',
+    label: 'Copy Text',
+    category: 'actions',
+    description: 'Copy text or result to clipboard',
+    defaultConfig: { text: '{{summary}}' },
+  },
+  {
+    type: 'emit_event',
+    label: 'Emit Event',
+    category: 'actions',
+    description: 'Fire a custom event to trigger other flows',
+    defaultConfig: { eventName: 'order_ready', payload: '{{orderId}}' },
+  },
 
   // Logic (Amber)
   {
@@ -224,6 +643,66 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     defaultConfig: { count: '3', indexVar: 'i' },
     branching: true,
     createDefaultBranches: () => [{ id: fkUid('br'), label: 'Loop body', children: [] }],
+  },
+  {
+    type: 'while_loop',
+    label: 'While Loop',
+    category: 'logic',
+    description: 'Repeat while a condition stays true (max 25×)',
+    defaultConfig: { left: '{{count}}', op: '<', right: '5', maxIter: '10' },
+    branching: true,
+    createDefaultBranches: () => [{ id: fkUid('br'), label: 'While true', children: [] }],
+  },
+  {
+    type: 'for_each',
+    label: 'For Each Item',
+    category: 'logic',
+    description: 'Loop over each item in a comma-separated list',
+    defaultConfig: { listVar: '{{items}}', itemVar: 'item', indexVar: 'idx' },
+    branching: true,
+    createDefaultBranches: () => [{ id: fkUid('br'), label: 'Each item', children: [] }],
+  },
+  {
+    type: 'try_catch',
+    label: 'Try / Catch',
+    category: 'logic',
+    description: 'Run steps safely and handle any error path',
+    defaultConfig: { errorVar: 'error' },
+    branching: true,
+    createDefaultBranches: () => [
+      { id: fkUid('br'), label: 'Try', children: [] },
+      { id: fkUid('br'), label: 'On error', children: [] },
+    ],
+  },
+  {
+    type: 'multi_condition',
+    label: 'AND / OR Check',
+    category: 'logic',
+    description: 'Combine two conditions with AND, OR, or XOR',
+    defaultConfig: {
+      left: '{{amount}}',
+      op: '>=',
+      right: '100',
+      logicOp: 'AND',
+      left2: '{{status}}',
+      op2: '==',
+      right2: 'active',
+      saveAs: 'passed',
+    },
+  },
+  {
+    type: 'break_continue',
+    label: 'Break / Continue',
+    category: 'logic',
+    description: 'Exit the current loop or skip to next iteration',
+    defaultConfig: { loopAction: 'break' },
+  },
+  {
+    type: 'return_value',
+    label: 'Return Value',
+    category: 'logic',
+    description: 'Finish the flow and output a final result',
+    defaultConfig: { resultName: 'result', value: '{{total}}' },
   },
   {
     type: 'compare',
@@ -263,11 +742,25 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     defaultConfig: { left: '{{price}}', op: '*', right: '{{qty}}', saveAs: 'total' },
   },
   {
+    type: 'advanced_math',
+    label: 'Math Function',
+    category: 'data',
+    description: 'Round, floor, ceil, abs, sqrt, min, max, clamp',
+    defaultConfig: { mathFn: 'round', value: '{{total}}', extra: '2', saveAs: 'rounded' },
+  },
+  {
     type: 'format_text',
     label: 'Format Text',
     category: 'data',
     description: 'Transform casing, trim, or combine text',
     defaultConfig: { mode: 'upper', text: '{{name}}', saveAs: 'formatted' },
+  },
+  {
+    type: 'string_ops',
+    label: 'Text Function',
+    category: 'data',
+    description: 'Replace, slice, split, slugify, title case, pad',
+    defaultConfig: { textFn: 'replace', text: '{{name}}', arg1: ' ', arg2: '-', saveAs: 'result' },
   },
   {
     type: 'list_append',
@@ -277,11 +770,39 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     defaultConfig: { listVar: 'items', item: '{{entry}}' },
   },
   {
+    type: 'list_ops',
+    label: 'List Function',
+    category: 'data',
+    description: 'Length, sort, unique, sum, avg, reverse, pick index',
+    defaultConfig: { listFn: 'length', listVar: 'items', arg1: '', saveAs: 'listResult' },
+  },
+  {
     type: 'transform_json',
     label: 'Build JSON',
     category: 'data',
     description: 'Store a JSON template into a variable',
     defaultConfig: { saveAs: 'payload', template: '{"name":"{{name}}"}' },
+  },
+  {
+    type: 'regex_extract',
+    label: 'Regex Extract',
+    category: 'data',
+    description: 'Find or extract text using a regular expression',
+    defaultConfig: { text: '{{email}}', pattern: '@(.+)$', saveAs: 'domain' },
+  },
+  {
+    type: 'date_calc',
+    label: 'Date Math',
+    category: 'data',
+    description: 'Add/subtract days, hours, or months, or diff dates',
+    defaultConfig: { dateValue: '{{today}}', amount: '7', dateUnit: 'days', saveAs: 'dueDate' },
+  },
+  {
+    type: 'map_lookup',
+    label: 'Key Lookup',
+    category: 'data',
+    description: 'Look up a value by key from JSON or key=value pairs',
+    defaultConfig: { source: '{"a":"1","b":"2"}', key: 'a', fallback: '', saveAs: 'found' },
   },
 
   // Tools (Violet)
@@ -305,6 +826,20 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     category: 'tools',
     description: 'Pick a random number between min and max',
     defaultConfig: { min: '1', max: '100', saveAs: 'rand' },
+  },
+  {
+    type: 'hash_encode',
+    label: 'Encode / Decode',
+    category: 'tools',
+    description: 'Base64, URL encode/decode, or JSON escape text',
+    defaultConfig: { encodeMode: 'base64_encode', text: '{{name}}', saveAs: 'encoded' },
+  },
+  {
+    type: 'validate_value',
+    label: 'Validate Data',
+    category: 'tools',
+    description: 'Check email, URL, number, phone, date, or JSON',
+    defaultConfig: { validateKind: 'email', value: '{{email}}', extra: '', saveAs: 'isValid' },
   },
   {
     type: 'comment_note',
@@ -351,12 +886,30 @@ export function getBlockSummary(block: FlowBlock): string {
       return `${c.event || 'event'}${c.detail ? `: ${c.detail}` : ''}`;
     case 'delay':
       return `Wait ${c.duration || '1'} ${c.unit || 'seconds'}`;
+    case 'confirm_dialog':
+      return `Ask: ${c.message || c.title || 'Confirm?'}`;
+    case 'copy_clipboard':
+      return `Copy "${c.text || ''}"`;
+    case 'emit_event':
+      return `Emit ${c.eventName || 'event'}${c.payload ? ` (${c.payload})` : ''}`;
     case 'if_else':
       return `${c.left || '?'} ${c.op || '=='} ${c.right ?? ''}`.trim();
     case 'choice_branch':
       return `Switch on ${c.value || '?'} (${block.branches?.length || 0} paths)`;
     case 'repeat_loop':
       return `Repeat ${c.count || '1'}× (as ${c.indexVar || 'i'})`;
+    case 'while_loop':
+      return `While ${c.left || '?'} ${c.op || '<'} ${c.right ?? ''}`.trim();
+    case 'for_each':
+      return `For each ${c.itemVar || 'item'} in ${c.listVar || 'list'}`;
+    case 'try_catch':
+      return `Try / Catch (→ ${c.errorVar || 'error'})`;
+    case 'multi_condition':
+      return `${c.saveAs || 'passed'} = (${c.left || '?'} ${c.op || '=='} ${c.right ?? ''}) ${c.logicOp || 'AND'} (${c.left2 || '?'} ${c.op2 || '=='} ${c.right2 ?? ''})`;
+    case 'break_continue':
+      return (c.loopAction || 'break') === 'continue' ? 'Continue next loop step' : 'Break out of loop';
+    case 'return_value':
+      return `Return ${c.resultName || 'result'} = ${c.value ?? ''}`;
     case 'compare':
       return `${c.saveAs || 'result'} = (${c.left || '?'} ${c.op || '=='} ${c.right ?? ''})`;
     case 'stop_flow':
@@ -367,18 +920,34 @@ export function getBlockSummary(block: FlowBlock): string {
       return `${c.varName || 'var'} = ${c.value ?? ''}`;
     case 'math_calc':
       return `${c.saveAs || 'result'} = ${c.left || '0'} ${c.op || '+'} ${c.right || '0'}`;
+    case 'advanced_math':
+      return `${c.saveAs || 'rounded'} = ${c.mathFn || 'round'}(${c.value || '0'})`;
     case 'format_text':
       return `${c.saveAs || 'text'} = ${c.mode || 'trim'}(${c.text || ''})`;
+    case 'string_ops':
+      return `${c.saveAs || 'result'} = ${c.textFn || 'replace'}(${c.text || ''})`;
     case 'list_append':
       return `${c.listVar || 'items'}.push(${c.item || ''})`;
+    case 'list_ops':
+      return `${c.saveAs || 'listResult'} = ${c.listFn || 'length'}(${c.listVar || 'items'})`;
     case 'transform_json':
       return `${c.saveAs || 'payload'} = ${c.template || '{}'}`;
+    case 'regex_extract':
+      return `${c.saveAs || 'match'} = /${c.pattern || ''}/ on ${c.text || ''}`;
+    case 'date_calc':
+      return `${c.saveAs || 'dueDate'} = ${c.dateValue || 'today'} ${Number(c.amount || 0) >= 0 ? '+' : ''}${c.amount || '0'} ${c.dateUnit || 'days'}`;
+    case 'map_lookup':
+      return `${c.saveAs || 'found'} = map[${c.key || '?'}]`;
     case 'generate_id':
       return `${c.saveAs || 'id'} = ${c.prefix || 'ID'}-####`;
     case 'timestamp':
       return `${c.saveAs || 'now'} = ${c.format || 'date'}`;
     case 'random_value':
       return `${c.saveAs || 'rand'} ∈ [${c.min || '1'}, ${c.max || '100'}]`;
+    case 'hash_encode':
+      return `${c.saveAs || 'encoded'} = ${c.encodeMode || 'base64_encode'}(${c.text || ''})`;
+    case 'validate_value':
+      return `${c.saveAs || 'isValid'} = is_${c.validateKind || 'email'}(${c.value || ''})`;
     case 'comment_note':
       return c.text || '(note)';
     default:
@@ -387,10 +956,12 @@ export function getBlockSummary(block: FlowBlock): string {
 }
 
 export function buildBlankWorkflow(name = 'Untitled Flow'): FlowWorkflow {
+  const triggerConfig = getDefaultTriggerConfig('Manual Run');
   return {
     id: fkUid('wf'),
     name,
-    trigger: 'Manual Run',
+    trigger: formatTriggerSummary(triggerConfig),
+    triggerConfig,
     description: 'Blank workflow starting at Start',
     updatedAt: new Date().toISOString(),
     blocks: [],
@@ -404,6 +975,7 @@ export function buildStarterTemplates(): FlowWorkflow[] {
       id: 'tpl_blank',
       name: 'Blank Flow',
       trigger: 'Manual Run',
+      triggerConfig: getDefaultTriggerConfig('Manual Run'),
       description: 'Start from an empty canvas with only the Start node.',
       updatedAt: now,
       blocks: [],
@@ -411,7 +983,14 @@ export function buildStarterTemplates(): FlowWorkflow[] {
     {
       id: 'tpl_order_check',
       name: 'Order Check Flow',
-      trigger: 'On Order Submitted',
+      trigger: 'Record Created · Orders',
+      triggerConfig: {
+        ...getDefaultTriggerConfig('Record Created'),
+        mode: 'auto',
+        eventType: 'record_created',
+        libraryName: 'Orders',
+        filterEnabled: false,
+      },
       description: 'Calculate order total, apply VIP discount branch, and notify.',
       updatedAt: now,
       blocks: [

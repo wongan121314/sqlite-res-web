@@ -238,14 +238,24 @@ export function collectFoldableIds(blocks: FlowBlock[]): string[] {
   return ids;
 }
 
-export function collectUpstreamVariables(blocks: FlowBlock[], targetId: string): string[] {
-  const vars = new Set<string>();
+export function collectUpstreamVariables(
+  blocks: FlowBlock[],
+  targetId: string,
+  seedVars: string[] = []
+): string[] {
+  const vars = new Set<string>(seedVars.filter(Boolean));
   const scanBlock = (b: FlowBlock) => {
     const c = b.config || {};
     if (b.type === 'user_input' && c.varName) vars.add(c.varName.trim());
     if (b.type === 'set_variable' && c.varName) vars.add(c.varName.trim());
     if (b.type === 'list_append' && c.listVar) vars.add(c.listVar.trim());
     if (b.type === 'repeat_loop' && c.indexVar) vars.add(c.indexVar.trim());
+    if (b.type === 'for_each') {
+      if (c.itemVar) vars.add(c.itemVar.trim());
+      if (c.indexVar) vars.add(c.indexVar.trim());
+    }
+    if (b.type === 'try_catch' && c.errorVar) vars.add(c.errorVar.trim());
+    if (b.type === 'return_value' && c.resultName) vars.add(c.resultName.trim());
     if (c.saveAs) vars.add(c.saveAs.trim());
   };
 
