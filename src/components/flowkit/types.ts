@@ -41,41 +41,86 @@ export type FlowBlockType =
   | 'advanced_math'
   | 'format_text'
   | 'string_ops'
+  | 'int_ops'
   | 'list_append'
   | 'list_ops'
   | 'transform_json'
+  | 'json_ops'
   | 'regex_extract'
   | 'date_calc'
   | 'map_lookup'
+  | 'boolean_ops'
   // Tools (Violet)
   | 'generate_id'
   | 'timestamp'
   | 'random_value'
   | 'hash_encode'
+  | 'type_convert'
   | 'validate_value'
   | 'comment_note';
 
 export type StartTriggerMode = 'manual' | 'auto';
 
-export type StartEventCategory = 'data' | 'app' | 'schedule' | 'external';
+export type StartEventCategory = 'data' | 'field' | 'app' | 'global' | 'schedule' | 'external';
+
+export type StartEventScope = 'global' | 'library' | 'field';
 
 export type StartEventType =
-  // Record & Data
+  // Records & Library
   | 'record_created'
+  | 'record_duplicated'
   | 'record_updated'
   | 'record_deleted'
-  | 'field_changed'
+  | 'record_restored'
   | 'record_opened'
+  | 'record_closed'
+  | 'record_favorited'
+  | 'record_unfavorited'
   | 'bulk_import'
-  | 'threshold_reached'
+  | 'export_completed'
+  | 'library_created'
+  | 'library_deleted'
+  | 'library_locked'
+  | 'library_unlocked'
+  // Fields
+  | 'field_changed'
+  | 'field_filled'
+  | 'field_cleared'
+  | 'field_equals'
+  | 'field_not_equals'
   | 'status_changed'
+  | 'status_left'
+  | 'threshold_reached'
+  | 'field_below_threshold'
+  | 'checkbox_checked'
+  | 'checkbox_unchecked'
+  | 'date_field_reached'
+  | 'date_overdue'
   // App & UI
   | 'app_opened'
+  | 'app_backgrounded'
   | 'screen_viewed'
+  | 'screen_left'
   | 'button_clicked'
   | 'form_submitted'
+  | 'form_cancelled'
   | 'search_performed'
+  | 'search_cleared'
+  | 'filter_applied'
+  | 'filter_cleared'
   | 'file_uploaded'
+  | 'file_removed'
+  // Global & Account
+  | 'online_reconnected'
+  | 'gone_offline'
+  | 'user_signed_in'
+  | 'user_signed_out'
+  | 'window_focused'
+  | 'window_blurred'
+  | 'theme_changed'
+  | 'backup_created'
+  | 'backup_restored'
+  | 'idle_timeout'
   // Schedule & Time
   | 'schedule_interval'
   | 'schedule_daily'
@@ -84,16 +129,21 @@ export type StartEventType =
   | 'schedule_date_field'
   // Communication & External
   | 'chat_message'
+  | 'chat_message_sent'
+  | 'comment_edited'
+  | 'comment_deleted'
   | 'webhook_received'
-  | 'online_reconnected'
   | 'sync_completed'
+  | 'sync_failed'
   | 'custom_event';
 
 export interface StartEventMeta {
   type: StartEventType;
   label: string;
   category: StartEventCategory;
+  scope: StartEventScope;
   description: string;
+  oppositeOf?: StartEventType;
   needsLibrary?: boolean;
   needsField?: boolean;
   needsCondition?: boolean;
@@ -244,27 +294,40 @@ export const CATEGORY_THEMES: Record<FlowCategory, CategoryTheme> = {
 export const FLOW_CATEGORIES: FlowCategory[] = ['actions', 'logic', 'data', 'tools'];
 
 export const START_EVENT_CATEGORIES: { id: StartEventCategory; label: string }[] = [
-  { id: 'data', label: 'Records & Data' },
+  { id: 'data', label: 'Library' },
+  { id: 'field', label: 'Field' },
   { id: 'app', label: 'App & UI' },
+  { id: 'global', label: 'Global' },
   { id: 'schedule', label: 'Schedule' },
-  { id: 'external', label: 'External & Sync' },
+  { id: 'external', label: 'External' },
 ];
 
 export const START_EVENT_CATALOG: StartEventMeta[] = [
-  // Records & Data
+  // Records & Library (scope: library)
   {
     type: 'record_created',
     label: 'Record Created',
     category: 'data',
+    scope: 'library',
     description: 'Fires when a new entry is added to a library',
     needsLibrary: true,
     needsCondition: true,
     payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.user', 'event.timestamp'],
   },
   {
+    type: 'record_duplicated',
+    label: 'Record Duplicated',
+    category: 'data',
+    scope: 'library',
+    description: 'Fires when an existing record is cloned',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user', 'event.timestamp'],
+  },
+  {
     type: 'record_updated',
     label: 'Record Updated',
     category: 'data',
+    scope: 'library',
     description: 'Fires whenever an existing entry is saved/edited',
     needsLibrary: true,
     needsCondition: true,
@@ -274,45 +337,59 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'record_deleted',
     label: 'Record Deleted',
     category: 'data',
+    scope: 'library',
+    oppositeOf: 'record_restored',
     description: 'Fires when a record is moved to Trash or deleted',
     needsLibrary: true,
     payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user', 'event.timestamp'],
   },
   {
-    type: 'field_changed',
-    label: 'Field Value Changed',
+    type: 'record_restored',
+    label: 'Record Restored',
     category: 'data',
-    description: 'Fires when a specific field changes value',
+    scope: 'library',
+    oppositeOf: 'record_deleted',
+    description: 'Fires when a record is restored from Trash / Recycle Bin',
     needsLibrary: true,
-    needsField: true,
-    needsCondition: true,
-    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value', 'event.timestamp'],
-  },
-  {
-    type: 'status_changed',
-    label: 'Status Transition',
-    category: 'data',
-    description: 'Fires when a status or choice field reaches a target value',
-    needsLibrary: true,
-    needsField: true,
-    needsCondition: true,
-    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
-  },
-  {
-    type: 'threshold_reached',
-    label: 'Number Threshold',
-    category: 'data',
-    description: 'Fires when a numeric field crosses a threshold',
-    needsLibrary: true,
-    needsField: true,
-    needsCondition: true,
-    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value'],
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user', 'event.timestamp'],
   },
   {
     type: 'record_opened',
     label: 'Record Opened',
     category: 'data',
+    scope: 'library',
+    oppositeOf: 'record_closed',
     description: 'Fires when a user opens an entry form or detail view',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user'],
+  },
+  {
+    type: 'record_closed',
+    label: 'Record Closed',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'record_opened',
+    description: 'Fires when a user closes an entry form or detail view',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user'],
+  },
+  {
+    type: 'record_favorited',
+    label: 'Record Favorited',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'record_unfavorited',
+    description: 'Fires when a record is starred or pinned as favorite',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user'],
+  },
+  {
+    type: 'record_unfavorited',
+    label: 'Record Unfavorited',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'record_favorited',
+    description: 'Fires when a record is removed from favorites',
     needsLibrary: true,
     payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user'],
   },
@@ -320,9 +397,210 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'bulk_import',
     label: 'Records Imported',
     category: 'data',
+    scope: 'library',
+    oppositeOf: 'export_completed',
     description: 'Fires after CSV, JSON, or Excel rows are imported',
     needsLibrary: true,
     payloadVars: ['event.type', 'event.library', 'event.count', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'export_completed',
+    label: 'Records Exported',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'bulk_import',
+    description: 'Fires after a library or view is exported',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.count', 'event.format', 'event.timestamp'],
+  },
+  {
+    type: 'library_created',
+    label: 'Library Created',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'library_deleted',
+    description: 'Fires when a new library is created in the workspace',
+    payloadVars: ['event.type', 'event.library', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'library_deleted',
+    label: 'Library Deleted',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'library_created',
+    description: 'Fires when a library is permanently deleted',
+    payloadVars: ['event.type', 'event.library', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'library_locked',
+    label: 'Library Locked',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'library_unlocked',
+    description: 'Fires when a password-protected library is locked',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.timestamp'],
+  },
+  {
+    type: 'library_unlocked',
+    label: 'Library Unlocked',
+    category: 'data',
+    scope: 'library',
+    oppositeOf: 'library_locked',
+    description: 'Fires when a password-protected library is unlocked',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.timestamp'],
+  },
+
+  // Fields (scope: field)
+  {
+    type: 'field_changed',
+    label: 'Field Value Changed',
+    category: 'field',
+    scope: 'field',
+    description: 'Fires when a specific field changes to any new value',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'field_filled',
+    label: 'Field Filled (Not Empty)',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'field_cleared',
+    description: 'Fires when a blank field receives a value',
+    needsLibrary: true,
+    needsField: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'field_cleared',
+    label: 'Field Cleared (Emptied)',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'field_filled',
+    description: 'Fires when a previously filled field becomes empty',
+    needsLibrary: true,
+    needsField: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.timestamp'],
+  },
+  {
+    type: 'field_equals',
+    label: 'Field Equals Value',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'field_not_equals',
+    description: 'Fires when a field transitions to match a target value',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'field_not_equals',
+    label: 'Field No Longer Equals',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'field_equals',
+    description: 'Fires when a field changes away from a target value',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'status_changed',
+    label: 'Status Entered',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'status_left',
+    description: 'Fires when a status or choice field enters a target stage',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'status_left',
+    label: 'Status Left',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'status_changed',
+    description: 'Fires when a status or choice field leaves a stage',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'threshold_reached',
+    label: 'Number Above Threshold',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'field_below_threshold',
+    description: 'Fires when a numeric field rises at or above a threshold',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'field_below_threshold',
+    label: 'Number Below Threshold',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'threshold_reached',
+    description: 'Fires when a numeric field drops below a threshold',
+    needsLibrary: true,
+    needsField: true,
+    needsCondition: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.oldValue', 'event.value'],
+  },
+  {
+    type: 'checkbox_checked',
+    label: 'Checkbox / Switch On',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'checkbox_unchecked',
+    description: 'Fires when a boolean field is turned ON / checked',
+    needsLibrary: true,
+    needsField: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value'],
+  },
+  {
+    type: 'checkbox_unchecked',
+    label: 'Checkbox / Switch Off',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'checkbox_checked',
+    description: 'Fires when a boolean field is turned OFF / unchecked',
+    needsLibrary: true,
+    needsField: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value'],
+  },
+  {
+    type: 'date_field_reached',
+    label: 'Date Field Reached',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'date_overdue',
+    description: 'Fires when a record date field equals today',
+    needsLibrary: true,
+    needsField: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value'],
+  },
+  {
+    type: 'date_overdue',
+    label: 'Date Field Overdue',
+    category: 'field',
+    scope: 'field',
+    oppositeOf: 'date_field_reached',
+    description: 'Fires when a record date field is past due',
+    needsLibrary: true,
+    needsField: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.field', 'event.value'],
   },
 
   // App & UI
@@ -330,21 +608,45 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'app_opened',
     label: 'App Opened',
     category: 'app',
-    description: 'Fires when the workspace loads or resumes',
+    scope: 'global',
+    oppositeOf: 'app_backgrounded',
+    description: 'Fires when the workspace loads or comes back to foreground',
+    payloadVars: ['event.type', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'app_backgrounded',
+    label: 'App Backgrounded / Hidden',
+    category: 'app',
+    scope: 'global',
+    oppositeOf: 'app_opened',
+    description: 'Fires when the user switches away or minimizes the app',
     payloadVars: ['event.type', 'event.user', 'event.timestamp'],
   },
   {
     type: 'screen_viewed',
     label: 'Screen / View Opened',
     category: 'app',
+    scope: 'global',
+    oppositeOf: 'screen_left',
     description: 'Fires when navigating to a specific screen or view',
-    needsTarget: 'Screen or View name (e.g. Dashboard)',
+    needsTarget: 'Screen or View name (e.g. dashboard, excel, settings)',
+    payloadVars: ['event.type', 'event.target', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'screen_left',
+    label: 'Screen / View Left',
+    category: 'app',
+    scope: 'global',
+    oppositeOf: 'screen_viewed',
+    description: 'Fires when leaving a specific screen or view',
+    needsTarget: 'Screen or View name (e.g. dashboard, excel, settings)',
     payloadVars: ['event.type', 'event.target', 'event.user', 'event.timestamp'],
   },
   {
     type: 'button_clicked',
     label: 'Button / Action Clicked',
     category: 'app',
+    scope: 'library',
     description: 'Fires when a named button or quick action is tapped',
     needsTarget: 'Button or action ID (e.g. approve_btn)',
     payloadVars: ['event.type', 'event.target', 'event.recordId', 'event.user'],
@@ -353,26 +655,171 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'form_submitted',
     label: 'Form Submitted',
     category: 'app',
+    scope: 'library',
+    oppositeOf: 'form_cancelled',
     description: 'Fires when a user submits a record form',
     needsLibrary: true,
     needsCondition: true,
     payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.user'],
   },
   {
+    type: 'form_cancelled',
+    label: 'Form Cancelled',
+    category: 'app',
+    scope: 'library',
+    oppositeOf: 'form_submitted',
+    description: 'Fires when a user cancels or discards a record form',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.user'],
+  },
+  {
     type: 'search_performed',
     label: 'Search Performed',
     category: 'app',
+    scope: 'library',
+    oppositeOf: 'search_cleared',
     description: 'Fires when a search query is executed',
     needsTarget: 'Optional query filter',
     payloadVars: ['event.type', 'event.value', 'event.library', 'event.timestamp'],
   },
   {
+    type: 'search_cleared',
+    label: 'Search Cleared',
+    category: 'app',
+    scope: 'library',
+    oppositeOf: 'search_performed',
+    description: 'Fires when an active search query is cleared',
+    payloadVars: ['event.type', 'event.library', 'event.timestamp'],
+  },
+  {
+    type: 'filter_applied',
+    label: 'Filter / View Applied',
+    category: 'app',
+    scope: 'library',
+    oppositeOf: 'filter_cleared',
+    description: 'Fires when a filter or saved view is applied',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'filter_cleared',
+    label: 'Filter / View Cleared',
+    category: 'app',
+    scope: 'library',
+    oppositeOf: 'filter_applied',
+    description: 'Fires when filters or a saved view are reset',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.timestamp'],
+  },
+  {
     type: 'file_uploaded',
     label: 'File Uploaded',
     category: 'app',
+    scope: 'library',
+    oppositeOf: 'file_removed',
     description: 'Fires when an image, PDF, or attachment is added',
     needsLibrary: true,
     payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'file_removed',
+    label: 'File Removed',
+    category: 'app',
+    scope: 'library',
+    oppositeOf: 'file_uploaded',
+    description: 'Fires when an attachment is removed from a record',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.recordId', 'event.value', 'event.timestamp'],
+  },
+
+  // Global & Account
+  {
+    type: 'online_reconnected',
+    label: 'Back Online',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'gone_offline',
+    description: 'Fires when the device reconnects after being offline',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'gone_offline',
+    label: 'Went Offline',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'online_reconnected',
+    description: 'Fires when the device loses internet connection',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'user_signed_in',
+    label: 'User Signed In',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'user_signed_out',
+    description: 'Fires when a user logs into their account',
+    payloadVars: ['event.type', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'user_signed_out',
+    label: 'User Signed Out',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'user_signed_in',
+    description: 'Fires when a user signs out of their account',
+    payloadVars: ['event.type', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'window_focused',
+    label: 'Window Focused',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'window_blurred',
+    description: 'Fires when the browser tab/window gains focus',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'window_blurred',
+    label: 'Window Blurred',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'window_focused',
+    description: 'Fires when the browser tab/window loses focus',
+    payloadVars: ['event.type', 'event.timestamp'],
+  },
+  {
+    type: 'theme_changed',
+    label: 'Theme Changed',
+    category: 'global',
+    scope: 'global',
+    description: 'Fires when switching between light and dark mode',
+    payloadVars: ['event.type', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'backup_created',
+    label: 'Backup Created',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'backup_restored',
+    description: 'Fires when a workspace backup snapshot is saved',
+    payloadVars: ['event.type', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'backup_restored',
+    label: 'Backup Restored',
+    category: 'global',
+    scope: 'global',
+    oppositeOf: 'backup_created',
+    description: 'Fires when a workspace backup snapshot is restored',
+    payloadVars: ['event.type', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'idle_timeout',
+    label: 'User Idle',
+    category: 'global',
+    scope: 'global',
+    description: 'Fires after a period of inactivity in the workspace',
+    payloadVars: ['event.type', 'event.timestamp'],
   },
 
   // Schedule & Time
@@ -380,6 +827,7 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'schedule_interval',
     label: 'Every N Interval',
     category: 'schedule',
+    scope: 'global',
     description: 'Runs automatically on a repeating timer',
     needsSchedule: 'interval',
     payloadVars: ['event.type', 'event.timestamp', 'event.runCount'],
@@ -388,6 +836,7 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'schedule_daily',
     label: 'Daily at Time',
     category: 'schedule',
+    scope: 'global',
     description: 'Runs once every day at a chosen time',
     needsSchedule: 'daily',
     payloadVars: ['event.type', 'event.timestamp'],
@@ -396,6 +845,7 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'schedule_weekly',
     label: 'Weekly on Day',
     category: 'schedule',
+    scope: 'global',
     description: 'Runs on a chosen weekday and time',
     needsSchedule: 'weekly',
     payloadVars: ['event.type', 'event.timestamp'],
@@ -404,6 +854,7 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'schedule_monthly',
     label: 'Monthly on Day',
     category: 'schedule',
+    scope: 'global',
     description: 'Runs once per month on a chosen day',
     needsSchedule: 'monthly',
     payloadVars: ['event.type', 'event.timestamp'],
@@ -412,6 +863,7 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
     type: 'schedule_date_field',
     label: 'On Date Field Due',
     category: 'schedule',
+    scope: 'field',
     description: 'Runs before, on, or after a record date/reminder field',
     needsLibrary: true,
     needsField: true,
@@ -421,40 +873,78 @@ export const START_EVENT_CATALOG: StartEventMeta[] = [
 
   // External & Sync
   {
-    type: 'chat_message',
-    label: 'New Chat Message',
+    type: 'sync_completed',
+    label: 'Sync Completed',
     category: 'external',
+    scope: 'global',
+    oppositeOf: 'sync_failed',
+    description: 'Fires after cloud / Google Drive sync finishes',
+    payloadVars: ['event.type', 'event.status', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'sync_failed',
+    label: 'Sync Failed',
+    category: 'external',
+    scope: 'global',
+    oppositeOf: 'sync_completed',
+    description: 'Fires when cloud / Google Drive sync encounters an error',
+    payloadVars: ['event.type', 'event.status', 'event.value', 'event.timestamp'],
+  },
+  {
+    type: 'chat_message',
+    label: 'Chat Message Received',
+    category: 'external',
+    scope: 'library',
+    oppositeOf: 'chat_message_sent',
     description: 'Fires when a new message arrives in shared library chat',
     needsLibrary: true,
     needsCondition: true,
     payloadVars: ['event.type', 'event.library', 'event.value', 'event.user', 'event.timestamp'],
   },
   {
+    type: 'chat_message_sent',
+    label: 'Chat Message Sent',
+    category: 'external',
+    scope: 'library',
+    oppositeOf: 'chat_message',
+    description: 'Fires when you send a message in shared library chat',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.value', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'comment_edited',
+    label: 'Chat Message Edited',
+    category: 'external',
+    scope: 'library',
+    oppositeOf: 'comment_deleted',
+    description: 'Fires when a message in shared chat is edited',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.value', 'event.user', 'event.timestamp'],
+  },
+  {
+    type: 'comment_deleted',
+    label: 'Chat Message Deleted',
+    category: 'external',
+    scope: 'library',
+    oppositeOf: 'comment_edited',
+    description: 'Fires when a message in shared chat is deleted',
+    needsLibrary: true,
+    payloadVars: ['event.type', 'event.library', 'event.user', 'event.timestamp'],
+  },
+  {
     type: 'webhook_received',
     label: 'Webhook / API Event',
     category: 'external',
+    scope: 'global',
     description: 'Fires when an external webhook or HTTP trigger hits this flow',
     needsTarget: 'Webhook path or key (e.g. /hooks/order)',
     payloadVars: ['event.type', 'event.target', 'event.value', 'event.timestamp'],
   },
   {
-    type: 'online_reconnected',
-    label: 'Back Online',
-    category: 'external',
-    description: 'Fires when the device reconnects after being offline',
-    payloadVars: ['event.type', 'event.timestamp'],
-  },
-  {
-    type: 'sync_completed',
-    label: 'Sync Completed',
-    category: 'external',
-    description: 'Fires after cloud / Google Drive sync finishes',
-    payloadVars: ['event.type', 'event.status', 'event.timestamp'],
-  },
-  {
     type: 'custom_event',
     label: 'Custom Event',
     category: 'external',
+    scope: 'global',
     description: 'Fires when another workflow emits a matching event name',
     needsTarget: 'Custom event name (e.g. order_ready)',
     needsCondition: true,
@@ -848,10 +1338,17 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
   },
   {
     type: 'string_ops',
-    label: 'Text Function',
+    label: 'String Methods',
     category: 'data',
-    description: 'Replace, slice, split, slugify, title case, pad',
+    description: 'Replace, slice, split, slug, camel/snake case, count, strip HTML, pad',
     defaultConfig: { textFn: 'replace', text: '{{name}}', arg1: ' ', arg2: '-', saveAs: 'result' },
+  },
+  {
+    type: 'int_ops',
+    label: 'Number / Int Methods',
+    category: 'data',
+    description: 'Parse int/float, round, clamp, even/odd, currency, %, ordinal, roman',
+    defaultConfig: { intFn: 'to_int', value: '{{amount}}', arg1: '2', arg2: '', saveAs: 'numResult' },
   },
   {
     type: 'list_append',
@@ -862,10 +1359,10 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
   },
   {
     type: 'list_ops',
-    label: 'List Function',
+    label: 'List / Array Methods',
     category: 'data',
-    description: 'Length, sort, unique, sum, avg, reverse, pick index',
-    defaultConfig: { listFn: 'length', listVar: 'items', arg1: '', saveAs: 'listResult' },
+    description: 'Length, first/last, sort, unique, filter, sum, avg, median, min/max',
+    defaultConfig: { listFn: 'length', listVar: 'items', arg1: '', arg2: '', saveAs: 'listResult' },
   },
   {
     type: 'transform_json',
@@ -873,6 +1370,13 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     category: 'data',
     description: 'Store a JSON template into a variable',
     defaultConfig: { saveAs: 'payload', template: '{"name":"{{name}}"}' },
+  },
+  {
+    type: 'json_ops',
+    label: 'JSON / Object Methods',
+    category: 'data',
+    description: 'Get/set path, keys, values, merge, delete key, prettify, validate',
+    defaultConfig: { jsonFn: 'get_path', source: '{"a":"1"}', arg1: 'a', arg2: '', saveAs: 'jsonResult' },
   },
   {
     type: 'regex_extract',
@@ -883,9 +1387,9 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
   },
   {
     type: 'date_calc',
-    label: 'Date Math',
+    label: 'Date & Time Methods',
     category: 'data',
-    description: 'Add/subtract days, hours, or months, or diff dates',
+    description: 'Add/diff days/hours/months, format, weekday, quarter, relative, age',
     defaultConfig: { dateValue: '{{today}}', amount: '7', dateUnit: 'days', saveAs: 'dueDate' },
   },
   {
@@ -894,6 +1398,13 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     category: 'data',
     description: 'Look up a value by key from JSON or key=value pairs',
     defaultConfig: { source: '{"a":"1","b":"2"}', key: 'a', fallback: '', saveAs: 'found' },
+  },
+  {
+    type: 'boolean_ops',
+    label: 'Boolean Methods',
+    category: 'logic',
+    description: 'NOT, AND, OR, XOR, toggle, Yes/No or 1/0 conversion',
+    defaultConfig: { boolFn: 'toggle', value: '{{flag}}', arg1: '', saveAs: 'boolResult' },
   },
 
   // Tools (Violet)
@@ -924,6 +1435,13 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     category: 'tools',
     description: 'Base64, URL encode/decode, or JSON escape text',
     defaultConfig: { encodeMode: 'base64_encode', text: '{{name}}', saveAs: 'encoded' },
+  },
+  {
+    type: 'type_convert',
+    label: 'Convert / Cast Type',
+    category: 'tools',
+    description: 'Convert values to string, int, float, boolean, list, date, JSON, or typeof',
+    defaultConfig: { convertTo: 'to_string', value: '{{value}}', fallback: '', saveAs: 'converted' },
   },
   {
     type: 'validate_value',
@@ -1028,18 +1546,24 @@ export function getBlockSummary(block: FlowBlock): string {
       return `${c.saveAs || 'text'} = ${c.mode || 'trim'}(${c.text || ''})`;
     case 'string_ops':
       return `${c.saveAs || 'result'} = ${c.textFn || 'replace'}(${c.text || ''})`;
+    case 'int_ops':
+      return `${c.saveAs || 'numResult'} = ${c.intFn || 'to_int'}(${c.value || '0'})`;
     case 'list_append':
       return `${c.listVar || 'items'}.push(${c.item || ''})`;
     case 'list_ops':
       return `${c.saveAs || 'listResult'} = ${c.listFn || 'length'}(${c.listVar || 'items'})`;
     case 'transform_json':
       return `${c.saveAs || 'payload'} = ${c.template || '{}'}`;
+    case 'json_ops':
+      return `${c.saveAs || 'jsonResult'} = ${c.jsonFn || 'get_path'}(${c.arg1 || 'key'})`;
     case 'regex_extract':
       return `${c.saveAs || 'match'} = /${c.pattern || ''}/ on ${c.text || ''}`;
     case 'date_calc':
-      return `${c.saveAs || 'dueDate'} = ${c.dateValue || 'today'} ${Number(c.amount || 0) >= 0 ? '+' : ''}${c.amount || '0'} ${c.dateUnit || 'days'}`;
+      return `${c.saveAs || 'dueDate'} = ${c.dateUnit || 'days'}(${c.dateValue || 'today'}${c.amount ? `, ${c.amount}` : ''})`;
     case 'map_lookup':
       return `${c.saveAs || 'found'} = map[${c.key || '?'}]`;
+    case 'boolean_ops':
+      return `${c.saveAs || 'boolResult'} = ${c.boolFn || 'toggle'}(${c.value || 'false'})`;
     case 'generate_id':
       return `${c.saveAs || 'id'} = ${c.prefix || 'ID'}-####`;
     case 'timestamp':
@@ -1048,6 +1572,8 @@ export function getBlockSummary(block: FlowBlock): string {
       return `${c.saveAs || 'rand'} ∈ [${c.min || '1'}, ${c.max || '100'}]`;
     case 'hash_encode':
       return `${c.saveAs || 'encoded'} = ${c.encodeMode || 'base64_encode'}(${c.text || ''})`;
+    case 'type_convert':
+      return `${c.saveAs || 'converted'} = ${c.convertTo || 'to_string'}(${c.value || ''})`;
     case 'validate_value':
       return `${c.saveAs || 'isValid'} = is_${c.validateKind || 'email'}(${c.value || ''})`;
     case 'comment_note':

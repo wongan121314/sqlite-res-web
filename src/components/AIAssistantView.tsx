@@ -59,6 +59,28 @@ import { ChartAgg, ChartType, SvgChart } from './SvgChart';
 import { STORAGE_KEYS } from '../utils/persistence';
 import { IconTilePicker } from './IconTilePicker';
 import { normalizeDateForField } from '../utils/dateUtils';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  BLOCK_META_MAP,
+  FlowBlock,
+  FlowBlockType,
+  FlowBranch,
+  FlowWorkflow,
+  START_EVENT_CATALOG,
+  StartEventType,
+  StartTriggerConfig,
+  createBlock,
+  fkUid,
+  formatTriggerSummary,
+  getDefaultTriggerConfig,
+} from './flowkit/types';
+import {
+  deleteWorkflowFromCloud,
+  loadStoredWorkflows,
+  pushWorkflowToCloud,
+  saveStoredWorkflows,
+} from './flowkit/storage';
+import { LiveFlowCallbacks, executeFlowWorkflowLive } from './flowkit/liveRuntime';
 
 const MAX_ATTACHMENT_BYTES = 1024 * 1024; // 1 MB
 
@@ -330,6 +352,67 @@ export type ProposedAssistantAction =
       summary?: string;
       status: AssistantActionStatus;
       error?: string;
+    }
+  | {
+      id: string;
+      type: 'create_workflow';
+      name: string;
+      description?: string;
+      folder?: string;
+      tags?: string[];
+      favorite?: boolean;
+      triggerConfig: StartTriggerConfig;
+      blocks: FlowBlock[];
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'update_workflow';
+      workflowId: string;
+      workflowName?: string;
+      patch: {
+        name?: string;
+        description?: string;
+        folder?: string;
+        tags?: string[];
+        favorite?: boolean;
+        triggerConfig?: StartTriggerConfig;
+        blocks?: FlowBlock[];
+      };
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'toggle_workflow';
+      workflowId: string;
+      workflowName?: string;
+      enabled: boolean;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'run_workflow';
+      workflowId: string;
+      workflowName?: string;
+      dryRun?: boolean;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
+    }
+  | {
+      id: string;
+      type: 'delete_workflow';
+      workflowId: string;
+      workflowName?: string;
+      summary?: string;
+      status: AssistantActionStatus;
+      error?: string;
     };
 
 interface LocalAttachment extends AssistantAttachmentPayload {
@@ -488,6 +571,8 @@ export interface AIAssistantViewProps {
   onToggleAutomation?: (id: string, enabled?: boolean) => { ok: boolean; error?: string };
   onRunAutomation?: (id: string) => { ok: boolean; error?: string };
   onDeleteAutomation?: (id: string) => { ok: boolean; error?: string };
+  liveFlowCallbacks?: LiveFlowCallbacks;
+  fbUser?: FirebaseUser | null;
   initialDraft?: { id: number; text: string; libraryId?: string } | null;
   onClearInitialDraft?: () => void;
 }
@@ -759,9 +844,9 @@ function buildWorkspaceSnapshot(
   }
 
   // Automations / Macros snapshot
-  const autoSection = ['\n\n=== WORKFLOW AUTOMATIONS / MACROS ==='];
+  const autoSection = ['\n\n=== CLASSIC AUTOMATIONS / MACROS ==='];
   if (automations.length === 0) {
-    autoSection.push('(No automations or macros saved yet.)');
+    autoSection.push('(No classic automations or macros saved yet.)');
   } else {
     automations.slice(0, 50).forEach((a) => {
       autoSection.push(
@@ -770,6 +855,32 @@ function buildWorkspaceSnapshot(
     });
   }
   lines.push(autoSection.join('\n'));
+
+  // Visual FlowKit Workflows snapshot
+  const flowList = loadStoredWorkflows();
+  const flowSection = ['\n\n=== VISUAL WORKFLOWS (FLOWKIT) ==='];
+  if (flowList.length === 0) {
+    flowSection.push('(No visual FlowKit workflows saved yet.)');
+  } else {
+    flowList.slice(0, 60).forEach((wf) => {
+      const cfg = wf.triggerConfig;
+      const evtMeta = cfg?.eventType
+        ? START_EVENT_CATALOG.find((e) => e.type === cfg.eventType)
+        : undefined;
+      const blockTypes: string[] = [];
+      const collect = (arr: FlowBlock[]) => {
+        for (const b of arr) {
+          blockTypes.push(b.type);
+          b.branches?.forEach((br) => collect(br.children || []));
+        }
+      };
+      collect(wf.blocks || []);
+      flowSection.push(
+        `- id=${wf.id} | name="${wf.name}" | enabled=${cfg?.enabled !== false} | mode=${cfg?.mode || 'manual'} | event=${cfg?.eventType || 'manual'} | scope=${evtMeta?.scope || (cfg?.fieldKey ? 'field' : cfg?.libraryId ? 'library' : 'global')} | libraryId=${cfg?.libraryId || '-'} | fieldKey=${cfg?.fieldKey || '-'} | folder="${wf.folder || ''}" | blocks=${blockTypes.length} [${blockTypes.slice(0, 12).join(', ')}${blockTypes.length > 12 ? ', ...' : ''}]`
+      );
+    });
+  }
+  lines.push(flowSection.join('\n'));
 
   return lines.join('\n').slice(0, 58000);
 }
@@ -856,6 +967,100 @@ function sanitizeEditFieldInputs(raw: unknown): ProposedLibraryFieldEdit[] {
   return out;
 }
 
+const VALID_FLOW_EVENTS = new Set<StartEventType>(START_EVENT_CATALOG.map((e) => e.type));
+
+function countFlowBlocks(blocks: FlowBlock[]): number {
+  let count = 0;
+  for (const b of blocks) {
+    count += 1;
+    if (b.branches) {
+      for (const br of b.branches) count += countFlowBlocks(br.children || []);
+    }
+  }
+  return count;
+}
+
+function sanitizeFlowBlocks(raw: unknown): FlowBlock[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FlowBlock[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawType = typeof obj.type === 'string' ? (obj.type.trim() as FlowBlockType) : null;
+    if (!rawType || !(rawType in BLOCK_META_MAP)) continue;
+    const configPatch: Record<string, string> = {};
+    if (obj.config && typeof obj.config === 'object' && !Array.isArray(obj.config)) {
+      for (const [k, v] of Object.entries(obj.config as Record<string, unknown>)) {
+        if (v !== undefined && v !== null) configPatch[k] = String(v);
+      }
+    }
+    const base = createBlock(rawType, {
+      label: typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined,
+      muted: typeof obj.muted === 'boolean' ? obj.muted : undefined,
+      note: typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined,
+    });
+    base.config = { ...base.config, ...configPatch };
+    if (Array.isArray(obj.branches)) {
+      const sanitizedBranches: FlowBranch[] = [];
+      obj.branches.forEach((br, idx) => {
+        if (!br || typeof br !== 'object') return;
+        const bObj = br as Record<string, unknown>;
+        const label =
+          typeof bObj.label === 'string' && bObj.label.trim()
+            ? bObj.label.trim()
+            : base.branches?.[idx]?.label || `Path ${idx + 1}`;
+        sanitizedBranches.push({
+          id: base.branches?.[idx]?.id || fkUid('br'),
+          label,
+          children: sanitizeFlowBlocks(bObj.children),
+        });
+      });
+      if (sanitizedBranches.length > 0) base.branches = sanitizedBranches;
+    }
+    out.push(base);
+  }
+  return out;
+}
+
+function sanitizeTriggerConfig(raw: unknown): StartTriggerConfig {
+  const def = getDefaultTriggerConfig('Manual Run');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return def;
+  const obj = raw as Record<string, unknown>;
+  const mode = obj.mode === 'auto' ? 'auto' : 'manual';
+  const rawEvt = typeof obj.eventType === 'string' ? (obj.eventType.trim() as StartEventType) : undefined;
+  const eventType = rawEvt && VALID_FLOW_EVENTS.has(rawEvt) ? rawEvt : undefined;
+  return {
+    ...def,
+    mode,
+    enabled: obj.enabled !== false,
+    manualLabel: typeof obj.manualLabel === 'string' ? obj.manualLabel : undefined,
+    requireConfirm: typeof obj.requireConfirm === 'boolean' ? obj.requireConfirm : undefined,
+    manualInputs: typeof obj.manualInputs === 'string' ? obj.manualInputs : undefined,
+    shortcutHint: typeof obj.shortcutHint === 'string' ? obj.shortcutHint : undefined,
+    eventType: mode === 'auto' ? eventType || 'record_created' : undefined,
+    libraryId: typeof obj.libraryId === 'string' && obj.libraryId.trim() ? obj.libraryId.trim() : undefined,
+    libraryName: typeof obj.libraryName === 'string' && obj.libraryName.trim() ? obj.libraryName.trim() : undefined,
+    fieldKey: typeof obj.fieldKey === 'string' && obj.fieldKey.trim() ? obj.fieldKey.trim() : undefined,
+    fieldLabel: typeof obj.fieldLabel === 'string' && obj.fieldLabel.trim() ? obj.fieldLabel.trim() : undefined,
+    filterEnabled: typeof obj.filterEnabled === 'boolean' ? obj.filterEnabled : undefined,
+    filterOp: typeof obj.filterOp === 'string' ? obj.filterOp : undefined,
+    filterValue: obj.filterValue !== undefined ? String(obj.filterValue) : undefined,
+    targetValue: obj.targetValue !== undefined ? String(obj.targetValue) : undefined,
+    intervalValue: obj.intervalValue !== undefined ? String(obj.intervalValue) : undefined,
+    intervalUnit:
+      obj.intervalUnit === 'minutes' || obj.intervalUnit === 'hours' || obj.intervalUnit === 'days'
+        ? obj.intervalUnit
+        : undefined,
+    timeOfDay: typeof obj.timeOfDay === 'string' ? obj.timeOfDay : undefined,
+    dayOfWeek: typeof obj.dayOfWeek === 'string' ? obj.dayOfWeek : undefined,
+    dayOfMonth: obj.dayOfMonth !== undefined ? String(obj.dayOfMonth) : undefined,
+    daysOffset: obj.daysOffset !== undefined ? String(obj.daysOffset) : undefined,
+    cooldownSeconds: obj.cooldownSeconds !== undefined ? String(obj.cooldownSeconds) : undefined,
+    runOncePerRecord: typeof obj.runOncePerRecord === 'boolean' ? obj.runOncePerRecord : undefined,
+    description: typeof obj.description === 'string' ? obj.description : undefined,
+  };
+}
+
 const VALID_ACTION_TYPES = new Set([
   'create',
   'update',
@@ -872,6 +1077,11 @@ const VALID_ACTION_TYPES = new Set([
   'toggle_automation',
   'run_automation',
   'delete_automation',
+  'create_workflow',
+  'update_workflow',
+  'toggle_workflow',
+  'run_workflow',
+  'delete_workflow',
 ]);
 
 function parseAssistantResponse(
@@ -1156,6 +1366,95 @@ function parseAssistantResponse(
               summary,
               status: 'pending',
             });
+          } else if (rawType === 'create_workflow') {
+            const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+            if (!name) continue;
+            const triggerConfig = sanitizeTriggerConfig(obj.triggerConfig || obj);
+            const blocks = sanitizeFlowBlocks(obj.blocks);
+            actions.push({
+              id,
+              type: 'create_workflow',
+              name,
+              description: typeof obj.description === 'string' ? obj.description : undefined,
+              folder: typeof obj.folder === 'string' ? obj.folder.trim() : undefined,
+              tags: Array.isArray(obj.tags) ? obj.tags.map(String).slice(0, 10) : undefined,
+              favorite: typeof obj.favorite === 'boolean' ? obj.favorite : undefined,
+              triggerConfig,
+              blocks,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'update_workflow') {
+            const workflowId = typeof obj.workflowId === 'string' ? obj.workflowId.trim() : '';
+            const workflowName = typeof obj.workflowName === 'string' ? obj.workflowName.trim() : undefined;
+            if (!workflowId && !workflowName) continue;
+            const patch: {
+              name?: string;
+              description?: string;
+              folder?: string;
+              tags?: string[];
+              favorite?: boolean;
+              triggerConfig?: StartTriggerConfig;
+              blocks?: FlowBlock[];
+            } = {};
+            if (typeof obj.name === 'string' && obj.name.trim()) patch.name = obj.name.trim();
+            if (typeof obj.description === 'string') patch.description = obj.description;
+            if (typeof obj.folder === 'string') patch.folder = obj.folder.trim();
+            if (Array.isArray(obj.tags)) patch.tags = obj.tags.map(String).slice(0, 10);
+            if (typeof obj.favorite === 'boolean') patch.favorite = obj.favorite;
+            if (obj.triggerConfig && typeof obj.triggerConfig === 'object') {
+              patch.triggerConfig = sanitizeTriggerConfig(obj.triggerConfig);
+            }
+            if (Array.isArray(obj.blocks)) {
+              patch.blocks = sanitizeFlowBlocks(obj.blocks);
+            }
+            actions.push({
+              id,
+              type: 'update_workflow',
+              workflowId,
+              workflowName,
+              patch,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'toggle_workflow') {
+            const workflowId = typeof obj.workflowId === 'string' ? obj.workflowId.trim() : '';
+            const workflowName = typeof obj.workflowName === 'string' ? obj.workflowName.trim() : undefined;
+            if (!workflowId && !workflowName) continue;
+            actions.push({
+              id,
+              type: 'toggle_workflow',
+              workflowId,
+              workflowName,
+              enabled: obj.enabled !== false,
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'run_workflow') {
+            const workflowId = typeof obj.workflowId === 'string' ? obj.workflowId.trim() : '';
+            const workflowName = typeof obj.workflowName === 'string' ? obj.workflowName.trim() : undefined;
+            if (!workflowId && !workflowName) continue;
+            actions.push({
+              id,
+              type: 'run_workflow',
+              workflowId,
+              workflowName,
+              dryRun: Boolean(obj.dryRun),
+              summary,
+              status: 'pending',
+            });
+          } else if (rawType === 'delete_workflow') {
+            const workflowId = typeof obj.workflowId === 'string' ? obj.workflowId.trim() : '';
+            const workflowName = typeof obj.workflowName === 'string' ? obj.workflowName.trim() : undefined;
+            if (!workflowId && !workflowName) continue;
+            actions.push({
+              id,
+              type: 'delete_workflow',
+              workflowId,
+              workflowName,
+              summary,
+              status: 'pending',
+            });
           }
         }
         return '';
@@ -1282,6 +1581,8 @@ export function AIAssistantView({
   onToggleAutomation,
   onRunAutomation,
   onDeleteAutomation,
+  liveFlowCallbacks,
+  fbUser,
   initialDraft,
   onClearInitialDraft,
 }: AIAssistantViewProps) {
@@ -2047,6 +2348,127 @@ export function AIAssistantView({
       updateActionState(messageId, action.id, (a) =>
         res.ok ? { ...a, status: 'saved', error: undefined } : { ...a, status: 'error', error: res.error || 'Could not delete automation.' }
       );
+      return;
+    }
+
+    const resolveWorkflow = (id?: string, name?: string) => {
+      const list = loadStoredWorkflows();
+      const found =
+        (id ? list.find((w) => w.id === id) : undefined) ||
+        (name ? list.find((w) => w.name.toLowerCase() === name.toLowerCase()) : undefined);
+      return { list, found };
+    };
+
+    if (action.type === 'create_workflow') {
+      const list = loadStoredWorkflows();
+      const newWf: FlowWorkflow = {
+        id: fkUid('wf'),
+        name: action.name,
+        description: action.description || '',
+        folder: action.folder,
+        tags: action.tags,
+        favorite: action.favorite,
+        trigger: formatTriggerSummary(action.triggerConfig),
+        triggerConfig: action.triggerConfig,
+        blocks: action.blocks,
+        updatedAt: new Date().toISOString(),
+      };
+      const next = [newWf, ...list];
+      saveStoredWorkflows(next, newWf.id);
+      if (fbUser) void pushWorkflowToCloud(fbUser, newWf).catch(() => {});
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    if (action.type === 'update_workflow') {
+      const { list, found } = resolveWorkflow(action.workflowId, action.workflowName);
+      if (!found) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Visual workflow not found.' }));
+        return;
+      }
+      const nextCfg = action.patch.triggerConfig || found.triggerConfig;
+      const updated: FlowWorkflow = {
+        ...found,
+        ...(action.patch.name !== undefined ? { name: action.patch.name } : {}),
+        ...(action.patch.description !== undefined ? { description: action.patch.description } : {}),
+        ...(action.patch.folder !== undefined ? { folder: action.patch.folder } : {}),
+        ...(action.patch.tags !== undefined ? { tags: action.patch.tags } : {}),
+        ...(action.patch.favorite !== undefined ? { favorite: action.patch.favorite } : {}),
+        ...(nextCfg ? { triggerConfig: nextCfg, trigger: formatTriggerSummary(nextCfg, found.trigger) } : {}),
+        ...(action.patch.blocks ? { blocks: action.patch.blocks } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      const next = list.map((w) => (w.id === found.id ? updated : w));
+      saveStoredWorkflows(next);
+      if (fbUser) void pushWorkflowToCloud(fbUser, updated).catch(() => {});
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    if (action.type === 'toggle_workflow') {
+      const { list, found } = resolveWorkflow(action.workflowId, action.workflowName);
+      if (!found) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Visual workflow not found.' }));
+        return;
+      }
+      const cfg: StartTriggerConfig = {
+        ...(found.triggerConfig || getDefaultTriggerConfig(found.trigger)),
+        enabled: action.enabled,
+      };
+      const updated: FlowWorkflow = {
+        ...found,
+        triggerConfig: cfg,
+        trigger: formatTriggerSummary(cfg, found.trigger),
+        updatedAt: new Date().toISOString(),
+      };
+      saveStoredWorkflows(list.map((w) => (w.id === found.id ? updated : w)));
+      if (fbUser) void pushWorkflowToCloud(fbUser, updated).catch(() => {});
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
+      return;
+    }
+
+    if (action.type === 'run_workflow') {
+      const { list, found } = resolveWorkflow(action.workflowId, action.workflowName);
+      if (!found) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Visual workflow not found.' }));
+        return;
+      }
+      if (!liveFlowCallbacks) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Workflow runner unavailable.' }));
+        return;
+      }
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saving', error: undefined }));
+      try {
+        const log = await executeFlowWorkflowLive(found, liveFlowCallbacks, {
+          triggerSource: 'AI Assistant',
+          dryRun: action.dryRun,
+          allWorkflows: list,
+          recordLog: true,
+        });
+        updateActionState(messageId, action.id, (a) =>
+          log.status === 'error'
+            ? { ...a, status: 'error', error: log.errorMessage || 'Workflow run failed.' }
+            : { ...a, status: 'saved', error: undefined }
+        );
+      } catch (err) {
+        updateActionState(messageId, action.id, (a) => ({
+          ...a,
+          status: 'error',
+          error: (err as Error).message || 'Workflow run failed.',
+        }));
+      }
+      return;
+    }
+
+    if (action.type === 'delete_workflow') {
+      const { list, found } = resolveWorkflow(action.workflowId, action.workflowName);
+      if (!found) {
+        updateActionState(messageId, action.id, (a) => ({ ...a, status: 'error', error: 'Visual workflow not found.' }));
+        return;
+      }
+      saveStoredWorkflows(list.filter((w) => w.id !== found.id));
+      if (fbUser) void deleteWorkflowFromCloud(fbUser, found.id).catch(() => {});
+      updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
     }
   };
 
@@ -2887,7 +3309,8 @@ function ActionConfirmationCard({
   const isDestructive =
     action.type === 'delete_library' ||
     action.type === 'delete_group' ||
-    action.type === 'delete_automation';
+    action.type === 'delete_automation' ||
+    action.type === 'delete_workflow';
   const editable = action.status === 'pending' || action.status === 'error';
 
   const getBadge = () => {
@@ -2922,6 +3345,16 @@ function ActionConfirmationCard({
         return { label: 'Run Macro', icon: <Play className="w-3 h-3" />, tone: 'accent' };
       case 'delete_automation':
         return { label: 'Delete Macro', icon: <Trash2 className="w-3 h-3" />, tone: 'danger' };
+      case 'create_workflow':
+        return { label: 'New Workflow', icon: <Zap className="w-3 h-3" />, tone: 'accent' };
+      case 'update_workflow':
+        return { label: 'Edit Workflow', icon: <Zap className="w-3 h-3" />, tone: 'amber' };
+      case 'toggle_workflow':
+        return { label: action.enabled ? 'Enable Workflow' : 'Disable Workflow', icon: <Zap className="w-3 h-3" />, tone: 'amber' };
+      case 'run_workflow':
+        return { label: action.dryRun ? 'Test Workflow' : 'Run Workflow', icon: <Play className="w-3 h-3" />, tone: 'accent' };
+      case 'delete_workflow':
+        return { label: 'Delete Workflow', icon: <Trash2 className="w-3 h-3" />, tone: 'danger' };
     }
   };
 
@@ -2984,6 +3417,13 @@ function ActionConfirmationCard({
       case 'run_automation':
       case 'delete_automation':
         return action.automationName || action.automationId || 'Automation';
+      case 'create_workflow':
+        return action.name;
+      case 'update_workflow':
+      case 'toggle_workflow':
+      case 'run_workflow':
+      case 'delete_workflow':
+        return action.workflowName || action.workflowId || 'Workflow';
     }
   })();
 
@@ -3167,6 +3607,37 @@ function ActionConfirmationCard({
       {action.type === 'delete_automation' && (
         <p className="text-[11.5px] text-[var(--danger)]">
           Permanently removes this workflow automation / macro from Workspace Settings.
+        </p>
+      )}
+
+      {action.type === 'create_workflow' && (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1 text-[11.5px]">
+          <div>
+            <strong>Trigger:</strong> {formatTriggerSummary(action.triggerConfig)}
+            {action.folder ? ` · Folder: ${action.folder}` : ''}
+          </div>
+          <div>
+            <strong>Blocks ({countFlowBlocks(action.blocks)}):</strong>{' '}
+            {action.blocks.map((b) => b.label || b.type).join(' → ') || 'Start only'}
+          </div>
+        </div>
+      )}
+
+      {action.type === 'update_workflow' && (
+        <div className="text-[11.5px] text-[var(--text-secondary)] space-y-0.5">
+          {action.patch.name && <div><strong>New name:</strong> {action.patch.name}</div>}
+          {action.patch.triggerConfig && (
+            <div><strong>Trigger:</strong> {formatTriggerSummary(action.patch.triggerConfig)}</div>
+          )}
+          {action.patch.blocks && (
+            <div><strong>Blocks:</strong> {countFlowBlocks(action.patch.blocks)} block(s)</div>
+          )}
+        </div>
+      )}
+
+      {action.type === 'delete_workflow' && (
+        <p className="text-[11.5px] text-[var(--danger)]">
+          Permanently removes this visual FlowKit workflow from your workspace.
         </p>
       )}
 

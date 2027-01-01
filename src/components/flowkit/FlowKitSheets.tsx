@@ -171,7 +171,7 @@ export function QuickInsertSheet({
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {['branching', 'loop', 'math', 'text', 'list', 'validate'].map((chip) => (
+            {['branching', 'loop', 'string', 'int', 'date', 'list', 'json', 'convert', 'boolean', 'validate'].map((chip) => (
               <button
                 key={chip}
                 type="button"
@@ -320,17 +320,21 @@ const CONFIG_LABELS: Record<string, string> = {
   defaultValue: 'Default value',
   mode: 'Transform mode',
   mathFn: 'Math function',
-  textFn: 'Text function',
-  listFn: 'List function',
-  arg1: 'Argument 1 (search / sep / start / index)',
-  arg2: 'Argument 2 (replace / end / pad)',
+  textFn: 'String method',
+  intFn: 'Number / Int method',
+  listFn: 'List / Array method',
+  jsonFn: 'JSON / Object method',
+  boolFn: 'Boolean method',
+  convertTo: 'Convert / Cast to',
+  arg1: 'Argument 1 (search / sep / start / path / min / format)',
+  arg2: 'Argument 2 (replace / end / value / max / decimals)',
   listVar: 'List variable or comma-separated values',
   item: 'Item to append',
   template: 'JSON template',
   pattern: 'Regex pattern',
   dateValue: 'Base date (blank = today)',
-  amount: 'Amount (or 2nd date for diff_days)',
-  dateUnit: 'Date operation / unit',
+  amount: 'Amount / Format / 2nd date (for diff)',
+  dateUnit: 'Date / Time method',
   source: 'JSON object or key=value pairs',
   key: 'Lookup key',
   fallback: 'Fallback value if missing',
@@ -547,7 +551,11 @@ export function NodeInspectorSheet({
             const isMathOp = key === 'op' && block.type === 'math_calc';
             const isMathFn = key === 'mathFn' && block.type === 'advanced_math';
             const isTextFn = key === 'textFn' && block.type === 'string_ops';
+            const isIntFn = key === 'intFn' && block.type === 'int_ops';
             const isListFn = key === 'listFn' && block.type === 'list_ops';
+            const isJsonFn = key === 'jsonFn' && block.type === 'json_ops';
+            const isBoolFn = key === 'boolFn' && block.type === 'boolean_ops';
+            const isConvertTo = key === 'convertTo' && block.type === 'type_convert';
             const isDateUnit = key === 'dateUnit' && block.type === 'date_calc';
             const isEncodeMode = key === 'encodeMode' && block.type === 'hash_encode';
             const isValidateKind = key === 'validateKind' && block.type === 'validate_value';
@@ -570,7 +578,11 @@ export function NodeInspectorSheet({
               isMathOp ||
               isMathFn ||
               isTextFn ||
+              isIntFn ||
               isListFn ||
+              isJsonFn ||
+              isBoolFn ||
+              isConvertTo ||
               isDateUnit ||
               isEncodeMode ||
               isValidateKind ||
@@ -725,35 +737,219 @@ export function NodeInspectorSheet({
                   </select>
                 ) : isTextFn ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
-                    <option value="replace">Replace (arg1 → arg2)</option>
-                    <option value="slice">Slice (arg1=start, arg2=end)</option>
-                    <option value="split_pick">Split &amp; Pick (arg1=sep, arg2=idx)</option>
-                    <option value="concat">Concat (text + arg1 + arg2)</option>
-                    <option value="pad_start">Pad Start (arg1=len, arg2=char)</option>
-                    <option value="slugify">Slugify (url-safe)</option>
-                    <option value="title_case">Title Case</option>
-                    <option value="contains_count">Count occurrences of arg1</option>
+                    <optgroup label="Transform & Case">
+                      <option value="upper">UPPERCASE</option>
+                      <option value="lower">lowercase</option>
+                      <option value="capitalize">Capitalize first letter</option>
+                      <option value="title_case">Title Case</option>
+                      <option value="camel_case">camelCase</option>
+                      <option value="snake_case">snake_case</option>
+                      <option value="kebab_case">kebab-case</option>
+                      <option value="slugify">Slugify (url-safe)</option>
+                      <option value="initials">Initials (e.g. JD)</option>
+                      <option value="reverse">Reverse characters</option>
+                    </optgroup>
+                    <optgroup label="Edit & Clean">
+                      <option value="replace">Replace all (arg1 → arg2)</option>
+                      <option value="replace_first">Replace first (arg1 → arg2)</option>
+                      <option value="replace_regex">Replace regex (arg1 → arg2)</option>
+                      <option value="trim">Trim both ends</option>
+                      <option value="trim_start">Trim start</option>
+                      <option value="trim_end">Trim end</option>
+                      <option value="remove_digits">Remove digits</option>
+                      <option value="only_digits">Keep digits only</option>
+                      <option value="only_letters">Keep letters only</option>
+                      <option value="strip_html">Strip HTML tags</option>
+                    </optgroup>
+                    <optgroup label="Slice, Split & Pad">
+                      <option value="slice">Slice (arg1=start, arg2=end)</option>
+                      <option value="truncate">Truncate (arg1=len, arg2=suffix)</option>
+                      <option value="split_pick">Split &amp; Pick (arg1=sep, arg2=idx)</option>
+                      <option value="split_list">Split to List (arg1=sep)</option>
+                      <option value="concat">Concat (text + arg1 + arg2)</option>
+                      <option value="pad_start">Pad Start (arg1=len, arg2=char)</option>
+                      <option value="pad_end">Pad End (arg1=len, arg2=char)</option>
+                      <option value="repeat">Repeat N times (arg1)</option>
+                    </optgroup>
+                    <optgroup label="Inspect">
+                      <option value="length">Length (chars)</option>
+                      <option value="word_count">Word count</option>
+                      <option value="contains">Contains (arg1) → true/false</option>
+                      <option value="starts_with">Starts with (arg1)</option>
+                      <option value="ends_with">Ends with (arg1)</option>
+                      <option value="index_of">Index of (arg1)</option>
+                      <option value="last_index_of">Last index of (arg1)</option>
+                      <option value="contains_count">Count occurrences (arg1)</option>
+                      <option value="is_empty">Is empty</option>
+                      <option value="is_blank">Is blank / whitespace</option>
+                    </optgroup>
+                  </select>
+                ) : isIntFn ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <optgroup label="Convert & Round">
+                      <option value="to_int">To Integer (truncate)</option>
+                      <option value="to_float">To Float (arg1 = decimals)</option>
+                      <option value="round">Round (arg1 = decimals)</option>
+                      <option value="floor">Floor (round down)</option>
+                      <option value="ceil">Ceil (round up)</option>
+                      <option value="abs">Absolute value</option>
+                      <option value="sign">Sign (-1, 0, 1)</option>
+                      <option value="clamp">Clamp (arg1=min, arg2=max)</option>
+                    </optgroup>
+                    <optgroup label="Arithmetic">
+                      <option value="add">Add (+ arg1)</option>
+                      <option value="sub">Subtract (− arg1)</option>
+                      <option value="mul">Multiply (× arg1)</option>
+                      <option value="div">Divide (÷ arg1)</option>
+                      <option value="mod">Modulo (% arg1)</option>
+                      <option value="pow">Power (^ arg1)</option>
+                      <option value="sqrt">Square root</option>
+                    </optgroup>
+                    <optgroup label="Checks (true/false)">
+                      <option value="is_even">Is even</option>
+                      <option value="is_odd">Is odd</option>
+                      <option value="is_positive">Is positive (&gt; 0)</option>
+                      <option value="is_negative">Is negative (&lt; 0)</option>
+                      <option value="is_integer">Is whole integer</option>
+                      <option value="is_between">Is between (arg1, arg2)</option>
+                    </optgroup>
+                    <optgroup label="Format">
+                      <option value="format_currency">Currency (arg1=symbol, arg2=dec)</option>
+                      <option value="format_percent">Percent (arg1=decimals)</option>
+                      <option value="format_fixed">Fixed decimals (arg1=dec)</option>
+                      <option value="to_short">Short form (1.2K / 3.4M)</option>
+                      <option value="to_ordinal">Ordinal (1st, 2nd, 3rd)</option>
+                      <option value="to_roman">Roman numeral (XIV)</option>
+                    </optgroup>
                   </select>
                 ) : isListFn ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
-                    <option value="length">Length (item count)</option>
-                    <option value="sort_asc">Sort A → Z / 0 → 9</option>
-                    <option value="sort_desc">Sort Z → A / 9 → 0</option>
-                    <option value="unique">Unique (deduplicate)</option>
-                    <option value="reverse">Reverse order</option>
-                    <option value="join">Join (arg1 = separator)</option>
-                    <option value="get_index">Get item at index (arg1)</option>
-                    <option value="remove_item">Remove matching item (arg1)</option>
-                    <option value="sum">Sum numbers</option>
-                    <option value="avg">Average numbers</option>
+                    <optgroup label="Inspect & Pick">
+                      <option value="length">Length (item count)</option>
+                      <option value="is_empty">Is empty</option>
+                      <option value="first">First item</option>
+                      <option value="last">Last item</option>
+                      <option value="get_index">Get at index (arg1)</option>
+                      <option value="contains">Contains item (arg1)</option>
+                      <option value="index_of">Index of item (arg1)</option>
+                      <option value="count_match">Count exact matches (arg1)</option>
+                    </optgroup>
+                    <optgroup label="Modify">
+                      <option value="push">Push / add to end (arg1)</option>
+                      <option value="unshift">Unshift / add to start (arg1)</option>
+                      <option value="pop">Pop / remove last</option>
+                      <option value="shift">Shift / remove first</option>
+                      <option value="remove_item">Remove matching item (arg1)</option>
+                      <option value="remove_index">Remove at index (arg1)</option>
+                      <option value="replace_item">Replace item (arg1 → arg2)</option>
+                      <option value="slice">Slice (arg1=start, arg2=end)</option>
+                    </optgroup>
+                    <optgroup label="Order & Filter">
+                      <option value="sort_asc">Sort A → Z / 0 → 9</option>
+                      <option value="sort_desc">Sort Z → A / 9 → 0</option>
+                      <option value="unique">Unique (deduplicate)</option>
+                      <option value="reverse">Reverse order</option>
+                      <option value="shuffle">Shuffle randomly</option>
+                      <option value="filter_contains">Filter contains (arg1)</option>
+                      <option value="filter_not_empty">Filter non-empty</option>
+                      <option value="filter_gt">Filter numbers &gt; arg1</option>
+                      <option value="filter_lt">Filter numbers &lt; arg1</option>
+                      <option value="join">Join (arg1 = separator)</option>
+                    </optgroup>
+                    <optgroup label="Numbers & JSON">
+                      <option value="sum">Sum numbers</option>
+                      <option value="avg">Average numbers</option>
+                      <option value="min">Minimum number</option>
+                      <option value="max">Maximum number</option>
+                      <option value="median">Median number</option>
+                      <option value="to_json">List → JSON array</option>
+                      <option value="from_json">JSON array → List</option>
+                    </optgroup>
+                  </select>
+                ) : isJsonFn ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="get_path">Get path (arg1=a.b, arg2=fallback)</option>
+                    <option value="set_path">Set path (arg1=a.b, arg2=value)</option>
+                    <option value="delete_key">Delete key (arg1)</option>
+                    <option value="has_key">Has key (arg1) → true/false</option>
+                    <option value="keys">Get all keys (list)</option>
+                    <option value="values">Get all values (list)</option>
+                    <option value="length">Key / item count</option>
+                    <option value="merge">Merge with JSON (arg1)</option>
+                    <option value="prettify">Prettify JSON</option>
+                    <option value="minify">Minify JSON</option>
+                    <option value="is_valid">Is valid JSON</option>
+                    <option value="to_query_string">To URL query string</option>
+                  </select>
+                ) : isBoolFn ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="toggle">Toggle / NOT (!value)</option>
+                    <option value="and">AND (value &amp;&amp; arg1)</option>
+                    <option value="or">OR (value || arg1)</option>
+                    <option value="xor">XOR (only one true)</option>
+                    <option value="nand">NAND (!(a &amp;&amp; b))</option>
+                    <option value="nor">NOR (!(a || b))</option>
+                    <option value="to_yes_no">Convert → Yes / No</option>
+                    <option value="to_one_zero">Convert → 1 / 0</option>
+                  </select>
+                ) : isConvertTo ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="to_string">To String</option>
+                    <option value="to_int">To Integer</option>
+                    <option value="to_float">To Float / Decimal</option>
+                    <option value="to_bool">To Boolean (true/false)</option>
+                    <option value="to_list">To List (comma-separated)</option>
+                    <option value="to_json_string">To JSON string</option>
+                    <option value="to_date">To Date (YYYY-MM-DD)</option>
+                    <option value="typeof">Detect type (typeof)</option>
+                    <option value="coalesce">Coalesce (use fallback if empty)</option>
                   </select>
                 ) : isDateUnit ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
-                    <option value="days">Days (+/−)</option>
-                    <option value="hours">Hours (+/−)</option>
-                    <option value="months">Months (+/−)</option>
-                    <option value="years">Years (+/−)</option>
-                    <option value="diff_days">Diff in days (amount = 2nd date)</option>
+                    <optgroup label="Add / Subtract">
+                      <option value="days">Add/Sub Days</option>
+                      <option value="weeks">Add/Sub Weeks</option>
+                      <option value="months">Add/Sub Months</option>
+                      <option value="years">Add/Sub Years</option>
+                      <option value="hours">Add/Sub Hours</option>
+                      <option value="minutes">Add/Sub Minutes</option>
+                    </optgroup>
+                    <optgroup label="Difference (amount = 2nd date)">
+                      <option value="diff_days">Diff in Days</option>
+                      <option value="diff_hours">Diff in Hours</option>
+                      <option value="diff_minutes">Diff in Minutes</option>
+                      <option value="diff_months">Diff in Months</option>
+                      <option value="diff_years">Diff in Years</option>
+                    </optgroup>
+                    <optgroup label="Format & Parts">
+                      <option value="format">Format (amount=DD/MM/YYYY, short, long, iso, time)</option>
+                      <option value="relative">Relative (today, tomorrow, 3d ago)</option>
+                      <option value="age_years">Age in Years</option>
+                      <option value="get_year">Get Year</option>
+                      <option value="get_month">Get Month (1–12)</option>
+                      <option value="get_month_name">Get Month Name</option>
+                      <option value="get_day">Get Day of Month</option>
+                      <option value="get_weekday">Get Weekday Name</option>
+                      <option value="get_week_number">Get Week Number</option>
+                      <option value="get_quarter">Get Quarter (Q1–Q4)</option>
+                      <option value="get_hour">Get Hour</option>
+                      <option value="get_minute">Get Minute</option>
+                      <option value="to_unix">To Unix Timestamp (sec)</option>
+                      <option value="from_unix">From Unix Timestamp</option>
+                    </optgroup>
+                    <optgroup label="Boundaries & Checks">
+                      <option value="start_of_day">Start of Day</option>
+                      <option value="end_of_day">End of Day</option>
+                      <option value="start_of_month">Start of Month</option>
+                      <option value="end_of_month">End of Month</option>
+                      <option value="start_of_year">Start of Year</option>
+                      <option value="end_of_year">End of Year</option>
+                      <option value="is_past">Is in the Past</option>
+                      <option value="is_future">Is in the Future</option>
+                      <option value="is_today">Is Today</option>
+                      <option value="is_weekend">Is Weekend</option>
+                      <option value="is_leap_year">Is Leap Year</option>
+                    </optgroup>
                   </select>
                 ) : isEncodeMode ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>

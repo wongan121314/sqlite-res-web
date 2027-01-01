@@ -4,6 +4,17 @@
  */
 
 import { FlowBlock } from './types';
+import {
+  computeAdvancedMathShared,
+  computeBooleanOp,
+  computeDateCalc,
+  computeIntOp,
+  computeJsonOp,
+  computeListOp,
+  computeStringOp,
+  computeTypeConvert,
+  validateValueShared,
+} from './methods';
 
 export interface TraceEntry {
   step: number;
@@ -192,179 +203,11 @@ function computeMath(leftRaw: string, op: string, rightRaw: string, vars: Record
 }
 
 function computeAdvancedMath(fn: string, valRaw: string, extraRaw: string, vars: Record<string, string>): string {
-  const vStr = interpolateVars(valRaw, vars);
-  const eStr = interpolateVars(extraRaw, vars);
-  const v = Number(vStr);
-  const e = Number(eStr);
-  const parts = vStr
-    .split(',')
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isFinite(n));
-
-  switch (fn) {
-    case 'round': {
-      const dec = Number.isFinite(e) ? Math.max(0, Math.min(6, Math.floor(e))) : 0;
-      const f = Math.pow(10, dec);
-      return Number.isFinite(v) ? String(Math.round(v * f) / f) : '0';
-    }
-    case 'floor':
-      return Number.isFinite(v) ? String(Math.floor(v)) : '0';
-    case 'ceil':
-      return Number.isFinite(v) ? String(Math.ceil(v)) : '0';
-    case 'abs':
-      return Number.isFinite(v) ? String(Math.abs(v)) : '0';
-    case 'sqrt':
-      return Number.isFinite(v) && v >= 0 ? String(Math.round(Math.sqrt(v) * 10000) / 10000) : '0';
-    case 'min': {
-      if (parts.length > 1) return String(Math.min(...parts));
-      return Number.isFinite(v) && Number.isFinite(e) ? String(Math.min(v, e)) : String(v || 0);
-    }
-    case 'max': {
-      if (parts.length > 1) return String(Math.max(...parts));
-      return Number.isFinite(v) && Number.isFinite(e) ? String(Math.max(v, e)) : String(v || 0);
-    }
-    case 'avg': {
-      if (parts.length === 0) return '0';
-      const sum = parts.reduce((acc, n) => acc + n, 0);
-      return String(Math.round((sum / parts.length) * 10000) / 10000);
-    }
-    case 'clamp': {
-      const [lo, hi] = eStr.split(',').map((s) => Number(s.trim()));
-      if (!Number.isFinite(v)) return '0';
-      const minB = Number.isFinite(lo) ? lo : 0;
-      const maxB = Number.isFinite(hi) ? hi : 100;
-      return String(Math.max(minB, Math.min(maxB, v)));
-    }
-    default:
-      return String(Number.isFinite(v) ? v : 0);
-  }
-}
-
-function computeStringOp(
-  fn: string,
-  text: string,
-  arg1: string,
-  arg2: string
-): string {
-  switch (fn) {
-    case 'replace':
-      return arg1 ? text.split(arg1).join(arg2) : text;
-    case 'slice': {
-      const start = Number(arg1) || 0;
-      const end = arg2 !== '' && Number.isFinite(Number(arg2)) ? Number(arg2) : undefined;
-      return text.slice(start, end);
-    }
-    case 'split_pick': {
-      const sep = arg1 || ',';
-      const idx = Math.max(0, Number(arg2) || 0);
-      return (text.split(sep)[idx] ?? '').trim();
-    }
-    case 'concat':
-      return `${text}${arg1}${arg2}`;
-    case 'pad_start': {
-      const len = Math.max(0, Math.min(64, Number(arg1) || 0));
-      return text.padStart(len, arg2 || '0');
-    }
-    case 'slugify':
-      return text
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-    case 'title_case':
-      return text.replace(/\w\S*/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
-    case 'contains_count': {
-      if (!arg1) return '0';
-      return String(text.split(arg1).length - 1);
-    }
-    default:
-      return text;
-  }
-}
-
-function computeListOp(fn: string, items: string[], arg1: string): string {
-  switch (fn) {
-    case 'length':
-      return String(items.length);
-    case 'sort_asc':
-      return [...items].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join(', ');
-    case 'sort_desc':
-      return [...items].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).join(', ');
-    case 'unique':
-      return Array.from(new Set(items)).join(', ');
-    case 'reverse':
-      return [...items].reverse().join(', ');
-    case 'join':
-      return items.join(arg1 || ' | ');
-    case 'get_index': {
-      const idx = Number(arg1);
-      if (!Number.isFinite(idx)) return items[0] ?? '';
-      return items[idx < 0 ? items.length + idx : idx] ?? '';
-    }
-    case 'remove_item':
-      return items.filter((it) => it.toLowerCase() !== arg1.toLowerCase()).join(', ');
-    case 'sum': {
-      const total = items.reduce((acc, it) => acc + (Number(it) || 0), 0);
-      return String(Math.round(total * 10000) / 10000);
-    }
-    case 'avg': {
-      const nums = items.map(Number).filter((n) => Number.isFinite(n));
-      if (nums.length === 0) return '0';
-      const total = nums.reduce((acc, n) => acc + n, 0);
-      return String(Math.round((total / nums.length) * 10000) / 10000);
-    }
-    default:
-      return items.join(', ');
-  }
-}
-
-function computeDateCalc(baseRaw: string, amountRaw: string, unit: string): string {
-  const d = baseRaw && !Number.isNaN(Date.parse(baseRaw)) ? new Date(baseRaw) : new Date();
-  const amt = Number(amountRaw) || 0;
-  if (unit === 'diff_days') {
-    const other = amountRaw && !Number.isNaN(Date.parse(amountRaw)) ? new Date(amountRaw) : new Date();
-    const diff = Math.round((other.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
-    return String(diff);
-  }
-  if (unit === 'hours') d.setHours(d.getHours() + amt);
-  else if (unit === 'months') d.setMonth(d.getMonth() + amt);
-  else if (unit === 'years') d.setFullYear(d.getFullYear() + amt);
-  else d.setDate(d.getDate() + amt);
-  return unit === 'hours' ? d.toISOString().slice(0, 16).replace('T', ' ') : d.toISOString().slice(0, 10);
+  return computeAdvancedMathShared(fn, interpolateVars(valRaw, vars), interpolateVars(extraRaw, vars));
 }
 
 function validateValue(kind: string, value: string, extra: string): boolean {
-  const v = value.trim();
-  switch (kind) {
-    case 'email':
-      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-    case 'url':
-      try {
-        const u = new URL(v);
-        return u.protocol === 'http:' || u.protocol === 'https:';
-      } catch {
-        return false;
-      }
-    case 'number':
-      return v !== '' && Number.isFinite(Number(v));
-    case 'integer':
-      return /^-?\d+$/.test(v);
-    case 'phone':
-      return /^[+\d][\d\s()-]{6,}$/.test(v);
-    case 'date':
-      return v !== '' && !Number.isNaN(Date.parse(v));
-    case 'json':
-      try {
-        JSON.parse(v);
-        return true;
-      } catch {
-        return false;
-      }
-    case 'min_length':
-      return v.length >= (Number(extra) || 1);
-    default:
-      return v.length > 0;
-  }
+  return validateValueShared(kind, value, extra);
 }
 
 function triggerError(state: RunnerState, block: FlowBlock, message: string): boolean {
@@ -626,6 +469,24 @@ export function runUntilPauseOrEnd(state: RunnerState, maxStepsThisCall = MAX_ST
         break;
       }
 
+      case 'int_ops': {
+        const k = (c.saveAs || 'numResult').trim();
+        const src = interpolateVars(c.value || '0', state.vars);
+        const a1 = interpolateVars(c.arg1 || '', state.vars);
+        const a2 = interpolateVars(c.arg2 || '', state.vars);
+        const out = computeIntOp(c.intFn || 'to_int', src, a1, a2);
+        state.vars[k] = out;
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `${k} = ${c.intFn || 'to_int'}(…) → ${out}`,
+        });
+        break;
+      }
+
       case 'list_append': {
         const k = (c.listVar || 'items').trim();
         const item = interpolateVars(c.item || '', state.vars);
@@ -658,7 +519,8 @@ export function runUntilPauseOrEnd(state: RunnerState, maxStepsThisCall = MAX_ST
         const out = computeListOp(
           c.listFn || 'length',
           items,
-          interpolateVars(c.arg1 || '', state.vars)
+          interpolateVars(c.arg1 || '', state.vars),
+          interpolateVars(c.arg2 || '', state.vars)
         );
         state.vars[saveKey] = out;
         state.trace.push({
@@ -683,6 +545,58 @@ export function runUntilPauseOrEnd(state: RunnerState, maxStepsThisCall = MAX_ST
           type: block.type,
           status: 'ok',
           detail: `${k} = ${out}`,
+        });
+        break;
+      }
+
+      case 'json_ops': {
+        const k = (c.saveAs || 'jsonResult').trim();
+        const src = interpolateVars(c.source || '{}', state.vars);
+        const a1 = interpolateVars(c.arg1 || '', state.vars);
+        const a2 = interpolateVars(c.arg2 || '', state.vars);
+        const out = computeJsonOp(c.jsonFn || 'get_path', src, a1, a2);
+        state.vars[k] = out;
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `${k} = ${out}`,
+        });
+        break;
+      }
+
+      case 'boolean_ops': {
+        const k = (c.saveAs || 'boolResult').trim();
+        const val = interpolateVars(c.value || '', state.vars);
+        const a1 = interpolateVars(c.arg1 || '', state.vars);
+        const out = computeBooleanOp(c.boolFn || 'toggle', val, a1);
+        state.vars[k] = out;
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `${k} = ${out}`,
+        });
+        break;
+      }
+
+      case 'type_convert': {
+        const k = (c.saveAs || 'converted').trim();
+        const val = interpolateVars(c.value || '', state.vars);
+        const fb = interpolateVars(c.fallback || '', state.vars);
+        const out = computeTypeConvert(c.convertTo || 'to_string', val, fb);
+        state.vars[k] = out;
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `${k} = "${out}" (${c.convertTo || 'to_string'})`,
         });
         break;
       }

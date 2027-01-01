@@ -5,6 +5,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   Clock,
   Database,
@@ -14,7 +15,9 @@ import {
   Play,
   PlayCircle,
   Search,
+  SlidersHorizontal,
   Smartphone,
+  Sparkles,
   X,
   Zap,
 } from 'lucide-react';
@@ -54,8 +57,12 @@ function EventCategoryIcon({ id, className }: { id: StartEventCategory; classNam
   switch (id) {
     case 'data':
       return <Database className={className} />;
+    case 'field':
+      return <SlidersHorizontal className={className} />;
     case 'app':
       return <Smartphone className={className} />;
+    case 'global':
+      return <Sparkles className={className} />;
     case 'schedule':
       return <Clock className={className} />;
     case 'external':
@@ -298,13 +305,13 @@ export function StartTriggerSheet({
                     type="search"
                     value={evSearch}
                     onChange={(e) => setEvSearch(e.target.value)}
-                    placeholder="Search all 24 events (record, field, schedule, webhook...)"
+                    placeholder={`Search all ${START_EVENT_CATALOG.length} events (global, library, field, offline, opposite...)`}
                     className={`${inputCls} pl-9`}
                   />
                 </div>
 
                 {!evSearch.trim() && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                     {START_EVENT_CATEGORIES.map((c) => {
                       const active = evCat === c.id;
                       return (
@@ -312,7 +319,7 @@ export function StartTriggerSheet({
                           key={c.id}
                           type="button"
                           onClick={() => setEvCat(c.id)}
-                          className={`h-9 px-2 rounded-xl border text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                          className={`h-9 px-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
                             active
                               ? 'bg-emerald-600 border-emerald-600 text-white'
                               : isDark
@@ -328,9 +335,21 @@ export function StartTriggerSheet({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[196px] overflow-y-auto pr-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[210px] overflow-y-auto pr-0.5">
                   {visibleEvents.map((ev) => {
                     const active = cfg.eventType === ev.type;
+                    const scopeCls =
+                      ev.scope === 'global'
+                        ? isDark
+                          ? 'bg-violet-950/60 text-violet-300 border-violet-800'
+                          : 'bg-violet-50 text-violet-700 border-violet-200'
+                        : ev.scope === 'field'
+                          ? isDark
+                            ? 'bg-amber-950/60 text-amber-300 border-amber-800'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                          : isDark
+                            ? 'bg-blue-950/60 text-blue-300 border-blue-800'
+                            : 'bg-blue-50 text-blue-700 border-blue-200';
                     return (
                       <button
                         key={ev.type}
@@ -346,10 +365,21 @@ export function StartTriggerSheet({
                               : 'border-slate-200 bg-white hover:border-slate-300 text-slate-800'
                         }`}
                       >
-                        <div className="text-[12.5px] font-bold leading-tight">{ev.label}</div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="text-[12.5px] font-bold leading-tight truncate">{ev.label}</div>
+                          <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase shrink-0 ${scopeCls}`}>
+                            {ev.scope}
+                          </span>
+                        </div>
                         <div className={`text-[11px] leading-snug line-clamp-1 mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                           {ev.description}
                         </div>
+                        {ev.oppositeOf && START_EVENT_MAP[ev.oppositeOf] && (
+                          <div className={`mt-1 text-[10px] inline-flex items-center gap-1 ${isDark ? 'text-emerald-300/80' : 'text-emerald-700'}`}>
+                            <ArrowLeftRight className="w-2.5 h-2.5" />
+                            <span>Pair: {START_EVENT_MAP[ev.oppositeOf].label}</span>
+                          </div>
+                        )}
                       </button>
                     );
                   })}
@@ -358,8 +388,29 @@ export function StartTriggerSheet({
 
               {/* Event-specific configuration */}
               <div className={`p-3 rounded-xl border space-y-3 ${isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                  {selectedEvent.label} Settings
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    {selectedEvent.label} Settings
+                  </div>
+                  {selectedEvent.oppositeOf && START_EVENT_MAP[selectedEvent.oppositeOf] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const opp = selectedEvent.oppositeOf!;
+                        update('eventType', opp);
+                        setEvCat(START_EVENT_MAP[opp].category);
+                      }}
+                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                        isDark
+                          ? 'border-emerald-700 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/60'
+                          : 'border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50'
+                      }`}
+                      title="Switch to opposite event"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      Switch to {START_EVENT_MAP[selectedEvent.oppositeOf].label}
+                    </button>
+                  )}
                 </div>
 
                 {/* Library picker */}

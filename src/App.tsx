@@ -496,6 +496,18 @@ export default function App() {
   const ownedSharedIdsRef = useRef(ownedSharedIds);
   const automationsRef = useRef(automations);
   const sessionAutomationsFiredRef = useRef(false);
+  const liveFlowCallbacksRef = useRef<LiveFlowCallbacks>({
+    getLibraries: () => librariesRef.current,
+    getRecords: (libId) => recordsByLibraryRef.current[libId] || [],
+    createRecord: () => undefined,
+    updateRecordField: () => {},
+    deleteRecord: () => {},
+    showToast: () => {},
+  });
+  const authInitDoneRef = useRef(false);
+  const prevPageRef = useRef<string | null>(null);
+  const prevDrawerRecRef = useRef<{ libraryId: string; recordId: string | null; isNew: boolean } | null>(null);
+  const themeInitDoneRef = useRef(false);
 
   librariesRef.current = libraries;
   recordsByLibraryRef.current = recordsByLibrary;
@@ -779,7 +791,19 @@ export default function App() {
       setFbAuthReady(true);
       if (user) {
         void syncUserProfile(user).catch(() => {});
+        if (authInitDoneRef.current && !wasSignedIn) {
+          void runMatchingFlowWorkflows(
+            { eventType: 'user_signed_in', value: user.email || user.uid, userEmail: user.email || undefined },
+            liveFlowCallbacksRef.current
+          );
+        }
       } else if (wasSignedIn || (typeof navigator !== 'undefined' && navigator.onLine !== false)) {
+        if (authInitDoneRef.current && wasSignedIn) {
+          void runMatchingFlowWorkflows(
+            { eventType: 'user_signed_out', value: fbUserRef.current?.email || undefined },
+            liveFlowCallbacksRef.current
+          );
+        }
         setSharedIndexEntries([]);
         setOwnedSharedIds(new Set());
         setActiveSharedEntry(null);
@@ -792,6 +816,7 @@ export default function App() {
         saveLocalJson(STORAGE_KEYS.sharedRecordsMap, {});
         saveLocalJson(STORAGE_KEYS.sharedCommentsMap, {});
       }
+      authInitDoneRef.current = true;
     });
     return () => unsub();
   }, []);
@@ -1685,6 +1710,10 @@ export default function App() {
       persistDriveMeta(res.fileId, res.modifiedTime, opts?.email);
       showToast(summaryMsg);
       logActivity('backup', `${summaryMsg} (${SYNC_FILE_NAME})`);
+      void runMatchingFlowWorkflows(
+        { eventType: 'sync_completed', value: summaryMsg, userEmail: opts?.email || fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
     },
     [
       driveFileId,
@@ -1754,6 +1783,10 @@ export default function App() {
         setDriveSyncStatus('error');
         setDriveError(msg);
         showToast(msg);
+        void runMatchingFlowWorkflows(
+          { eventType: 'sync_failed', value: msg, userEmail: fbUserRef.current?.email || undefined },
+          liveFlowCallbacksRef.current
+        );
       }
     } finally {
       setDriveSyncing(false);
@@ -1883,6 +1916,10 @@ export default function App() {
         setDriveSyncStatus('error');
         setDriveError(msg);
         showToast(msg);
+        void runMatchingFlowWorkflows(
+          { eventType: 'sync_failed', value: msg, userEmail: fbUserRef.current?.email || undefined },
+          liveFlowCallbacksRef.current
+        );
       }
     } finally {
       setDriveSyncing(false);
@@ -1931,6 +1968,10 @@ export default function App() {
         } else {
           setDriveSyncStatus('error');
           setDriveError(msg);
+          void runMatchingFlowWorkflows(
+            { eventType: 'sync_failed', value: msg, userEmail: fbUserRef.current?.email || undefined },
+            liveFlowCallbacksRef.current
+          );
         }
       } finally {
         setDriveSyncing(false);
@@ -3089,6 +3130,60 @@ export default function App() {
       showToast: (msg, target) => showToast(msg, target),
     };
   }, [buildAutomationCallbacks, handleNavigateFlowTarget, showToast]);
+  liveFlowCallbacksRef.current = liveFlowCallbacks;
+
+  // Fire FlowKit screen_viewed / screen_left events on navigation
+  useEffect(() => {
+    const prev = prevPageRef.current;
+    if (prev && prev !== activePage) {
+      void runMatchingFlowWorkflows(
+        { eventType: 'screen_left', value: prev, libraryId: activeLibraryId || undefined, userEmail: fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
+    }
+    if (prev !== activePage) {
+      void runMatchingFlowWorkflows(
+        { eventType: 'screen_viewed', value: activePage, libraryId: activeLibraryId || undefined, userEmail: fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
+      prevPageRef.current = activePage;
+    }
+  }, [activePage, activeLibraryId]);
+
+  // Fire FlowKit record_opened / record_closed events
+  useEffect(() => {
+    const prev = prevDrawerRecRef.current;
+    const cur = drawerState
+      ? { libraryId: drawerState.libraryId, recordId: drawerState.recordId, isNew: drawerState.isNew }
+      : null;
+    if (prev && !prev.isNew && prev.recordId && (!cur || cur.recordId !== prev.recordId || cur.libraryId !== prev.libraryId)) {
+      const prevRec = (recordsByLibraryRef.current[prev.libraryId] || []).find((r) => r.__id === prev.recordId) || null;
+      void runMatchingFlowWorkflows(
+        { eventType: 'record_closed', libraryId: prev.libraryId, record: prevRec, userEmail: fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
+    }
+    if (cur && !cur.isNew && cur.recordId && (!prev || prev.recordId !== cur.recordId || prev.libraryId !== cur.libraryId)) {
+      const curRec = (recordsByLibraryRef.current[cur.libraryId] || []).find((r) => r.__id === cur.recordId) || null;
+      void runMatchingFlowWorkflows(
+        { eventType: 'record_opened', libraryId: cur.libraryId, record: curRec, userEmail: fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
+    }
+    prevDrawerRecRef.current = cur;
+  }, [drawerState]);
+
+  // Fire FlowKit theme_changed event
+  useEffect(() => {
+    if (!themeInitDoneRef.current) {
+      themeInitDoneRef.current = true;
+      return;
+    }
+    void runMatchingFlowWorkflows(
+      { eventType: 'theme_changed', value: darkMode ? 'dark' : 'light', userEmail: fbUserRef.current?.email || undefined },
+      liveFlowCallbacksRef.current
+    );
+  }, [darkMode]);
 
   const fireAutomationEvent = useCallback(
     (event: AutomationEvent) => {
@@ -3121,18 +3216,50 @@ export default function App() {
         }
         if (event.trigger === 'record_updated' && event.changedKeys && event.changedKeys.length > 0) {
           for (const fk of event.changedKeys) {
-            void runMatchingFlowWorkflows(
-              {
-                eventType: 'field_changed',
-                libraryId: event.libraryId,
-                fieldKey: fk,
-                oldValue: event.prevRecord?.[fk],
-                value: event.record?.[fk],
-                record: event.record || null,
-                userEmail: fbUser?.email || undefined,
-              },
-              liveFlowCallbacks
-            );
+            const oldVal = event.prevRecord?.[fk];
+            const newVal = event.record?.[fk];
+            const basePayload = {
+              libraryId: event.libraryId,
+              fieldKey: fk,
+              oldValue: oldVal,
+              value: newVal,
+              record: event.record || null,
+              userEmail: fbUser?.email || undefined,
+            };
+            void runMatchingFlowWorkflows({ ...basePayload, eventType: 'field_changed' }, liveFlowCallbacks);
+
+            const oldEmpty = oldVal === null || oldVal === undefined || String(oldVal).trim() === '';
+            const newEmpty = newVal === null || newVal === undefined || String(newVal).trim() === '';
+            if (oldEmpty && !newEmpty) {
+              void runMatchingFlowWorkflows({ ...basePayload, eventType: 'field_filled' }, liveFlowCallbacks);
+            } else if (!oldEmpty && newEmpty) {
+              void runMatchingFlowWorkflows({ ...basePayload, eventType: 'field_cleared' }, liveFlowCallbacks);
+            }
+
+            void runMatchingFlowWorkflows({ ...basePayload, eventType: 'field_equals' }, liveFlowCallbacks);
+            void runMatchingFlowWorkflows({ ...basePayload, eventType: 'field_not_equals' }, liveFlowCallbacks);
+            void runMatchingFlowWorkflows({ ...basePayload, eventType: 'status_changed' }, liveFlowCallbacks);
+            void runMatchingFlowWorkflows({ ...basePayload, eventType: 'status_left' }, liveFlowCallbacks);
+
+            const oldLower = String(oldVal ?? '').trim().toLowerCase();
+            const newLower = String(newVal ?? '').trim().toLowerCase();
+            const isBoolTransition =
+              oldLower === 'true' || oldLower === 'false' || newLower === 'true' || newLower === 'false';
+            if (isBoolTransition) {
+              const oldBool = oldLower === 'true';
+              const newBool = newLower === 'true';
+              if (!oldBool && newBool) {
+                void runMatchingFlowWorkflows({ ...basePayload, eventType: 'checkbox_checked' }, liveFlowCallbacks);
+              } else if (oldBool && !newBool) {
+                void runMatchingFlowWorkflows({ ...basePayload, eventType: 'checkbox_unchecked' }, liveFlowCallbacks);
+              }
+            }
+
+            const newNum = Number(newVal);
+            if (Number.isFinite(newNum) && String(newVal ?? '').trim() !== '') {
+              void runMatchingFlowWorkflows({ ...basePayload, eventType: 'threshold_reached' }, liveFlowCallbacks);
+              void runMatchingFlowWorkflows({ ...basePayload, eventType: 'field_below_threshold' }, liveFlowCallbacks);
+            }
           }
         }
       } catch {
@@ -3231,7 +3358,38 @@ export default function App() {
         liveFlowCallbacks
       );
     };
+    const onOffline = () => {
+      void runMatchingFlowWorkflows(
+        { eventType: 'gone_offline', userEmail: fbUser?.email || undefined },
+        liveFlowCallbacks
+      );
+    };
+    const onVisibility = () => {
+      void runMatchingFlowWorkflows(
+        {
+          eventType: document.hidden ? 'app_backgrounded' : 'app_opened',
+          userEmail: fbUser?.email || undefined,
+        },
+        liveFlowCallbacks
+      );
+    };
+    const onWinFocus = () => {
+      void runMatchingFlowWorkflows(
+        { eventType: 'window_focused', userEmail: fbUser?.email || undefined },
+        liveFlowCallbacks
+      );
+    };
+    const onWinBlur = () => {
+      void runMatchingFlowWorkflows(
+        { eventType: 'window_blurred', userEmail: fbUser?.email || undefined },
+        liveFlowCallbacks
+      );
+    };
     window.addEventListener('online', onReconnected);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onWinFocus);
+    window.addEventListener('blur', onWinBlur);
 
     if (!sessionAutomationsFiredRef.current) {
       sessionAutomationsFiredRef.current = true;
@@ -3244,6 +3402,10 @@ export default function App() {
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener('online', onReconnected);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onWinFocus);
+      window.removeEventListener('blur', onWinBlur);
     };
   }, [isIdbHydrated, fireAutomationEvent, buildAutomationCallbacks, liveFlowCallbacks, fbUser?.email]);
 
@@ -3383,6 +3545,10 @@ export default function App() {
           ? `Created library "${stamped.name}" with ${seededRows.length} sample records`
           : `Created library "${stamped.name}"`
       );
+      void runMatchingFlowWorkflows(
+        { eventType: 'library_created', libraryId: stamped.id, value: stamped.name, userEmail: fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
     },
     [persistTombstones, logActivity]
   );
@@ -3434,9 +3600,20 @@ export default function App() {
   );
 
   const handleToggleLockLibrary = (libraryId: string) => {
+    const target = librariesRef.current.find((l) => l.id === libraryId);
+    const nextLocked = target ? !target.locked : true;
     const now = new Date().toISOString();
     setLibraries((prev) =>
       prev.map((l) => (l.id === libraryId ? { ...l, locked: !l.locked, updatedAt: now } : l))
+    );
+    void runMatchingFlowWorkflows(
+      {
+        eventType: nextLocked ? 'library_locked' : 'library_unlocked',
+        libraryId,
+        value: target?.name || libraryId,
+        userEmail: fbUserRef.current?.email || undefined,
+      },
+      liveFlowCallbacksRef.current
     );
   };
 
@@ -3537,17 +3714,30 @@ export default function App() {
     }
     logActivity('library', `Moved library "${lib.name}" to Recycle Bin`);
     showToast(`Moved "${lib.name}" to Recycle Bin`);
+    void runMatchingFlowWorkflows(
+      { eventType: 'library_deleted', libraryId, value: lib.name, userEmail: fbUserRef.current?.email || undefined },
+      liveFlowCallbacksRef.current
+    );
   };
 
   const handleToggleFavorite = useCallback(
     (libraryId: string, recordId: string) => {
+      const rec = (recordsByLibraryRef.current[libraryId] || []).find((r) => r.__id === recordId) || null;
       setFavorites((prev) => {
         const exists = prev.some((f) => f.libraryId === libraryId && f.recordId === recordId);
         if (exists) {
           showToast('Removed from favorites');
+          void runMatchingFlowWorkflows(
+            { eventType: 'record_unfavorited', libraryId, record: rec, userEmail: fbUserRef.current?.email || undefined },
+            liveFlowCallbacksRef.current
+          );
           return prev.filter((f) => !(f.libraryId === libraryId && f.recordId === recordId));
         }
         showToast('Added to favorites');
+        void runMatchingFlowWorkflows(
+          { eventType: 'record_favorited', libraryId, record: rec, userEmail: fbUserRef.current?.email || undefined },
+          liveFlowCallbacksRef.current
+        );
         return [{ libraryId, recordId, addedAt: new Date().toISOString() }, ...prev];
       });
     },
@@ -3593,6 +3783,10 @@ export default function App() {
         persistTombstones({ ...driveTombstonesRef.current, records: nextRecTombstones });
         logActivity('library', `Restored "${item.title}" to ${item.libraryName}`);
         showToast(`Restored "${item.title}"`);
+        void runMatchingFlowWorkflows(
+          { eventType: 'record_restored', libraryId: item.libraryId, record: item.record, userEmail: fbUserRef.current?.email || undefined },
+          liveFlowCallbacksRef.current
+        );
       }
       setRecycleBin((prev) => prev.filter((x) => x.id !== itemId));
     },
@@ -4112,6 +4306,10 @@ export default function App() {
     const snap = createBackupSnapshot(label);
     setBackups((prev) => [snap, ...prev].slice(0, 15));
     logActivity('backup', `Created backup "${label}"`);
+    void runMatchingFlowWorkflows(
+      { eventType: 'backup_created', value: label, userEmail: fbUserRef.current?.email || undefined },
+      liveFlowCallbacksRef.current
+    );
   };
 
   const handleRestoreBackup = (backupId: string) => {
@@ -4132,6 +4330,10 @@ export default function App() {
       setActivePage('home');
       setDrawerState(null);
       logActivity('backup', `Restored backup "${snap.label}"`);
+      void runMatchingFlowWorkflows(
+        { eventType: 'backup_restored', value: snap.label, userEmail: fbUserRef.current?.email || undefined },
+        liveFlowCallbacksRef.current
+      );
     } catch {
       // ignore invalid snapshot
     }
@@ -5262,6 +5464,8 @@ export default function App() {
             onToggleAutomation={handleToggleAutomation}
             onRunAutomation={handleRunAutomationNow}
             onDeleteAutomation={handleDeleteAutomation}
+            liveFlowCallbacks={liveFlowCallbacks}
+            fbUser={fbUser}
             initialDraft={aiSeedDraft}
             onClearInitialDraft={() => setAiSeedDraft(null)}
           />

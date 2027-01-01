@@ -16,6 +16,17 @@ import {
   interpolateVars,
 } from './evaluator';
 import {
+  computeAdvancedMathShared,
+  computeBooleanOp,
+  computeDateCalc,
+  computeIntOp,
+  computeJsonOp,
+  computeListOp,
+  computeStringOp,
+  computeTypeConvert,
+  validateValueShared,
+} from './methods';
+import {
   STORAGE_COOLDOWN_KEY,
   STORAGE_RUN_ONCE_KEY,
   WorkflowRunLog,
@@ -250,6 +261,186 @@ export async function executeFlowWorkflowLive(
             else if (op === '^') r = Math.pow(a, b);
             const k = (c.saveAs || 'result').trim();
             vars[k] = String(Math.round(r * 10000) / 10000);
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'advanced_math': {
+            const k = (c.saveAs || 'rounded').trim();
+            vars[k] = computeAdvancedMathShared(
+              c.mathFn || 'round',
+              interpolateVars(c.value || '0', vars),
+              interpolateVars(c.extra || '', vars)
+            );
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'format_text': {
+            const k = (c.saveAs || 'formatted').trim();
+            const src = interpolateVars(c.text || '', vars);
+            const mode = c.mode || 'trim';
+            vars[k] =
+              mode === 'upper' ? src.toUpperCase() : mode === 'lower' ? src.toLowerCase() : mode === 'length' ? String(src.length) : src.trim();
+            pushTrace(block, 'ok', `${k} = "${vars[k]}"`);
+            break;
+          }
+          case 'string_ops': {
+            const k = (c.saveAs || 'result').trim();
+            vars[k] = computeStringOp(
+              c.textFn || 'replace',
+              interpolateVars(c.text || '', vars),
+              interpolateVars(c.arg1 || '', vars),
+              interpolateVars(c.arg2 || '', vars)
+            );
+            pushTrace(block, 'ok', `${k} = "${vars[k]}"`);
+            break;
+          }
+          case 'int_ops': {
+            const k = (c.saveAs || 'numResult').trim();
+            vars[k] = computeIntOp(
+              c.intFn || 'to_int',
+              interpolateVars(c.value || '0', vars),
+              interpolateVars(c.arg1 || '', vars),
+              interpolateVars(c.arg2 || '', vars)
+            );
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'list_append': {
+            const k = (c.listVar || 'items').trim();
+            const item = interpolateVars(c.item || '', vars);
+            const cur = vars[k] ? vars[k].split(',').map((s) => s.trim()).filter(Boolean) : [];
+            if (item) cur.push(item);
+            vars[k] = cur.join(', ');
+            pushTrace(block, 'ok', `${k} = [${vars[k]}]`);
+            break;
+          }
+          case 'list_ops': {
+            const listKey = (c.listVar || 'items').trim();
+            const saveKey = (c.saveAs || 'listResult').trim();
+            const rawList = listKey.includes('{{') ? interpolateVars(listKey, vars) : vars[listKey] || '';
+            const items = rawList.split(',').map((s) => s.trim()).filter(Boolean);
+            vars[saveKey] = computeListOp(
+              c.listFn || 'length',
+              items,
+              interpolateVars(c.arg1 || '', vars),
+              interpolateVars(c.arg2 || '', vars)
+            );
+            pushTrace(block, 'ok', `${saveKey} = ${vars[saveKey]}`);
+            break;
+          }
+          case 'transform_json': {
+            const k = (c.saveAs || 'payload').trim();
+            vars[k] = interpolateVars(c.template || '{}', vars);
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'json_ops': {
+            const k = (c.saveAs || 'jsonResult').trim();
+            vars[k] = computeJsonOp(
+              c.jsonFn || 'get_path',
+              interpolateVars(c.source || '{}', vars),
+              interpolateVars(c.arg1 || '', vars),
+              interpolateVars(c.arg2 || '', vars)
+            );
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'regex_extract': {
+            const k = (c.saveAs || 'match').trim();
+            const text = interpolateVars(c.text || '', vars);
+            const pat = interpolateVars(c.pattern || '', vars);
+            const re = new RegExp(pat, 'i');
+            const m = re.exec(text);
+            vars[k] = m ? (m[1] !== undefined ? m[1] : m[0]) : '';
+            pushTrace(block, 'ok', `${k} = "${vars[k]}"`);
+            break;
+          }
+          case 'date_calc': {
+            const k = (c.saveAs || 'dueDate').trim();
+            vars[k] = computeDateCalc(
+              interpolateVars(c.dateValue || '', vars),
+              interpolateVars(c.amount || '0', vars),
+              c.dateUnit || 'days'
+            );
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'map_lookup': {
+            const k = (c.saveAs || 'found').trim();
+            const src = interpolateVars(c.source || '{}', vars).trim();
+            const lookupKey = interpolateVars(c.key || '', vars).trim();
+            const fallback = interpolateVars(c.fallback || '', vars);
+            let found = fallback;
+            try {
+              const obj = JSON.parse(src);
+              if (obj && typeof obj === 'object' && lookupKey in obj) {
+                const v = (obj as Record<string, unknown>)[lookupKey];
+                found = typeof v === 'object' ? JSON.stringify(v) : String(v ?? fallback);
+              }
+            } catch {
+              for (const p of src.split(/[,\n]+/).map((x) => x.trim())) {
+                const idx = p.indexOf('=');
+                if (idx > 0 && p.slice(0, idx).trim() === lookupKey) {
+                  found = p.slice(idx + 1).trim();
+                  break;
+                }
+              }
+            }
+            vars[k] = found;
+            pushTrace(block, 'ok', `${k} = "${found}"`);
+            break;
+          }
+          case 'boolean_ops': {
+            const k = (c.saveAs || 'boolResult').trim();
+            vars[k] = computeBooleanOp(
+              c.boolFn || 'toggle',
+              interpolateVars(c.value || '', vars),
+              interpolateVars(c.arg1 || '', vars)
+            );
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'type_convert': {
+            const k = (c.saveAs || 'converted').trim();
+            vars[k] = computeTypeConvert(
+              c.convertTo || 'to_string',
+              interpolateVars(c.value || '', vars),
+              interpolateVars(c.fallback || '', vars)
+            );
+            pushTrace(block, 'ok', `${k} = "${vars[k]}"`);
+            break;
+          }
+          case 'random_value': {
+            const k = (c.saveAs || 'rand').trim();
+            const min = Number(interpolateVars(c.min || '1', vars)) || 0;
+            const max = Number(interpolateVars(c.max || '100', vars)) || 100;
+            vars[k] = String(Math.floor(min + Math.random() * (Math.max(min, max) - min + 1)));
+            pushTrace(block, 'ok', `${k} = ${vars[k]}`);
+            break;
+          }
+          case 'hash_encode': {
+            const k = (c.saveAs || 'encoded').trim();
+            const text = interpolateVars(c.text || '', vars);
+            const mode = c.encodeMode || 'base64_encode';
+            let out = text;
+            if (mode === 'base64_encode') out = btoa(unescape(encodeURIComponent(text)));
+            else if (mode === 'base64_decode') out = decodeURIComponent(escape(atob(text)));
+            else if (mode === 'url_encode') out = encodeURIComponent(text);
+            else if (mode === 'url_decode') out = decodeURIComponent(text);
+            else if (mode === 'json_escape') out = JSON.stringify(text);
+            vars[k] = out;
+            pushTrace(block, 'ok', `${k} = "${out}"`);
+            break;
+          }
+          case 'validate_value': {
+            const k = (c.saveAs || 'isValid').trim();
+            vars[k] = String(
+              validateValueShared(
+                c.validateKind || 'email',
+                interpolateVars(c.value || '', vars),
+                interpolateVars(c.extra || '', vars)
+              )
+            );
             pushTrace(block, 'ok', `${k} = ${vars[k]}`);
             break;
           }
@@ -648,13 +839,17 @@ export async function runMatchingFlowWorkflows(
     if (cfg.eventType !== event.eventType) continue;
 
     // Library match
-    if (cfg.libraryId && event.libraryId && cfg.libraryId !== event.libraryId) continue;
+    if (cfg.libraryId && cfg.libraryId !== event.libraryId) continue;
 
     // Field match
-    if (cfg.fieldKey && event.fieldKey && cfg.fieldKey !== event.fieldKey) continue;
+    if (cfg.fieldKey && cfg.fieldKey !== event.fieldKey) continue;
 
     // Target match (screen / button / webhook / custom event)
-    if (cfg.targetValue && event.target && cfg.targetValue.trim().toLowerCase() !== event.target.trim().toLowerCase()) {
+    if (
+      cfg.targetValue &&
+      cfg.targetValue.trim() &&
+      (!event.target || cfg.targetValue.trim().toLowerCase() !== event.target.trim().toLowerCase())
+    ) {
       continue;
     }
 
@@ -672,10 +867,27 @@ export async function runMatchingFlowWorkflows(
 
     const vars = buildVarsFromRecord(event.record, event);
 
-    // Optional trigger filter condition
+    // Optional trigger filter condition (supports opposite transition checks)
     if (cfg.filterEnabled && cfg.filterOp) {
-      const left = cfg.fieldKey ? vars[`record.${cfg.fieldKey}`] || vars['event.value'] || '' : vars['event.value'] || '';
-      if (!evalCondition(left, cfg.filterOp, cfg.filterValue || '', vars)) {
+      const curVal = cfg.fieldKey
+        ? vars[`record.${cfg.fieldKey}`] ?? vars['event.value'] ?? ''
+        : vars['event.value'] ?? '';
+      const oldVal = vars['event.oldValue'] ?? '';
+      const targetVal = cfg.filterValue || '';
+
+      if (event.eventType === 'field_not_equals' || event.eventType === 'status_left') {
+        // Must have previously matched and no longer match
+        const wasMatch = evalCondition(oldVal, '==', targetVal, vars);
+        const nowMatch = evalCondition(curVal, '==', targetVal, vars);
+        if (!wasMatch || nowMatch) continue;
+      } else if (event.eventType === 'field_below_threshold') {
+        const wasHigh = Number(oldVal) >= Number(targetVal);
+        const nowLow = Number(curVal) < Number(targetVal);
+        if (!nowLow || (oldVal !== '' && Number.isFinite(Number(oldVal)) && !wasHigh)) continue;
+      } else if (event.eventType === 'threshold_reached') {
+        const nowHigh = Number(curVal) >= Number(targetVal);
+        if (!nowHigh) continue;
+      } else if (!evalCondition(curVal, cfg.filterOp, targetVal, vars)) {
         continue;
       }
     }

@@ -6,6 +6,7 @@
 import React from 'react';
 import {
   Activity,
+  ArrowLeftRight,
   Bell,
   Braces,
   Calculator,
@@ -17,11 +18,13 @@ import {
   CornerDownRight,
   CornerUpLeft,
   Dice5,
+  FileJson2,
   FilePenLine,
   FilePlus2,
   Fingerprint,
   GitBranch,
   Globe,
+  Hash,
   HelpCircle,
   KeyRound,
   Layers,
@@ -44,6 +47,7 @@ import {
   Split,
   StickyNote,
   TextCursorInput,
+  ToggleLeft,
   Trash2,
   Type,
   Variable,
@@ -127,18 +131,24 @@ export function BlockIcon({
       return <Type className={className} />;
     case 'string_ops':
       return <Wand2 className={className} />;
+    case 'int_ops':
+      return <Hash className={className} />;
     case 'list_append':
       return <ListPlus className={className} />;
     case 'list_ops':
       return <ListFilter className={className} />;
     case 'transform_json':
       return <Braces className={className} />;
+    case 'json_ops':
+      return <FileJson2 className={className} />;
     case 'regex_extract':
       return <Regex className={className} />;
     case 'date_calc':
       return <CalendarPlus className={className} />;
     case 'map_lookup':
       return <KeyRound className={className} />;
+    case 'boolean_ops':
+      return <ToggleLeft className={className} />;
     // Tools
     case 'generate_id':
       return <Fingerprint className={className} />;
@@ -148,6 +158,8 @@ export function BlockIcon({
       return <Dice5 className={className} />;
     case 'hash_encode':
       return <Lock className={className} />;
+    case 'type_convert':
+      return <ArrowLeftRight className={className} />;
     case 'validate_value':
       return <ShieldCheck className={className} />;
     case 'comment_note':
