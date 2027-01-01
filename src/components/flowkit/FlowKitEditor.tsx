@@ -6,6 +6,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowUp,
   ArrowUpDown,
@@ -23,10 +24,12 @@ import {
   GitBranch,
   History,
   Indent,
+  ListPlus,
   Loader2,
   Minus,
   Moon,
   Outdent,
+  PackageOpen,
   Pencil,
   Play,
   Plus,
@@ -64,21 +67,28 @@ import {
 } from './types';
 import {
   InsertSlot,
+  canEngulfNextBlock,
   canIndentBlock,
   canOutdentBlock,
+  canUnwrapChildren,
   cloneBlockWithNewIds,
   collectFoldableIds,
   collectUpstreamVariables,
   countAllBlocks,
   countDescendants,
   deleteBlockById,
+  engulfAllBelow,
+  engulfNextBlock,
+  ensureInsideBranch,
   findBlock,
   hasAnyBranches,
   indentBlockIntoPrevBranch,
   insertBlockAt,
+  isSpecialBranchBlock,
   moveBlockSibling,
   outdentBlockFromBranch,
   searchBlockIds,
+  unwrapBlockChildren,
   updateBlockById,
   wrapBlocksInContainer,
 } from './treeOps';
@@ -224,6 +234,7 @@ interface TreeBlockRowProps {
   block: FlowBlock;
   parentBranchId: string | null;
   index: number;
+  siblingCount: number;
   selectedId: string | null;
   multiSelectedIds: ReadonlySet<string>;
   justAddedId: string | null;
@@ -238,12 +249,14 @@ interface TreeBlockRowProps {
   onToggleCollapse: (id: string) => void;
   onOpenInsert: (parentBranchId: string | null, index: number) => void;
   onOpenEdit: (id: string) => void;
+  onEngulfNext: (id: string) => void;
 }
 
 const TreeBlockRow = memo(function TreeBlockRow({
   block,
   parentBranchId,
   index,
+  siblingCount,
   selectedId,
   multiSelectedIds,
   justAddedId,
@@ -258,6 +271,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
   onToggleCollapse,
   onOpenInsert,
   onOpenEdit,
+  onEngulfNext,
 }: TreeBlockRowProps) {
   const meta = BLOCK_META_MAP[block.type];
   const th = CATEGORY_THEMES[meta.category];
@@ -270,6 +284,8 @@ const TreeBlockRow = memo(function TreeBlockRow({
   const hasError = issues.some((i) => i.severity === 'error');
   const isMuted = Boolean(block.muted);
   const hasBranches = Boolean(block.branches && block.branches.length > 0);
+  const isRegularEngulf = hasBranches && !isSpecialBranchBlock(block.type);
+  const hasSiblingBelow = index < siblingCount - 1;
   const isCollapsed = collapsedIds.has(block.id);
   const summary = getBlockSummary(block);
   const borderColor = isDark ? th.borderDark : th.borderLight;
@@ -308,6 +324,14 @@ const TreeBlockRow = memo(function TreeBlockRow({
       onOpenEdit(block.id);
     },
     [onOpenEdit, block.id]
+  );
+
+  const handleEngulf = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      onEngulfNext(block.id);
+    },
+    [onEngulfNext, block.id]
   );
 
   return (
@@ -447,18 +471,36 @@ const TreeBlockRow = memo(function TreeBlockRow({
           </button>
         )}
 
-        {/* Contextual mobile/inline Edit button beside selected block */}
+        {/* Contextual inline actions beside selected block */}
         {selectedId === block.id && (
-          <button
-            type="button"
-            onClick={handleEdit}
-            aria-label="Edit block"
-            title="Edit block"
-            className="ml-1.5 sm:ml-2 h-9 w-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Edit</span>
-          </button>
+          <div className="ml-1.5 sm:ml-2 inline-flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleEdit}
+              aria-label="Edit block"
+              title="Edit block"
+              className="h-9 w-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Edit</span>
+            </button>
+            {hasSiblingBelow && (
+              <button
+                type="button"
+                onClick={handleEngulf}
+                aria-label="Engulf block below"
+                title="Engulf block below inside this block"
+                className={`h-9 w-9 sm:w-auto sm:h-10 sm:px-2.5 rounded-xl border text-[12px] font-semibold inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer shadow-sm ${
+                  isDark
+                    ? 'border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Engulf</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -496,10 +538,17 @@ const TreeBlockRow = memo(function TreeBlockRow({
                     type="button"
                     onClick={() => onToggleCollapse(br.id)}
                     aria-label={brCollapsed ? `Expand ${br.label}` : `Collapse ${br.label}`}
+                    style={
+                      isRegularEngulf
+                        ? { borderColor, backgroundColor: tintBg, color: badgeText }
+                        : undefined
+                    }
                     className={`w-6 h-6 sm:w-7 sm:h-7 mr-1 sm:mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
-                      isDark
-                        ? 'border-amber-700/70 bg-amber-950/50 text-amber-300'
-                        : 'border-amber-400 bg-amber-50 text-amber-800'
+                      isRegularEngulf
+                        ? ''
+                        : isDark
+                          ? 'border-amber-700/70 bg-amber-950/50 text-amber-300'
+                          : 'border-amber-400 bg-amber-50 text-amber-800'
                     }`}
                   >
                     {brCollapsed ? <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" /> : <Minus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />}
@@ -507,10 +556,17 @@ const TreeBlockRow = memo(function TreeBlockRow({
                   <button
                     type="button"
                     onClick={() => onToggleCollapse(br.id)}
+                    style={
+                      isRegularEngulf
+                        ? { borderColor, backgroundColor: tintBg, color: badgeText }
+                        : undefined
+                    }
                     className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-[11px] sm:text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                      isDark
-                        ? 'border-amber-700/60 bg-slate-900 text-amber-200'
-                        : 'border-amber-300 bg-amber-50/90 text-amber-900'
+                      isRegularEngulf
+                        ? ''
+                        : isDark
+                          ? 'border-amber-700/60 bg-slate-900 text-amber-200'
+                          : 'border-amber-300 bg-amber-50/90 text-amber-900'
                     }`}
                   >
                     <span>{br.label}</span>
@@ -533,6 +589,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
                         block={child}
                         parentBranchId={br.id}
                         index={childIdx}
+                        siblingCount={br.children.length}
                         selectedId={selectedId}
                         multiSelectedIds={multiSelectedIds}
                         justAddedId={justAddedId}
@@ -547,6 +604,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
                         onToggleCollapse={onToggleCollapse}
                         onOpenInsert={onOpenInsert}
                         onOpenEdit={onOpenEdit}
+                        onEngulfNext={onEngulfNext}
                       />
                     ))}
 
@@ -824,9 +882,10 @@ export function FlowKitEditor({
       if (prev) return false;
       const rect = moveBtnRef.current?.getBoundingClientRect();
       if (rect) {
-        const menuW = 180;
+        const menuW = 204;
         const left = Math.min(Math.max(8, rect.left), window.innerWidth - menuW - 8);
-        setMoveMenuPos({ top: rect.bottom + 6, left });
+        const top = Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 340));
+        setMoveMenuPos({ top, left });
       }
       return true;
     });
@@ -1042,6 +1101,9 @@ export function FlowKitEditor({
   );
   const canIndent = useMemo(() => canIndentBlock(blocks, selectedId), [blocks, selectedId]);
   const canOutdent = useMemo(() => canOutdentBlock(blocks, selectedId), [blocks, selectedId]);
+  const canEngulf = useMemo(() => canEngulfNextBlock(blocks, selectedId), [blocks, selectedId]);
+  const canUnwrap = useMemo(() => canUnwrapChildren(blocks, selectedId), [blocks, selectedId]);
+  const selectedHasBranches = Boolean(selectedFound?.block.branches && selectedFound.block.branches.length > 0);
   const canMoveUp = Boolean(selectedFound && selectedFound.index > 0);
   const canMoveDown = Boolean(
     selectedFound && selectedFound.index < selectedFound.list.length - 1
@@ -1051,7 +1113,7 @@ export function FlowKitEditor({
   const handleIndent = useCallback(() => {
     if (!selectedId || !canIndent) return;
     commitBlocks(indentBlockIntoPrevBranch(blocks, selectedId));
-    showActionToast('Indented into branch');
+    showActionToast('Indented inside block above');
   }, [blocks, canIndent, commitBlocks, selectedId, showActionToast]);
 
   const handleOutdent = useCallback(() => {
@@ -1071,6 +1133,58 @@ export function FlowKitEditor({
     commitBlocks(moveBlockSibling(blocks, selectedId, 1));
     showActionToast('Moved down');
   }, [blocks, canMoveDown, commitBlocks, selectedId, showActionToast]);
+
+  const handleEngulfNextById = useCallback(
+    (id: string) => {
+      const next = engulfNextBlock(blocks, id);
+      if (next === blocks) return;
+      commitBlocks(next);
+      setCollapsedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const n = new Set(prev);
+        n.delete(id);
+        return n;
+      });
+      setSelectedId(id);
+      showActionToast('Engulfed block below');
+    },
+    [blocks, commitBlocks, showActionToast]
+  );
+
+  const handleEngulfAllBelow = useCallback(() => {
+    if (!selectedId || !canEngulf) return;
+    commitBlocks(engulfAllBelow(blocks, selectedId));
+    setCollapsedIds((prev) => {
+      if (!prev.has(selectedId)) return prev;
+      const n = new Set(prev);
+      n.delete(selectedId);
+      return n;
+    });
+    showActionToast('Engulfed all blocks below');
+  }, [blocks, canEngulf, commitBlocks, selectedId, showActionToast]);
+
+  const handleAddInsideSlot = useCallback(() => {
+    if (!selectedId || isStartSelected) return;
+    const { next, branchId } = ensureInsideBranch(blocks, selectedId);
+    if (next !== blocks) {
+      commitBlocks(next);
+    }
+    if (branchId) {
+      setCollapsedIds((prev) => {
+        const n = new Set(prev);
+        n.delete(selectedId);
+        n.delete(branchId);
+        return n;
+      });
+      showActionToast('Added Inside slot');
+    }
+  }, [blocks, commitBlocks, isStartSelected, selectedId, showActionToast]);
+
+  const handleUnwrapChildren = useCallback(() => {
+    if (!selectedId || !canUnwrap) return;
+    commitBlocks(unwrapBlockChildren(blocks, selectedId));
+    showActionToast('Released nested blocks');
+  }, [blocks, canUnwrap, commitBlocks, selectedId, showActionToast]);
 
   const handleCopy = useCallback(() => {
     if (!selectedFound) return;
@@ -1449,11 +1563,11 @@ export function FlowKitEditor({
     [activeWorkflow, blocks]
   );
 
-  const actionBtnBase = `snap-start w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed`;
+  const actionBtnBase = `w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed`;
   const actionBtnNeutral = isDark
     ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
-  const canMoveAny = canIndent || canOutdent || canMoveUp || canMoveDown;
+  const canMoveAny = canIndent || canOutdent || canMoveUp || canMoveDown || canEngulf || canUnwrap;
   const wrapCount =
     multiSelectMode && multiSelectedIds.size > 0
       ? multiSelectedIds.size
@@ -1541,20 +1655,21 @@ export function FlowKitEditor({
 
   return (
     <div
-      className={`fixed inset-0 z-[70] h-[100dvh] rounded-none border-0 sm:relative sm:inset-auto sm:z-auto sm:h-auto sm:min-h-[72vh] sm:rounded-2xl sm:border flex flex-col overflow-hidden ${
+      className={`fixed inset-0 z-[70] w-full max-w-full min-w-0 h-[100dvh] rounded-none border-0 sm:relative sm:inset-auto sm:z-auto sm:h-auto sm:min-h-[72vh] sm:rounded-2xl sm:border flex flex-col overflow-hidden ${
         isDark
           ? 'bg-slate-950 border-slate-800 text-slate-100'
           : 'bg-slate-100 border-slate-200 text-slate-900'
       }`}
     >
-      {/* TopBar (horizontally scrollable, compact icon-only controls) */}
+      {/* TopBar (horizontally scrollable on small screens, compact icon-only controls) */}
       <header
-        className={`sticky top-0 z-20 h-12 sm:h-14 px-2 sm:px-3.5 border-b flex items-center justify-between gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0 ${
+        className={`relative z-20 w-full max-w-full min-w-0 h-12 sm:h-14 px-2 sm:px-3.5 border-b overflow-x-auto overflow-y-hidden touch-pan-x overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0 ${
           isDark
             ? 'bg-slate-900/95 border-slate-800'
             : 'bg-white/95 border-slate-200'
         } backdrop-blur`}
       >
+        <div className="flex items-center gap-1.5 flex-nowrap h-full w-max min-w-full">
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -1587,7 +1702,7 @@ export function FlowKitEditor({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           {/* Contextual Edit button ONLY when a block or Start node is selected */}
           {selectedId && (
             <button
@@ -1747,19 +1862,21 @@ export function FlowKitEditor({
             <Play className="w-4 h-4 fill-current" />
           </button>
         </div>
+        </div>
       </header>
 
-      {/* SnapActionBar (icon-only, horizontally scrollable, Move dropdown) */}
+      {/* ActionBar (icon-only, smooth touch horizontal scroll on small screens, Move/Engulf dropdown) */}
       <div
         onScroll={() => {
           if (moveMenuOpen) setMoveMenuOpen(false);
         }}
-        className={`sticky top-12 sm:top-14 z-10 px-2 sm:px-3.5 py-1.5 sm:py-2 border-b overflow-x-auto snap-x snap-mandatory flex items-center gap-1.5 shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+        className={`relative z-10 w-full max-w-full min-w-0 px-2 sm:px-3.5 py-1.5 sm:py-2 border-b overflow-x-auto overflow-y-hidden touch-pan-x overscroll-x-contain shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
           isDark
             ? 'bg-slate-900/90 border-slate-800'
             : 'bg-slate-50/95 border-slate-200'
         } backdrop-blur`}
       >
+        <div className="flex items-center gap-1.5 flex-nowrap w-max min-w-full pr-2">
         <button
           type="button"
           onClick={handleToolbarAdd}
@@ -1792,7 +1909,7 @@ export function FlowKitEditor({
           <Redo2 className="w-4 h-4" />
         </button>
 
-        {/* Grouped Move dropdown: Indent / Outdent / Up / Down */}
+        {/* Grouped Move / Engulf dropdown: Indent / Outdent / Up / Down / Engulf / Release */}
         <button
           ref={moveBtnRef}
           type="button"
@@ -1800,9 +1917,9 @@ export function FlowKitEditor({
           disabled={!selectedId || isStartSelected}
           aria-haspopup="menu"
           aria-expanded={moveMenuOpen}
-          aria-label="Move or nest block"
-          title="Move (Indent, Outdent, Up, Down)"
-          className={`snap-start h-9 sm:h-10 px-2 rounded-xl border inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+          aria-label="Move, nest, or engulf block"
+          title="Move & Engulf (Indent, Outdent, Up, Down, Engulf)"
+          className={`h-9 sm:h-10 px-2 rounded-xl border inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
             moveMenuOpen || (canMoveAny && selectedId && !isStartSelected)
               ? isDark
                 ? 'border-blue-500/60 bg-blue-950/40 text-blue-200 hover:bg-blue-900/50'
@@ -1961,6 +2078,7 @@ export function FlowKitEditor({
           <Eraser className="w-4 h-4" />
           {confirmBlank && <span>?</span>}
         </button>
+        </div>
       </div>
 
       {/* Canvas Search bar */}
@@ -2044,13 +2162,13 @@ export function FlowKitEditor({
         </div>
       )}
 
-      {/* Floating Move dropdown (fixed positioning prevents overflow-x-auto clipping) */}
+      {/* Floating Move & Engulf dropdown (fixed positioning prevents overflow-x-auto clipping) */}
       {moveMenuOpen && moveMenuPos && (
         <div
           ref={moveMenuRef}
           role="menu"
           style={{ top: moveMenuPos.top, left: moveMenuPos.left }}
-          className={`fixed z-[95] w-[180px] rounded-xl border p-1.5 shadow-xl flex flex-col gap-1 ${
+          className={`fixed z-[95] w-[204px] max-h-[70vh] overflow-y-auto rounded-xl border p-1.5 shadow-xl flex flex-col gap-1 ${
             isDark
               ? 'bg-slate-900 border-slate-700 text-slate-100'
               : 'bg-white border-slate-200 text-slate-800'
@@ -2069,7 +2187,7 @@ export function FlowKitEditor({
             }`}
           >
             <Indent className="w-4 h-4 shrink-0" />
-            <span>Indent</span>
+            <span>Indent Inside Above</span>
           </button>
           <button
             type="button"
@@ -2117,6 +2235,69 @@ export function FlowKitEditor({
             <ArrowDown className="w-4 h-4 shrink-0" />
             <span>Move Down</span>
           </button>
+          <div className={`my-0.5 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'}`} />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canEngulf}
+            onClick={() => {
+              if (selectedId) handleEngulfNextById(selectedId);
+              setMoveMenuOpen(false);
+            }}
+            className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+            }`}
+          >
+            <ArrowDownToLine className="w-4 h-4 shrink-0" />
+            <span>Engulf Next Block</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canEngulf}
+            onClick={() => {
+              handleEngulfAllBelow();
+              setMoveMenuOpen(false);
+            }}
+            className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+            }`}
+          >
+            <ArrowDownToLine className="w-4 h-4 shrink-0" />
+            <span>Engulf All Below</span>
+          </button>
+          {!selectedHasBranches && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                handleAddInsideSlot();
+                setMoveMenuOpen(false);
+              }}
+              className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer ${
+                isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+              }`}
+            >
+              <ListPlus className="w-4 h-4 shrink-0" />
+              <span>Add Inside Slot</span>
+            </button>
+          )}
+          {canUnwrap && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                handleUnwrapChildren();
+                setMoveMenuOpen(false);
+              }}
+              className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer ${
+                isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+              }`}
+            >
+              <PackageOpen className="w-4 h-4 shrink-0" />
+              <span>Release Children</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -2131,7 +2312,7 @@ export function FlowKitEditor({
             : 'radial-gradient(rgba(100,116,139,0.28) 1.2px, transparent 1.2px)',
           backgroundSize: '20px 20px',
         }}
-        className="relative flex-1 overflow-auto p-3 sm:p-8"
+        className="relative flex-1 w-full min-w-0 overflow-auto p-3 sm:p-8"
       >
         <div
           style={{ zoom }}
@@ -2242,6 +2423,7 @@ export function FlowKitEditor({
                   block={blk}
                   parentBranchId={null}
                   index={idx}
+                  siblingCount={blocks.length}
                   selectedId={selectedId}
                   multiSelectedIds={multiSelectedIds}
                   justAddedId={justAddedId}
@@ -2256,6 +2438,7 @@ export function FlowKitEditor({
                   onToggleCollapse={handleToggleCollapse}
                   onOpenInsert={handleOpenInsert}
                   onOpenEdit={handleOpenEdit}
+                  onEngulfNext={handleEngulfNextById}
                 />
               ))}
 

@@ -4,6 +4,7 @@
  */
 
 import { FlowBlock } from './types';
+import { getNestedChildrenOfRegularBlock, isSpecialBranchBlock } from './treeOps';
 import {
   computeAdvancedMathShared,
   computeBooleanOp,
@@ -343,6 +344,10 @@ export function runUntilPauseOrEnd(state: RunnerState, maxStepsThisCall = MAX_ST
         const varName = (c.varName || 'input').trim();
         const prompt = interpolateVars(c.prompt || 'Enter value', state.vars);
         const def = interpolateVars(c.defaultValue || '', state.vars);
+        const nestedAfterInput = getNestedChildrenOfRegularBlock(block);
+        if (nestedAfterInput.length > 0) {
+          state.stack.push({ list: nestedAfterInput, index: 0 });
+        }
         return {
           status: 'paused_input',
           vars: { ...state.vars },
@@ -1254,6 +1259,20 @@ export function runUntilPauseOrEnd(state: RunnerState, maxStepsThisCall = MAX_ST
           detail: c.text || '',
         });
         break;
+      }
+    }
+
+    // Execute any blocks engulfed inside a regular/inline block
+    if (
+      !state.stopped &&
+      !isSpecialBranchBlock(block.type) &&
+      block.type !== 'stop_flow' &&
+      block.type !== 'return_value' &&
+      block.type !== 'break_continue'
+    ) {
+      const nested = getNestedChildrenOfRegularBlock(block);
+      if (nested.length > 0) {
+        state.stack.push({ list: nested, index: 0 });
       }
     }
   }

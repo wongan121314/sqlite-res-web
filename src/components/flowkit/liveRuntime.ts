@@ -15,6 +15,7 @@ import {
   evalCondition,
   interpolateVars,
 } from './evaluator';
+import { getNestedChildrenOfRegularBlock, isSpecialBranchBlock } from './treeOps';
 import {
   computeAdvancedMathShared,
   computeBooleanOp,
@@ -782,6 +783,17 @@ export async function executeFlowWorkflowLive(
           default: {
             pushTrace(block, 'ok', `Executed ${block.label}`);
             break;
+          }
+        }
+
+        // Execute any blocks engulfed inside a regular/inline block
+        if (!stopped && !isSpecialBranchBlock(block.type)) {
+          const nested = getNestedChildrenOfRegularBlock(block);
+          if (nested.length > 0) {
+            const innerRes = await runList(nested);
+            if (innerRes === 'break' || innerRes === 'loop_continue' || innerRes === 'stop') {
+              return innerRes;
+            }
           }
         }
       } catch (err) {
