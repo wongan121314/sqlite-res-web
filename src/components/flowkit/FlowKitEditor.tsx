@@ -8,6 +8,9 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpDown,
+  Bell,
+  BellOff,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -29,6 +32,7 @@ import {
   UnfoldVertical,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import type { LibraryDef } from '../../types/database';
@@ -73,6 +77,11 @@ import {
 } from './FlowKitSheets';
 import { StartTriggerSheet } from './StartTriggerSheet';
 import { WorkflowsHomeList } from './WorkflowsHomeList';
+import {
+  NotifPermissionState,
+  getNotificationPermission,
+  requestBrowserNotificationPermission,
+} from './notifications';
 
 const STORAGE_WORKFLOWS_KEY = 'fb_v2_flowkit_workflows_v1';
 const STORAGE_ACTIVE_KEY = 'fb_v2_flowkit_active_v1';
@@ -151,7 +160,7 @@ const PlusSlot = memo(function PlusSlot({
         onClick={handleClick}
         aria-label="Insert block here"
         title="Insert block here"
-        className={`w-10 h-10 rounded-xl border-2 border-dotted flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 ${
+        className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border-2 border-dotted flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 ${
           isDark
             ? 'border-slate-600 bg-slate-900/80 text-slate-300 hover:border-blue-400 hover:text-blue-300 hover:bg-blue-950/40'
             : 'border-slate-400 bg-white text-slate-600 hover:border-blue-600 hover:text-blue-600 hover:bg-blue-50'
@@ -246,7 +255,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
       <div className="flex items-center">
         {/* Horizontal dotted tree branch arm */}
         <div
-          className={`w-5 border-t-2 border-dotted shrink-0 ${
+          className={`w-3.5 sm:w-5 border-t-2 border-dotted shrink-0 ${
             isDark ? 'border-slate-600' : 'border-slate-400'
           }`}
         />
@@ -257,13 +266,13 @@ const TreeBlockRow = memo(function TreeBlockRow({
             type="button"
             onClick={handleToggleSelf}
             aria-label={isCollapsed ? 'Expand branches' : 'Collapse branches'}
-            className={`w-7 h-7 mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
+            className={`w-6 h-6 sm:w-7 sm:h-7 mr-1 sm:mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
               isDark
                 ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
                 : 'border-slate-400 bg-white text-slate-700 hover:bg-slate-100'
             }`}
           >
-            {isCollapsed ? <Plus className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+            {isCollapsed ? <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" /> : <Minus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />}
           </button>
         )}
 
@@ -278,7 +287,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
                 : '#94a3b8'
               : borderColor,
           }}
-          className={`group flex items-stretch rounded-xl border-2 text-left overflow-hidden min-h-[44px] max-w-none whitespace-nowrap shrink-0 cursor-pointer transition-shadow ${
+          className={`group flex items-stretch rounded-xl border-2 text-left overflow-hidden min-h-[40px] sm:min-h-[44px] max-w-none whitespace-nowrap shrink-0 cursor-pointer transition-shadow ${
             isMuted ? 'border-dashed opacity-65' : 'shadow-sm'
           } ${
             isSelected
@@ -293,18 +302,18 @@ const TreeBlockRow = memo(function TreeBlockRow({
           {/* Left pane: category-tinted bg + solid colored icon tile + bold label */}
           <div
             style={{ backgroundColor: isMuted ? (isDark ? '#1e293b' : '#f1f5f9') : tintBg }}
-            className="px-3 py-1.5 flex items-center gap-2 shrink-0"
+            className="px-2 sm:px-3 py-1 sm:py-1.5 flex items-center gap-1.5 sm:gap-2 shrink-0"
           >
             <span
               style={{
                 backgroundColor: isMuted ? (isDark ? '#475569' : '#94a3b8') : th.iconBg,
               }}
-              className="w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0"
+              className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg text-white flex items-center justify-center shrink-0"
             >
-              <BlockIcon type={block.type} className="w-3.5 h-3.5" />
+              <BlockIcon type={block.type} className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             </span>
             <span
-              className={`text-[13px] font-bold tracking-tight ${
+              className={`text-[12px] sm:text-[13px] font-bold tracking-tight ${
                 isMuted ? 'line-through' : ''
               } ${isDark ? 'text-slate-100' : 'text-slate-900'}`}
             >
@@ -312,7 +321,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
             </span>
             {isMuted && (
               <span
-                className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${
+                className={`text-[9.5px] sm:text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${
                   isDark
                     ? 'border-slate-600 bg-slate-800 text-slate-300'
                     : 'border-slate-300 bg-slate-200/80 text-slate-600'
@@ -332,12 +341,12 @@ const TreeBlockRow = memo(function TreeBlockRow({
                   : '#94a3b8'
                 : borderColor,
             }}
-            className={`px-3 py-1.5 border-l-2 flex items-center gap-2 shrink-0 ${
+            className={`px-2 sm:px-3 py-1 sm:py-1.5 border-l-2 flex items-center gap-1.5 sm:gap-2 shrink-0 ${
               isDark ? 'bg-slate-900 text-slate-200' : 'bg-white text-slate-700'
             }`}
           >
             <span
-              className={`text-[12px] font-mono ${
+              className={`text-[11px] sm:text-[12px] font-mono ${
                 isMuted ? 'line-through opacity-75' : ''
               }`}
             >
@@ -346,7 +355,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
             {isCollapsed && hasBranches && (
               <span
                 style={{ color: badgeText }}
-                className="text-[11px] font-mono font-semibold"
+                className="text-[10.5px] sm:text-[11px] font-mono font-semibold"
               >
                 ({hiddenCount} hidden)
               </span>
@@ -359,9 +368,12 @@ const TreeBlockRow = memo(function TreeBlockRow({
           <button
             type="button"
             onClick={handleEdit}
-            className="ml-2 h-10 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+            aria-label="Edit block"
+            title="Edit block"
+            className="ml-1.5 sm:ml-2 h-9 w-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
           >
-            <Pencil className="w-3.5 h-3.5" /> Edit
+            <Pencil className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Edit</span>
           </button>
         )}
       </div>
@@ -369,7 +381,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
       {/* Expanded branches subtree */}
       {hasBranches && !isCollapsed && block.branches && (
         <div
-          className={`ml-8 pl-4 pt-2 pb-1 border-l-2 border-dotted flex flex-col gap-2.5 ${
+          className={`ml-5 sm:ml-8 pl-2.5 sm:pl-4 pt-2 pb-1 border-l-2 border-dotted flex flex-col gap-2 sm:gap-2.5 ${
             isDark ? 'border-slate-600' : 'border-slate-400'
           }`}
         >
@@ -389,25 +401,25 @@ const TreeBlockRow = memo(function TreeBlockRow({
                     type="button"
                     onClick={() => onToggleCollapse(br.id)}
                     aria-label={brCollapsed ? `Expand ${br.label}` : `Collapse ${br.label}`}
-                    className={`w-7 h-7 mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
+                    className={`w-6 h-6 sm:w-7 sm:h-7 mr-1 sm:mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
                       isDark
                         ? 'border-amber-700/70 bg-amber-950/50 text-amber-300'
                         : 'border-amber-400 bg-amber-50 text-amber-800'
                     }`}
                   >
-                    {brCollapsed ? <Plus className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+                    {brCollapsed ? <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" /> : <Minus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />}
                   </button>
                   <button
                     type="button"
                     onClick={() => onToggleCollapse(br.id)}
-                    className={`h-8 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-[11px] sm:text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                       isDark
                         ? 'border-amber-700/60 bg-slate-900 text-amber-200'
                         : 'border-amber-300 bg-amber-50/90 text-amber-900'
                     }`}
                   >
                     <span>{br.label}</span>
-                    <span className="font-mono text-[11px] opacity-75">
+                    <span className="font-mono text-[10px] sm:text-[11px] opacity-75">
                       {brCollapsed ? `(${brCount} hidden)` : `(${brCount})`}
                     </span>
                   </button>
@@ -416,7 +428,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
                 {/* Branch children */}
                 {!brCollapsed && (
                   <div
-                    className={`ml-7 pl-0 pt-2 border-l-2 border-dotted flex flex-col gap-2.5 ${
+                    className={`ml-5 sm:ml-7 pl-0 pt-2 border-l-2 border-dotted flex flex-col gap-2 sm:gap-2.5 ${
                       isDark ? 'border-slate-600' : 'border-slate-400'
                     }`}
                   >
@@ -441,7 +453,7 @@ const TreeBlockRow = memo(function TreeBlockRow({
                     {/* Nested "+" slot at the end of this branch path */}
                     <div className="flex items-center">
                       <div
-                        className={`w-5 border-t-2 border-dotted shrink-0 ${
+                        className={`w-3.5 sm:w-5 border-t-2 border-dotted shrink-0 ${
                           isDark ? 'border-slate-600' : 'border-slate-400'
                         }`}
                       />
@@ -509,6 +521,16 @@ export function FlowKitEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmBlank, setConfirmBlank] = useState(false);
 
+  // Move dropdown (Indent / Outdent / Up / Down)
+  const [moveMenuOpen, setMoveMenuOpen] = useState(false);
+  const [moveMenuPos, setMoveMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const moveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moveMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Notification permission state
+  const [notifPerm, setNotifPerm] = useState<NotifPermissionState>(() => getNotificationPermission());
+  const [notifTip, setNotifTip] = useState<string | null>(null);
+
   // Sheets / Modals
   const [insertSlot, setInsertSlot] = useState<InsertSlot | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -539,6 +561,89 @@ export function FlowKitEditor({
       // ignore
     }
   }, [theme]);
+
+  // Lock body scroll on small screens when canvas is full-screen
+  useEffect(() => {
+    if (viewMode !== 'canvas') return;
+    const apply = () => {
+      if (window.innerWidth < 640) {
+        document.body.style.overflow = 'hidden';
+      } else {
+        document.body.style.overflow = '';
+      }
+    };
+    apply();
+    window.addEventListener('resize', apply);
+    return () => {
+      window.removeEventListener('resize', apply);
+      document.body.style.overflow = '';
+    };
+  }, [viewMode]);
+
+  // Close Move dropdown on outside click / resize / scroll
+  useEffect(() => {
+    if (!moveMenuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !moveMenuRef.current?.contains(target) &&
+        !moveBtnRef.current?.contains(target)
+      ) {
+        setMoveMenuOpen(false);
+      }
+    };
+    const onResize = () => setMoveMenuOpen(false);
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [moveMenuOpen]);
+
+  const handleToggleMoveMenu = useCallback(() => {
+    setMoveMenuOpen((prev) => {
+      if (prev) return false;
+      const rect = moveBtnRef.current?.getBoundingClientRect();
+      if (rect) {
+        const menuW = 180;
+        const left = Math.min(Math.max(8, rect.left), window.innerWidth - menuW - 8);
+        setMoveMenuPos({ top: rect.bottom + 6, left });
+      }
+      return true;
+    });
+  }, []);
+
+  const handleNotifBellClick = useCallback(async () => {
+    const current = getNotificationPermission();
+    setNotifPerm(current);
+    if (current === 'granted') {
+      setNotifTip('Notifications are enabled.');
+      return;
+    }
+    if (current === 'denied') {
+      setNotifTip(
+        'Notifications are blocked in your browser. Open site settings (lock/info icon next to the address bar) and allow Notifications.'
+      );
+      return;
+    }
+    if (current === 'unsupported') {
+      setNotifTip('Browser notifications are unavailable here — alerts will appear inside the app.');
+      return;
+    }
+    const next = await requestBrowserNotificationPermission();
+    setNotifPerm(next);
+    if (next === 'granted') {
+      setNotifTip('Notifications enabled!');
+    } else if (next === 'denied') {
+      setNotifTip(
+        'Notifications were blocked. Allow them in browser site settings to receive alerts.'
+      );
+    }
+  }, []);
 
   // Helper to commit a tree edit with undo history (max 20 states)
   const commitBlocks = useCallback((next: FlowBlock[]) => {
@@ -993,7 +1098,8 @@ export function FlowKitEditor({
       }
 
       if (e.key === 'Escape') {
-        if (previewOpen) setPreviewOpen(false);
+        if (moveMenuOpen) setMoveMenuOpen(false);
+        else if (previewOpen) setPreviewOpen(false);
         else if (editingStart) setEditingStart(false);
         else if (editingId) setEditingId(null);
         else if (insertSlot) setInsertSlot(null);
@@ -1012,7 +1118,7 @@ export function FlowKitEditor({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingId, editingStart, handleRedo, handleSave, handleUndo, insertSlot, managerOpen, previewOpen]);
+  }, [editingId, editingStart, handleRedo, handleSave, handleUndo, insertSlot, managerOpen, moveMenuOpen, previewOpen]);
 
   // Cleanup timers
   useEffect(() => {
@@ -1032,10 +1138,11 @@ export function FlowKitEditor({
     [activeWorkflow, blocks]
   );
 
-  const actionBtnBase = `snap-start h-[42px] px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed`;
+  const actionBtnBase = `snap-start w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed`;
   const actionBtnNeutral = isDark
     ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
+  const canMoveAny = canIndent || canOutdent || canMoveUp || canMoveDown;
 
   if (viewMode === 'list') {
     return (
@@ -1066,38 +1173,38 @@ export function FlowKitEditor({
 
   return (
     <div
-      className={`flex flex-col rounded-2xl border overflow-hidden min-h-[72vh] ${
+      className={`fixed inset-0 z-[70] h-[100dvh] rounded-none border-0 sm:relative sm:inset-auto sm:z-auto sm:h-auto sm:min-h-[72vh] sm:rounded-2xl sm:border flex flex-col overflow-hidden ${
         isDark
           ? 'bg-slate-950 border-slate-800 text-slate-100'
           : 'bg-slate-100 border-slate-200 text-slate-900'
       }`}
     >
-      {/* TopBar (h-14, sticky) */}
+      {/* TopBar (horizontally scrollable, compact icon-only controls) */}
       <header
-        className={`sticky top-0 z-20 h-14 px-2.5 sm:px-4 border-b flex items-center justify-between gap-2 ${
+        className={`sticky top-0 z-20 h-12 sm:h-14 px-2 sm:px-3.5 border-b flex items-center justify-between gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0 ${
           isDark
             ? 'bg-slate-900/95 border-slate-800'
             : 'bg-white/95 border-slate-200'
         } backdrop-blur`}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleBackToList}
-            className={`h-10 px-2.5 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+            aria-label="Back to workflows"
+            title="Save and return to workflows list"
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
               isDark
                 ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
             }`}
-            title="Save and return to workflows list"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">Workflows</span>
           </button>
           <button
             type="button"
             onClick={() => setManagerOpen(true)}
-            className={`h-10 px-2.5 rounded-xl border text-[13.5px] font-bold inline-flex items-center gap-1.5 max-w-[175px] sm:max-w-[260px] cursor-pointer ${
+            className={`h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl border text-[12px] sm:text-[13.5px] font-bold inline-flex items-center gap-1 max-w-[135px] sm:max-w-[240px] shrink-0 cursor-pointer ${
               isDark
                 ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
                 : 'border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100'
@@ -1108,7 +1215,7 @@ export function FlowKitEditor({
               {activeWorkflow.name}
               {dirty ? ' *' : ''}
             </span>
-            <ChevronDown className="w-4 h-4 shrink-0 opacity-70" />
+            <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 opacity-70" />
           </button>
         </div>
 
@@ -1121,14 +1228,52 @@ export function FlowKitEditor({
                 if (isStartSelected) setEditingStart(true);
                 else setEditingId(selectedId);
               }}
-              className={`h-10 px-3 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              aria-label={isStartSelected ? 'Edit Start trigger' : 'Edit selected block'}
+              title={isStartSelected ? 'Edit Start trigger' : 'Edit selected block'}
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
                 isDark
                   ? 'border-blue-500/70 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60'
                   : 'border-blue-500 bg-blue-50 text-blue-700 hover:bg-blue-100'
               }`}
             >
-              <Pencil className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline">{isStartSelected ? 'Edit Start' : 'Edit'}</span>
+              <Pencil className="w-4 h-4" />
+            </button>
+          )}
+
+          {/* Browser notification permission button */}
+          {notifPerm !== 'unsupported' && (
+            <button
+              type="button"
+              onClick={handleNotifBellClick}
+              aria-label={
+                notifPerm === 'granted'
+                  ? 'Notifications enabled'
+                  : notifPerm === 'denied'
+                    ? 'Notifications blocked — tap for help'
+                    : 'Enable browser notifications'
+              }
+              title={
+                notifPerm === 'granted'
+                  ? 'Notifications enabled'
+                  : notifPerm === 'denied'
+                    ? 'Notifications blocked — tap for help'
+                    : 'Allow notifications'
+              }
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
+                notifPerm === 'granted'
+                  ? isDark
+                    ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-300'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : notifPerm === 'denied'
+                    ? isDark
+                      ? 'border-red-800/70 bg-red-950/40 text-red-300'
+                      : 'border-red-200 bg-red-50 text-red-600'
+                    : isDark
+                      ? 'border-amber-600/70 bg-amber-950/50 text-amber-300'
+                      : 'border-amber-400 bg-amber-50 text-amber-700'
+              }`}
+            >
+              {notifPerm === 'denied' ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
             </button>
           )}
 
@@ -1138,7 +1283,7 @@ export function FlowKitEditor({
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
             title={isDark ? 'Light theme' : 'Dark theme'}
-            className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer ${
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
               isDark
                 ? 'border-slate-700 bg-slate-800 text-amber-300 hover:bg-slate-700'
                 : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
@@ -1151,7 +1296,9 @@ export function FlowKitEditor({
           <button
             type="button"
             onClick={handleSave}
-            className={`h-10 px-3 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            aria-label={savedFeedback ? 'Saved' : 'Save workflow'}
+            title={savedFeedback ? 'Saved' : 'Save workflow (Ctrl+S)'}
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
               savedFeedback
                 ? 'border-emerald-500 bg-emerald-600 text-white'
                 : isDark
@@ -1160,24 +1307,27 @@ export function FlowKitEditor({
             }`}
           >
             {savedFeedback ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-            <span className="hidden sm:inline">{savedFeedback ? 'Saved' : 'Save'}</span>
           </button>
 
           {/* Primary Preview */}
           <button
             type="button"
             onClick={() => setPreviewOpen(true)}
-            className="h-10 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+            aria-label="Preview and run workflow"
+            title="Preview / Run workflow"
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center justify-center shrink-0 cursor-pointer shadow-sm"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>Preview</span>
           </button>
         </div>
       </header>
 
-      {/* SnapActionBar (sticky right below TopBar, horizontal scroll, hidden scrollbar) */}
+      {/* SnapActionBar (icon-only, horizontally scrollable, Move dropdown) */}
       <div
-        className={`sticky top-14 z-10 px-2.5 sm:px-4 py-2 border-b overflow-x-auto snap-x snap-mandatory flex items-center gap-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+        onScroll={() => {
+          if (moveMenuOpen) setMoveMenuOpen(false);
+        }}
+        className={`sticky top-12 sm:top-14 z-10 px-2 sm:px-3.5 py-1.5 sm:py-2 border-b overflow-x-auto snap-x snap-mandatory flex items-center gap-1.5 shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
           isDark
             ? 'bg-slate-900/90 border-slate-800'
             : 'bg-slate-50/95 border-slate-200'
@@ -1186,67 +1336,55 @@ export function FlowKitEditor({
         <button
           type="button"
           onClick={handleToolbarAdd}
-          className="snap-start h-[42px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 border border-blue-600 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+          aria-label="Add block"
+          title="Add block"
+          className="snap-start w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-600 hover:bg-blue-700 border border-blue-600 text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
         >
-          <Plus className="w-4 h-4" /> Add
+          <Plus className="w-4 h-4 stroke-[2.5]" />
         </button>
 
         <button
           type="button"
           onClick={handleUndo}
           disabled={past.length === 0}
-          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          aria-label="Undo"
           title="Undo (Ctrl+Z)"
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
         >
-          <Undo2 className="w-4 h-4" /> Undo
+          <Undo2 className="w-4 h-4" />
         </button>
 
         <button
           type="button"
           onClick={handleRedo}
           disabled={future.length === 0}
-          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          aria-label="Redo"
           title="Redo (Ctrl+Shift+Z)"
-        >
-          <Redo2 className="w-4 h-4" /> Redo
-        </button>
-
-        <button
-          type="button"
-          onClick={handleIndent}
-          disabled={!canIndent}
-          className={`${actionBtnBase} ${actionBtnNeutral}`}
-          title="Move into previous branching block"
-        >
-          <Indent className="w-4 h-4" /> Indent
-        </button>
-
-        <button
-          type="button"
-          onClick={handleOutdent}
-          disabled={!canOutdent}
-          className={`${actionBtnBase} ${actionBtnNeutral}`}
-          title="Promote out of current branch"
-        >
-          <Outdent className="w-4 h-4" /> Outdent
-        </button>
-
-        <button
-          type="button"
-          onClick={handleMoveUp}
-          disabled={!canMoveUp}
           className={`${actionBtnBase} ${actionBtnNeutral}`}
         >
-          <ArrowUp className="w-4 h-4" /> Up
+          <Redo2 className="w-4 h-4" />
         </button>
 
+        {/* Grouped Move dropdown: Indent / Outdent / Up / Down */}
         <button
+          ref={moveBtnRef}
           type="button"
-          onClick={handleMoveDown}
-          disabled={!canMoveDown}
-          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          onClick={handleToggleMoveMenu}
+          disabled={!selectedId || isStartSelected}
+          aria-haspopup="menu"
+          aria-expanded={moveMenuOpen}
+          aria-label="Move or nest block"
+          title="Move (Indent, Outdent, Up, Down)"
+          className={`snap-start h-9 sm:h-10 px-2 rounded-xl border inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+            moveMenuOpen || (canMoveAny && selectedId && !isStartSelected)
+              ? isDark
+                ? 'border-blue-500/60 bg-blue-950/40 text-blue-200 hover:bg-blue-900/50'
+                : 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
+              : actionBtnNeutral
+          }`}
         >
-          <ArrowDown className="w-4 h-4" /> Down
+          <ArrowUpDown className="w-4 h-4" />
+          <ChevronDown className="w-3 h-3 opacity-80" />
         </button>
 
         <button
@@ -1256,37 +1394,45 @@ export function FlowKitEditor({
             else if (selectedId) setEditingId(selectedId);
           }}
           disabled={!selectedId}
+          aria-label="Edit selected"
+          title="Edit selected"
           className={`${actionBtnBase} ${actionBtnNeutral}`}
         >
-          <Pencil className="w-4 h-4" /> Edit
+          <Pencil className="w-4 h-4" />
         </button>
 
         <button
           type="button"
           onClick={handleCopy}
           disabled={!selectedId || isStartSelected}
+          aria-label="Copy block"
+          title="Copy block"
           className={`${actionBtnBase} ${actionBtnNeutral}`}
         >
-          <Copy className="w-4 h-4" /> Copy
+          <Copy className="w-4 h-4" />
         </button>
 
         <button
           type="button"
           onClick={handlePaste}
           disabled={!clipboard}
+          aria-label="Paste block"
+          title="Paste block"
           className={`${actionBtnBase} ${
             clipboard
               ? 'border-blue-500 bg-blue-600/15 text-blue-600 dark:text-blue-300 hover:bg-blue-600/25'
               : actionBtnNeutral
           }`}
         >
-          <ClipboardPaste className="w-4 h-4" /> Paste
+          <ClipboardPaste className="w-4 h-4" />
         </button>
 
         <button
           type="button"
           onClick={handleToggleMute}
           disabled={!selectedId || isStartSelected}
+          aria-label={selectedFound?.block.muted ? 'Enable block' : 'Mute block'}
+          title={selectedFound?.block.muted ? 'Enable block' : 'Mute block'}
           className={`${actionBtnBase} ${
             selectedFound?.block.muted
               ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
@@ -1294,13 +1440,9 @@ export function FlowKitEditor({
           }`}
         >
           {selectedFound?.block.muted ? (
-            <>
-              <Volume2 className="w-4 h-4" /> Enable
-            </>
+            <Volume2 className="w-4 h-4" />
           ) : (
-            <>
-              <VolumeX className="w-4 h-4" /> Mute
-            </>
+            <VolumeX className="w-4 h-4" />
           )}
         </button>
 
@@ -1308,7 +1450,9 @@ export function FlowKitEditor({
           type="button"
           onClick={handleDeleteSelected}
           disabled={!selectedId || isStartSelected}
-          className={`${actionBtnBase} ${
+          aria-label={confirmDelete ? 'Tap again to confirm delete' : 'Delete block'}
+          title={confirmDelete ? 'Tap again to delete' : 'Delete block'}
+          className={`snap-start h-9 sm:h-10 ${confirmDelete ? 'px-2.5 gap-1' : 'w-9 sm:w-10'} rounded-xl border text-[11px] font-bold inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
             confirmDelete
               ? 'border-red-600 bg-red-600 text-white'
               : isDark
@@ -1316,23 +1460,22 @@ export function FlowKitEditor({
                 : 'border-red-200 bg-white text-red-600 hover:bg-red-50'
           }`}
         >
-          <Trash2 className="w-4 h-4" /> {confirmDelete ? 'Confirm' : 'Delete'}
+          <Trash2 className="w-4 h-4" />
+          {confirmDelete && <span>?</span>}
         </button>
 
         {anyBranches && (
           <button
             type="button"
             onClick={handleToggleFoldAll}
+            aria-label={allFolded ? 'Expand all branches' : 'Fold all branches'}
+            title={allFolded ? 'Expand all branches' : 'Fold all branches'}
             className={`${actionBtnBase} ${actionBtnNeutral}`}
           >
             {allFolded ? (
-              <>
-                <UnfoldVertical className="w-4 h-4" /> Expand all
-              </>
+              <UnfoldVertical className="w-4 h-4" />
             ) : (
-              <>
-                <FoldVertical className="w-4 h-4" /> Fold all
-              </>
+              <FoldVertical className="w-4 h-4" />
             )}
           </button>
         )}
@@ -1340,16 +1483,119 @@ export function FlowKitEditor({
         <button
           type="button"
           onClick={handleBlankConfirm}
-          className={`${actionBtnBase} ${
+          aria-label={confirmBlank ? 'Tap again to clear workflow' : 'Clear to blank workflow'}
+          title={confirmBlank ? 'Tap again to clear' : 'Clear workflow back to Start only'}
+          className={`snap-start h-9 sm:h-10 ${confirmBlank ? 'px-2.5 gap-1' : 'w-9 sm:w-10'} rounded-xl border text-[11px] font-bold inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
             confirmBlank
               ? 'border-amber-600 bg-amber-500 text-white'
               : actionBtnNeutral
           }`}
-          title="Clear workflow back to Start only"
         >
-          <Eraser className="w-4 h-4" /> {confirmBlank ? 'Clear?' : 'Blank'}
+          <Eraser className="w-4 h-4" />
+          {confirmBlank && <span>?</span>}
         </button>
       </div>
+
+      {/* Optional inline notification permission hint */}
+      {notifTip && (
+        <div
+          className={`px-3 py-2 border-b text-[11.5px] sm:text-[12px] flex items-center justify-between gap-2 shrink-0 ${
+            notifPerm === 'granted'
+              ? isDark
+                ? 'bg-emerald-950/60 border-emerald-800 text-emerald-200'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : isDark
+                ? 'bg-amber-950/50 border-amber-800/70 text-amber-200'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span className="leading-snug">{notifTip}</span>
+          <button
+            type="button"
+            onClick={() => setNotifTip(null)}
+            aria-label="Dismiss notification message"
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Floating Move dropdown (fixed positioning prevents overflow-x-auto clipping) */}
+      {moveMenuOpen && moveMenuPos && (
+        <div
+          ref={moveMenuRef}
+          role="menu"
+          style={{ top: moveMenuPos.top, left: moveMenuPos.left }}
+          className={`fixed z-[95] w-[180px] rounded-xl border p-1.5 shadow-xl flex flex-col gap-1 ${
+            isDark
+              ? 'bg-slate-900 border-slate-700 text-slate-100'
+              : 'bg-white border-slate-200 text-slate-800'
+          }`}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canIndent}
+            onClick={() => {
+              handleIndent();
+              setMoveMenuOpen(false);
+            }}
+            className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+            }`}
+          >
+            <Indent className="w-4 h-4 shrink-0" />
+            <span>Indent</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canOutdent}
+            onClick={() => {
+              handleOutdent();
+              setMoveMenuOpen(false);
+            }}
+            className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+            }`}
+          >
+            <Outdent className="w-4 h-4 shrink-0" />
+            <span>Outdent</span>
+          </button>
+          <div className={`my-0.5 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'}`} />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canMoveUp}
+            onClick={() => {
+              handleMoveUp();
+              setMoveMenuOpen(false);
+            }}
+            className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+            }`}
+          >
+            <ArrowUp className="w-4 h-4 shrink-0" />
+            <span>Move Up</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canMoveDown}
+            onClick={() => {
+              handleMoveDown();
+              setMoveMenuOpen(false);
+            }}
+            className={`h-10 px-2.5 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-2.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+            }`}
+          >
+            <ArrowDown className="w-4 h-4 shrink-0" />
+            <span>Move Down</span>
+          </button>
+        </div>
+      )}
 
       {/* Drafting Dot-Grid Canvas (smooth horizontal scrolling) */}
       <div
@@ -1362,28 +1608,28 @@ export function FlowKitEditor({
             : 'radial-gradient(rgba(100,116,139,0.28) 1.2px, transparent 1.2px)',
           backgroundSize: '20px 20px',
         }}
-        className="flex-1 overflow-auto p-5 sm:p-8"
+        className="flex-1 overflow-auto p-3 sm:p-8"
       >
         <div className="inline-flex flex-col items-start min-w-max pb-20">
           {/* High-contrast amber Start root node */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => handleToggleCollapse(START_NODE_ID)}
               aria-label={startCollapsed ? 'Expand Start flow' : 'Collapse Start flow'}
-              className={`w-8 h-8 rounded-lg border-2 flex items-center justify-center shrink-0 cursor-pointer ${
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 flex items-center justify-center shrink-0 cursor-pointer ${
                 isDark
                   ? 'border-amber-500/80 bg-slate-900 text-amber-300 hover:bg-slate-800'
                   : 'border-amber-600 bg-white text-amber-700 hover:bg-amber-50'
               }`}
             >
-              {startCollapsed ? <Plus className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
+              {startCollapsed ? <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
 
             <button
               type="button"
               onClick={() => setSelectedId(START_NODE_ID)}
-              className={`h-[48px] px-3.5 rounded-xl border-2 text-slate-950 shadow-md flex items-center gap-2.5 shrink-0 cursor-pointer transition-shadow ${
+              className={`h-[42px] sm:h-[48px] px-2.5 sm:px-3.5 rounded-xl border-2 text-slate-950 shadow-md flex items-center gap-1.5 sm:gap-2.5 shrink-0 cursor-pointer transition-shadow ${
                 activeTriggerConfig.mode === 'auto'
                   ? activeTriggerConfig.enabled === false
                     ? 'bg-slate-300 border-slate-500 border-dashed opacity-80'
@@ -1401,21 +1647,21 @@ export function FlowKitEditor({
               title="Tap to select Start trigger, then tap Edit to switch Manual / Auto events"
             >
               <span
-                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 ${
                   activeTriggerConfig.mode === 'auto' && activeTriggerConfig.enabled !== false
                     ? 'bg-white text-emerald-700'
                     : 'bg-slate-950 text-amber-400'
                 }`}
               >
                 {activeTriggerConfig.mode === 'auto' ? (
-                  <Zap className="w-3.5 h-3.5 fill-current" />
+                  <Zap className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
                 ) : (
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
                 )}
               </span>
-              <span className="text-[14px] font-extrabold tracking-tight">Start</span>
+              <span className="text-[12.5px] sm:text-[14px] font-extrabold tracking-tight">Start</span>
               <span
-                className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                className={`text-[9.5px] sm:text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded ${
                   activeTriggerConfig.mode === 'auto' && activeTriggerConfig.enabled !== false
                     ? 'bg-emerald-950/25 text-white'
                     : 'bg-slate-950/15 text-slate-950'
@@ -1428,7 +1674,7 @@ export function FlowKitEditor({
                     : 'MANUAL'}
               </span>
               <span
-                className={`text-[11.5px] font-mono font-semibold px-2 py-0.5 rounded-md ${
+                className={`text-[10.5px] sm:text-[11.5px] font-mono font-semibold px-1.5 sm:px-2 py-0.5 rounded-md ${
                   activeTriggerConfig.mode === 'auto' && activeTriggerConfig.enabled !== false
                     ? 'bg-emerald-700/60 text-white'
                     : 'bg-amber-400/80 text-slate-950'
@@ -1437,7 +1683,7 @@ export function FlowKitEditor({
                 {formatTriggerSummary(activeTriggerConfig, activeWorkflow.trigger)}
               </span>
               {startCollapsed && totalBlockCount > 0 && (
-                <span className="text-[11.5px] font-mono font-bold">
+                <span className="text-[10.5px] sm:text-[11.5px] font-mono font-bold">
                   ({totalBlockCount} hidden)
                 </span>
               )}
@@ -1447,9 +1693,12 @@ export function FlowKitEditor({
               <button
                 type="button"
                 onClick={() => setEditingStart(true)}
-                className="h-10 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-[12px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+                aria-label="Edit Start trigger"
+                title="Edit Start trigger"
+                className="h-9 w-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-[12px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
               >
-                <Pencil className="w-3.5 h-3.5" /> Edit Start
+                <Pencil className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Edit Start</span>
               </button>
             )}
           </div>
@@ -1457,7 +1706,7 @@ export function FlowKitEditor({
           {/* Root dotted vertical connector line + children + final "+" slot */}
           {!startCollapsed && (
             <div
-              className={`ml-4 pl-0 pt-3 border-l-2 border-dotted flex flex-col gap-3 ${
+              className={`ml-3.5 sm:ml-4 pl-0 pt-2.5 sm:pt-3 border-l-2 border-dotted flex flex-col gap-2.5 sm:gap-3 ${
                 isDark ? 'border-slate-600' : 'border-slate-400'
               }`}
             >
@@ -1482,7 +1731,7 @@ export function FlowKitEditor({
               {/* Single icon-only square "+" button beneath the last block */}
               <div className="flex items-center">
                 <div
-                  className={`w-5 border-t-2 border-dotted shrink-0 ${
+                  className={`w-3.5 sm:w-5 border-t-2 border-dotted shrink-0 ${
                     isDark ? 'border-slate-600' : 'border-slate-400'
                   }`}
                 />

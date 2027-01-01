@@ -36,10 +36,16 @@ export interface PendingConfirmPrompt {
 
 export type PendingPrompt = PendingInputPrompt | PendingConfirmPrompt;
 
+export interface FiredNotification {
+  title: string;
+  message: string;
+}
+
 export interface RunResult {
   status: 'done' | 'paused_input' | 'paused_confirm' | 'stopped';
   vars: Record<string, string>;
   outputs: string[];
+  notifications: FiredNotification[];
   trace: TraceEntry[];
   pendingInput?: PendingInputPrompt;
   pendingConfirm?: PendingConfirmPrompt;
@@ -84,6 +90,7 @@ export interface RunnerState {
   stack: ExecFrame[];
   vars: Record<string, string>;
   outputs: string[];
+  notifications: FiredNotification[];
   trace: TraceEntry[];
   stepCount: number;
   stopped: boolean;
@@ -396,6 +403,7 @@ export function createRunner(
     stack: [{ list: blocks, index: 0 }],
     vars: { ...initialVars },
     outputs: [],
+    notifications: [],
     trace: [],
     stepCount: 0,
     stopped: false,
@@ -478,6 +486,7 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
           status: 'paused_input',
           vars: { ...state.vars },
           outputs: [...state.outputs],
+          notifications: [...state.notifications],
           trace: [...state.trace],
           pendingInput: {
             kind: 'input',
@@ -498,6 +507,7 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
           status: 'paused_confirm',
           vars: { ...state.vars },
           outputs: [...state.outputs],
+          notifications: [...state.notifications],
           trace: [...state.trace],
           pendingConfirm: {
             kind: 'confirm',
@@ -983,6 +993,7 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
       case 'notification': {
         const title = interpolateVars(c.title || 'Notification', state.vars);
         const msg = interpolateVars(c.message || '', state.vars);
+        state.notifications.push({ title, message: msg });
         state.outputs.push(`🔔 ${title}: ${msg}`);
         state.trace.push({
           step: ++state.stepCount,
@@ -1230,6 +1241,7 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
     status: state.stopped ? 'stopped' : 'done',
     vars: { ...state.vars },
     outputs: [...state.outputs],
+    notifications: [...state.notifications],
     trace: [...state.trace],
   };
 }

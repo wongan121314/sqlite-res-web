@@ -5,6 +5,8 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Copy,
   FileCode2,
   Hand,
@@ -18,6 +20,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -27,6 +30,11 @@ import {
   getDefaultTriggerConfig,
 } from './types';
 import { countAllBlocks } from './treeOps';
+import {
+  NotifPermissionState,
+  getNotificationPermission,
+  requestBrowserNotificationPermission,
+} from './notifications';
 
 function formatRelativeTime(iso: string): string {
   const ts = Date.parse(iso);
@@ -67,6 +75,36 @@ export function WorkflowsHomeList({
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'manual' | 'auto' | 'paused'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [notifPerm, setNotifPerm] = useState<NotifPermissionState>(() => getNotificationPermission());
+  const [notifTip, setNotifTip] = useState<string | null>(null);
+
+  const handleNotifBellClick = async () => {
+    const current = getNotificationPermission();
+    setNotifPerm(current);
+    if (current === 'granted') {
+      setNotifTip('Browser notifications are enabled.');
+      return;
+    }
+    if (current === 'denied') {
+      setNotifTip(
+        'Notifications are blocked in your browser. Open site settings next to the address bar and allow Notifications.'
+      );
+      return;
+    }
+    if (current === 'unsupported') {
+      setNotifTip('Browser notifications are unavailable here — alerts will appear inside the app.');
+      return;
+    }
+    const next = await requestBrowserNotificationPermission();
+    setNotifPerm(next);
+    if (next === 'granted') {
+      setNotifTip('Notifications enabled!');
+    } else if (next === 'denied') {
+      setNotifTip(
+        'Notifications were blocked. Allow them in browser site settings to receive alerts.'
+      );
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -110,18 +148,18 @@ export function WorkflowsHomeList({
     >
       {/* Top header */}
       <header
-        className={`px-4 sm:px-6 h-16 border-b flex items-center justify-between gap-2 ${
+        className={`px-3 sm:px-6 h-14 sm:h-16 border-b flex items-center justify-between gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
           isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
         }`}
       >
-        <div className="min-w-0">
-          <h2 className="text-[16px] sm:text-[18px] font-extrabold tracking-tight flex items-center gap-2">
-            <span className="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
-              <Zap className="w-4 h-4 fill-current" />
+        <div className="min-w-0 shrink-0">
+          <h2 className="text-[15px] sm:text-[18px] font-extrabold tracking-tight flex items-center gap-1.5 sm:gap-2">
+            <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+              <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" />
             </span>
             <span className="truncate">Workflows</span>
             <span
-              className={`text-[11.5px] font-mono font-semibold px-2 py-0.5 rounded-full ${
+              className={`text-[11px] font-mono font-semibold px-1.5 sm:px-2 py-0.5 rounded-full ${
                 isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
               }`}
             >
@@ -130,18 +168,56 @@ export function WorkflowsHomeList({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {onSwitchClassic && (
             <button
               type="button"
               onClick={onSwitchClassic}
-              className={`h-10 px-3 rounded-xl border text-[12px] font-semibold hidden sm:inline-flex items-center gap-1.5 cursor-pointer ${
+              title="Classic Rules"
+              className={`h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl border text-[12px] font-semibold hidden sm:inline-flex items-center gap-1.5 cursor-pointer ${
                 isDark
                   ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
               }`}
             >
-              <FileCode2 className="w-4 h-4" /> Classic Rules
+              <FileCode2 className="w-4 h-4" />
+              <span className="hidden md:inline">Classic Rules</span>
+            </button>
+          )}
+
+          {notifPerm !== 'unsupported' && (
+            <button
+              type="button"
+              onClick={handleNotifBellClick}
+              aria-label={
+                notifPerm === 'granted'
+                  ? 'Notifications enabled'
+                  : notifPerm === 'denied'
+                    ? 'Notifications blocked — tap for help'
+                    : 'Allow browser notifications'
+              }
+              title={
+                notifPerm === 'granted'
+                  ? 'Notifications enabled'
+                  : notifPerm === 'denied'
+                    ? 'Notifications blocked — tap for help'
+                    : 'Allow notifications'
+              }
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
+                notifPerm === 'granted'
+                  ? isDark
+                    ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-300'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : notifPerm === 'denied'
+                    ? isDark
+                      ? 'border-red-800/70 bg-red-950/40 text-red-300'
+                      : 'border-red-200 bg-red-50 text-red-600'
+                    : isDark
+                      ? 'border-amber-600/70 bg-amber-950/50 text-amber-300'
+                      : 'border-amber-400 bg-amber-50 text-amber-700'
+              }`}
+            >
+              {notifPerm === 'denied' ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
             </button>
           )}
 
@@ -149,7 +225,8 @@ export function WorkflowsHomeList({
             type="button"
             onClick={onToggleTheme}
             aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-            className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer ${
+            title={isDark ? 'Light theme' : 'Dark theme'}
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
               isDark
                 ? 'border-slate-700 bg-slate-800 text-amber-300 hover:bg-slate-700'
                 : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
@@ -161,18 +238,43 @@ export function WorkflowsHomeList({
           <button
             type="button"
             onClick={() => onCreateNew()}
-            className="h-10 px-3.5 sm:px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+            className="h-9 sm:h-10 px-2.5 sm:px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] sm:text-[13px] font-bold inline-flex items-center gap-1 sm:gap-1.5 shrink-0 cursor-pointer shadow-sm"
           >
             <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>New Workflow</span>
+            <span>New</span>
+            <span className="hidden sm:inline">Workflow</span>
           </button>
         </div>
       </header>
 
+      {notifTip && (
+        <div
+          className={`px-3 sm:px-6 py-2 border-b text-[11.5px] sm:text-[12px] flex items-center justify-between gap-2 ${
+            notifPerm === 'granted'
+              ? isDark
+                ? 'bg-emerald-950/60 border-emerald-800 text-emerald-200'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : isDark
+                ? 'bg-amber-950/50 border-amber-800/70 text-amber-200'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span className="leading-snug">{notifTip}</span>
+          <button
+            type="button"
+            onClick={() => setNotifTip(null)}
+            aria-label="Dismiss notification message"
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Body */}
-      <div className="p-4 sm:p-6 space-y-6 flex-1 overflow-y-auto">
+      <div className="p-3 sm:p-6 space-y-4 sm:space-y-6 flex-1 overflow-y-auto">
         {/* Search & filter bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5">
           <div className="relative flex-1">
             <Search
               className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${
@@ -183,8 +285,8 @@ export function WorkflowsHomeList({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search workflows by name or trigger event..."
-              className={`w-full h-11 pl-9 pr-3 rounded-xl border text-[13.5px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+              placeholder="Search workflows..."
+              className={`w-full h-10 sm:h-11 pl-9 pr-3 rounded-xl border text-[13px] sm:text-[13.5px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
                 isDark
                   ? 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500'
                   : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400'
@@ -203,7 +305,7 @@ export function WorkflowsHomeList({
                 key={key}
                 type="button"
                 onClick={() => setFilterMode(key)}
-                className={`h-10 px-3 rounded-xl border text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl border text-[11.5px] sm:text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                   filterMode === key
                     ? 'bg-blue-600 border-blue-600 text-white'
                     : isDark
@@ -262,7 +364,7 @@ export function WorkflowsHomeList({
               return (
                 <div
                   key={wf.id}
-                  className={`rounded-2xl border-2 p-4 flex flex-col gap-3 transition-colors ${
+                  className={`rounded-2xl border-2 p-3 sm:p-4 flex flex-col gap-2.5 sm:gap-3 transition-colors ${
                     isPaused
                       ? isDark
                         ? 'border-slate-700 border-dashed bg-slate-900/40 opacity-80'
@@ -279,9 +381,9 @@ export function WorkflowsHomeList({
                       onClick={() => onEdit(wf)}
                       className="flex-1 min-w-0 text-left cursor-pointer group"
                     >
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center shrink-0 ${
                             isPaused
                               ? 'bg-slate-400 text-slate-950'
                               : isAuto
@@ -290,19 +392,19 @@ export function WorkflowsHomeList({
                           }`}
                         >
                           {isAuto ? (
-                            <Zap className="w-4 h-4 fill-current" />
+                            <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" />
                           ) : (
-                            <Hand className="w-4 h-4" />
+                            <Hand className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                           )}
                         </span>
-                        <h3 className="text-[15px] font-bold truncate group-hover:text-blue-500 transition-colors">
+                        <h3 className="text-[14px] sm:text-[15px] font-bold truncate group-hover:text-blue-500 transition-colors">
                           {wf.name}
                         </h3>
                       </div>
 
-                      <div className="flex items-center flex-wrap gap-1.5 mt-2">
+                      <div className="flex items-center flex-wrap gap-1.5 mt-1.5 sm:mt-2">
                         <span
-                          className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                          className={`text-[9.5px] sm:text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded ${
                             isPaused
                               ? isDark
                                 ? 'bg-slate-800 text-slate-400'
@@ -319,7 +421,7 @@ export function WorkflowsHomeList({
                           {isPaused ? 'Paused' : isAuto ? 'Auto' : 'Manual'}
                         </span>
                         <span
-                          className={`text-[11.5px] font-mono truncate max-w-[230px] ${
+                          className={`text-[11px] sm:text-[11.5px] font-mono truncate max-w-[170px] sm:max-w-[230px] ${
                             isDark ? 'text-slate-300' : 'text-slate-600'
                           }`}
                         >
@@ -333,7 +435,7 @@ export function WorkflowsHomeList({
                       onClick={() => onToggleEnabled(wf.id)}
                       title={isPaused ? 'Enable workflow' : 'Pause workflow'}
                       aria-label={isPaused ? `Enable ${wf.name}` : `Pause ${wf.name}`}
-                      className={`h-9 px-2.5 rounded-xl border text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                      className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
                         isPaused
                           ? isDark
                             ? 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -345,11 +447,13 @@ export function WorkflowsHomeList({
                     >
                       {isPaused ? (
                         <>
-                          <PauseCircle className="w-3.5 h-3.5" /> Off
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          <span className="hidden xs:inline">Off</span>
                         </>
                       ) : (
                         <>
-                          <PlayCircle className="w-3.5 h-3.5" /> On
+                          <PlayCircle className="w-3.5 h-3.5" />
+                          <span className="hidden xs:inline">On</span>
                         </>
                       )}
                     </button>
@@ -357,7 +461,7 @@ export function WorkflowsHomeList({
 
                   {/* Metadata */}
                   <div
-                    className={`flex items-center justify-between text-[11.5px] font-mono pt-1 border-t ${
+                    className={`flex items-center justify-between text-[11px] sm:text-[11.5px] font-mono pt-1 border-t ${
                       isDark ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-500'
                     }`}
                   >
@@ -368,32 +472,35 @@ export function WorkflowsHomeList({
                   </div>
 
                   {/* Action buttons */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onEdit(wf)}
-                      className="flex-1 min-w-[96px] h-10 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 min-w-0 h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] sm:text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Pencil className="w-3.5 h-3.5" /> Edit
+                      <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      <span>Edit</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onPreview(wf)}
-                      className={`h-10 px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      aria-label={`Run ${wf.name}`}
+                      title="Preview / Run"
+                      className={`w-9 h-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer ${
                         isDark
                           ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
                           : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                       }`}
-                      title="Preview / Run"
                     >
-                      <Play className="w-3.5 h-3.5" /> Run
+                      <Play className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Run</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onDuplicate(wf)}
-                      className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
+                      className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
                         isDark
                           ? 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
                           : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
@@ -401,7 +508,7 @@ export function WorkflowsHomeList({
                       title="Duplicate workflow"
                       aria-label={`Duplicate ${wf.name}`}
                     >
-                      <Copy className="w-4 h-4" />
+                      <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </button>
 
                     <button
@@ -417,7 +524,7 @@ export function WorkflowsHomeList({
                         setConfirmDeleteId(null);
                         onDelete(wf.id);
                       }}
-                      className={`h-10 px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                      className={`h-9 sm:h-10 ${isConfirmDel ? 'px-2.5 gap-1' : 'w-9 sm:w-10'} rounded-xl border text-[11px] sm:text-[12px] font-bold inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                         isConfirmDel
                           ? 'bg-red-600 border-red-600 text-white'
                           : isDark
@@ -427,8 +534,8 @@ export function WorkflowsHomeList({
                       title={isConfirmDel ? 'Tap again to delete' : 'Delete workflow'}
                       aria-label={`Delete ${wf.name}`}
                     >
-                      <Trash2 className="w-4 h-4" />
-                      {isConfirmDel && <span>Confirm</span>}
+                      <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      {isConfirmDel && <span>?</span>}
                     </button>
                   </div>
                 </div>

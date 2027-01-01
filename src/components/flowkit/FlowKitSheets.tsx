@@ -6,6 +6,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
+  BellOff,
   Check,
   CheckCircle2,
   Download,
@@ -45,6 +47,12 @@ import {
   submitRunnerConfirm,
   submitRunnerInput,
 } from './evaluator';
+import {
+  NotifPermissionState,
+  dispatchWorkflowNotification,
+  getNotificationPermission,
+  requestBrowserNotificationPermission,
+} from './notifications';
 
 /* -------------------------------------------------------------------------- */
 /* QuickInsertSheet — Bottom sheet on mobile, centered modal on sm+           */
@@ -1084,8 +1092,34 @@ export function PreviewRunnerModal({
   const [result, setResult] = useState<RunResult | null>(null);
   const [inputVal, setInputVal] = useState('');
   const [filterSkipped, setFilterSkipped] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<NotifPermissionState>(() => getNotificationPermission());
+  const dispatchedCountRef = useRef(0);
+
+  const flushNewNotifications = (res: RunResult) => {
+    const startIdx = dispatchedCountRef.current;
+    if (res.notifications.length > startIdx) {
+      const fresh = res.notifications.slice(startIdx);
+      dispatchedCountRef.current = res.notifications.length;
+      fresh.forEach((n) => {
+        dispatchWorkflowNotification(n.title, n.message).then((info) => {
+          setNotifPerm(info.permission);
+        });
+      });
+    }
+  };
+
+  const handleRequestPermission = async () => {
+    const nextPerm = await requestBrowserNotificationPermission();
+    setNotifPerm(nextPerm);
+    if (nextPerm === 'granted' && result && result.notifications.length > 0) {
+      result.notifications.forEach((n) => {
+        dispatchWorkflowNotification(n.title, n.message).catch(() => undefined);
+      });
+    }
+  };
 
   const startRun = (customSeed?: Record<string, string>) => {
+    dispatchedCountRef.current = 0;
     const seeds = customSeed ?? seedVars;
     const cfg = workflow.triggerConfig;
     // Simulate trigger enabled/filter check
@@ -1095,6 +1129,7 @@ export function PreviewRunnerModal({
         status: 'stopped',
         vars: { ...seeds },
         outputs: ['Start trigger is currently Paused — enable it to run automatically.'],
+        notifications: [],
         trace: [
           {
             step: 1,
@@ -1116,6 +1151,7 @@ export function PreviewRunnerModal({
           status: 'stopped',
           vars: { ...seeds },
           outputs: [`Event skipped: "${seeds['event.value'] ?? ''}" did not match ${cfg.filterOp} ${cfg.filterValue ?? ''}`],
+          notifications: [],
           trace: [
             {
               step: 1,
@@ -1136,6 +1172,7 @@ export function PreviewRunnerModal({
     const res = runUntilPauseOrEnd(st);
     setResult(res);
     setInputVal(res.pendingInput?.defaultValue || '');
+    flushNewNotifications(res);
   };
 
   useEffect(() => {
@@ -1148,6 +1185,7 @@ export function PreviewRunnerModal({
     const res = submitRunnerInput(runnerRef.current, prompt, inputVal);
     setResult(res);
     setInputVal(res.pendingInput?.defaultValue || '');
+    flushNewNotifications(res);
   };
 
   const handleConfirm = (prompt: PendingConfirmPrompt, ok: boolean) => {
@@ -1155,6 +1193,7 @@ export function PreviewRunnerModal({
     const res = submitRunnerConfirm(runnerRef.current, prompt, ok);
     setResult(res);
     setInputVal(res.pendingInput?.defaultValue || '');
+    flushNewNotifications(res);
   };
 
   return (
@@ -1326,6 +1365,68 @@ export function PreviewRunnerModal({
                   Confirm (Yes)
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Notification permission & live alert cards */}
+          {result && result.notifications.length > 0 && (
+            <div className="space-y-2">
+              {notifPerm === 'default' && (
+                <div
+                  className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                    isDark
+                      ? 'bg-amber-950/40 border-amber-700 text-amber-200'
+                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-[12px] font-semibold">
+                    <Bell className="w-4 h-4 shrink-0" />
+                    <span>Allow browser notifications to receive real alerts</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRequestPermission}
+                    className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11.5px] font-bold cursor-pointer shrink-0"
+                  >
+                    Allow
+                  </button>
+                </div>
+              )}
+              {notifPerm === 'denied' && (
+                <div
+                  className={`p-3 rounded-xl border flex items-start gap-2 text-[11.5px] ${
+                    isDark
+                      ? 'bg-red-950/35 border-red-800 text-red-200'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  <BellOff className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Browser notifications are blocked. Enable them in your browser site settings (lock icon in the address bar). Showing alerts in-app below.
+                  </span>
+                </div>
+              )}
+              {result.notifications.map((n, i) => (
+                <div
+                  key={i}
+                  role="alert"
+                  className={`p-3 rounded-xl border-2 flex items-start gap-2.5 shadow-sm ${
+                    isDark
+                      ? 'bg-slate-800 border-blue-500 text-slate-100'
+                      : 'bg-white border-blue-500 text-slate-900'
+                  }`}
+                >
+                  <span className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    <Bell className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-bold">{n.title}</div>
+                    <div className={`text-[12px] mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                      {n.message}
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
