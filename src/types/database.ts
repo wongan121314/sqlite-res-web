@@ -671,6 +671,7 @@ export interface SavedViewDef {
   hiddenCols?: Record<string, boolean>;
   colOrder?: string[];
   groupByFieldKey?: string;
+  isDefault?: boolean;
   updatedAt?: string;
 }
 

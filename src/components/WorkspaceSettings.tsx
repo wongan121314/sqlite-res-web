@@ -44,6 +44,7 @@ import { InfoTooltip } from './InfoTooltip';
 import { SqlConsolePanel } from './SqlConsolePanel';
 import { SchemaMapPanel } from './SchemaMapPanel';
 import { AutomationsPanel } from './AutomationsPanel';
+import { FlowKitEditor } from './flowkit/FlowKitEditor';
 import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface WorkspaceBackup {
@@ -262,6 +263,7 @@ export function WorkspaceSettings({
 }: WorkspaceSettingsProps) {
   const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
+  const [automationEditorMode, setAutomationEditorMode] = useState<'flowkit' | 'classic'>('flowkit');
   const [confirmDeleteLibId, setConfirmDeleteLibId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmPush, setConfirmPush] = useState(false);
@@ -1104,18 +1106,33 @@ export function WorkspaceSettings({
 
         {/* AUTOMATIONS & MACROS TAB */}
         {tab === 'automations' && (
-          <AutomationsPanel
-            automations={automations}
-            logs={automationLogs}
-            libraries={libraries}
-            recordsByLibrary={records}
-            onCreateAutomation={(a) => onCreateAutomation?.(a)}
-            onUpdateAutomation={(a) => onUpdateAutomation?.(a)}
-            onDeleteAutomation={(id) => onDeleteAutomation?.(id)}
-            onToggleAutomation={(id) => onToggleAutomation?.(id)}
-            onRunAutomationNow={(id, inputs) => onRunAutomationNow?.(id, inputs)}
-            onClearLogs={() => onClearAutomationLogs?.()}
-          />
+          automationEditorMode === 'flowkit' ? (
+            <FlowKitEditor onSwitchClassic={() => setAutomationEditorMode('classic')} />
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setAutomationEditorMode('flowkit')}
+                  className="h-9 px-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                >
+                  ← Back to FlowKit Visual Editor
+                </button>
+              </div>
+              <AutomationsPanel
+                automations={automations}
+                logs={automationLogs}
+                libraries={libraries}
+                recordsByLibrary={records}
+                onCreateAutomation={(a) => onCreateAutomation?.(a)}
+                onUpdateAutomation={(a) => onUpdateAutomation?.(a)}
+                onDeleteAutomation={(id) => onDeleteAutomation?.(id)}
+                onToggleAutomation={(id) => onToggleAutomation?.(id)}
+                onRunAutomationNow={(id, inputs) => onRunAutomationNow?.(id, inputs)}
+                onClearLogs={() => onClearAutomationLogs?.()}
+              />
+            </div>
+          )
         )}
 
         {/* SCHEMA MAP TAB */}

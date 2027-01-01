@@ -2363,12 +2363,25 @@ function ViewToolbar({
   useEffect(() => {
     try {
       const raw = localStorage.getItem(presetStorageKey);
-      setPresets(raw ? (JSON.parse(raw) as SavedViewDef[]) : []);
-      setActivePresetId(null);
+      const loaded = raw ? (JSON.parse(raw) as SavedViewDef[]) : [];
+      setPresets(loaded);
+      const def = loaded.find((p) => p.isDefault);
+      if (def) {
+        onSearchChange(def.search || '');
+        onFiltersChange(Array.isArray(def.filters) ? def.filters : []);
+        onSortChange(def.sort || null);
+        if (onHiddenColsChange) onHiddenColsChange(def.hiddenCols ? { ...def.hiddenCols } : {});
+        if (onColOrderChange) onColOrderChange(Array.isArray(def.colOrder) ? [...def.colOrder] : []);
+        if (onGroupByChange) onGroupByChange(def.groupByFieldKey || '');
+        setActivePresetId(def.id);
+      } else {
+        setActivePresetId(null);
+      }
     } catch {
       setPresets([]);
       setActivePresetId(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [presetStorageKey]);
 
   const persistPresets = (next: SavedViewDef[]) => {
@@ -2404,8 +2417,17 @@ function ViewToolbar({
   const handleUpdateActivePreset = (id: string) => {
     const existing = presets.find((p) => p.id === id);
     if (!existing) return;
-    const updated = buildCurrentView(id, existing.name);
+    const updated: SavedViewDef = { ...buildCurrentView(id, existing.name), isDefault: existing.isDefault };
     persistPresets(presets.map((p) => (p.id === id ? updated : p)));
+  };
+
+  const handleToggleDefaultPreset = (id: string) => {
+    persistPresets(
+      presets.map((p) => ({
+        ...p,
+        isDefault: p.id === id ? !p.isDefault : false,
+      }))
+    );
   };
 
   const handleApplyPreset = (p: SavedViewDef) => {
@@ -2643,11 +2665,28 @@ function ViewToolbar({
                                 <span className={`text-[12.5px] truncate ${isAct ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-primary)]'}`}>
                                   {p.name}
                                 </span>
+                                {p.isDefault && (
+                                  <span className="text-[9.5px] font-semibold uppercase tracking-wide px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                                    Default
+                                  </span>
+                                )}
                                 {badges.length > 0 && (
                                   <span className="text-[10px] font-mono text-[var(--text-faint)] shrink-0">
                                     {badges.join('·')}
                                   </span>
                                 )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDefaultPreset(p.id)}
+                                className={`p-1 rounded cursor-pointer shrink-0 ${
+                                  p.isDefault
+                                    ? 'text-amber-500 hover:text-amber-600'
+                                    : 'text-[var(--text-faint)] hover:text-amber-500'
+                                }`}
+                                title={p.isDefault ? 'Unset as default view' : 'Set as default view when opening this library'}
+                              >
+                                <Star className={`w-3 h-3 ${p.isDefault ? 'fill-current' : ''}`} />
                               </button>
                               <button
                                 type="button"

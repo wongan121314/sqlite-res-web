@@ -1,0 +1,1075 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Download,
+  FileCode2,
+  FolderOpen,
+  Play,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  BLOCK_CATALOG,
+  BLOCK_META_MAP,
+  CATEGORY_THEMES,
+  FLOW_CATEGORIES,
+  FlowBlock,
+  FlowBlockType,
+  FlowCategory,
+  FlowWorkflow,
+  buildStarterTemplates,
+  fkUid,
+} from './types';
+import { BlockIcon } from './BlockIcon';
+import {
+  PendingInputPrompt,
+  RunResult,
+  RunnerState,
+  createRunner,
+  runUntilPauseOrEnd,
+  submitRunnerInput,
+} from './evaluator';
+
+/* -------------------------------------------------------------------------- */
+/* QuickInsertSheet — Bottom sheet on mobile, centered modal on sm+           */
+/* -------------------------------------------------------------------------- */
+export function QuickInsertSheet({
+  isDark,
+  onClose,
+  onPick,
+}: {
+  isDark: boolean;
+  onClose: () => void;
+  onPick: (type: FlowBlockType) => void;
+}) {
+  const [category, setCategory] = useState<FlowCategory>('actions');
+  const [search, setSearch] = useState('');
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => inputRef.current?.focus(), 60);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (q) {
+      return BLOCK_CATALOG.filter(
+        (m) =>
+          m.label.toLowerCase().includes(q) ||
+          m.description.toLowerCase().includes(q) ||
+          m.category.toLowerCase().includes(q)
+      );
+    }
+    return BLOCK_CATALOG.filter((m) => m.category === category);
+  }, [category, search]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Add workflow block"
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full sm:max-w-lg max-h-[85vh] rounded-t-2xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+          isDark
+            ? 'bg-slate-900 border-slate-700 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className="sm:hidden flex justify-center pt-2 pb-1">
+          <div className={`w-10 h-1 rounded-full ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
+        </div>
+
+        <div className={`px-4 pt-3 pb-2.5 border-b flex items-center justify-between gap-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <div>
+            <h3 className="text-[15px] font-bold">Add Block</h3>
+            <p className={`text-[11.5px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              Tap any block to insert right at this slot
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer ${
+              isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-500'
+            }`}
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Search */}
+        <div className="px-4 pt-3 pb-2 space-y-2.5 shrink-0">
+          <div className="relative">
+            <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-500' : 'text-slate-400'}`} />
+            <input
+              ref={inputRef}
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search all 22 blocks..."
+              className={`w-full h-11 pl-9 pr-3 rounded-xl border text-[13.5px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                isDark
+                  ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-500'
+                  : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+              }`}
+            />
+          </div>
+
+          {!search.trim() && (
+            <div className="grid grid-cols-4 gap-1.5">
+              {FLOW_CATEGORIES.map((cat) => {
+                const th = CATEGORY_THEMES[cat];
+                const active = category === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={`h-10 rounded-xl border text-[12px] font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? th.tabActive
+                        : isDark
+                          ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {th.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Block list */}
+        <div className="px-4 pb-5 pt-1 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {filtered.length === 0 ? (
+            <div className={`col-span-full py-8 text-center text-[13px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              No blocks match “{search}”
+            </div>
+          ) : (
+            filtered.map((meta) => {
+              const th = CATEGORY_THEMES[meta.category];
+              return (
+                <button
+                  key={meta.type}
+                  type="button"
+                  onClick={() => onPick(meta.type)}
+                  style={{
+                    borderColor: isDark ? th.borderDark : th.borderLight,
+                    backgroundColor: isDark ? th.tintBgDark : th.tintBgLight,
+                  }}
+                  className="min-h-[54px] p-2.5 rounded-xl border-2 text-left flex items-center gap-2.5 transition-transform active:scale-[0.98] cursor-pointer"
+                >
+                  <span
+                    style={{ backgroundColor: th.iconBg }}
+                    className="w-9 h-9 rounded-lg text-white flex items-center justify-center shrink-0"
+                  >
+                    <BlockIcon type={meta.type} className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-bold leading-tight truncate">{meta.label}</div>
+                    <div className={`text-[11px] leading-snug line-clamp-1 mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                      {meta.description}
+                    </div>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* NodeInspectorSheet — Always a dialog (bottom sheet mobile, modal sm+)      */
+/* -------------------------------------------------------------------------- */
+const OP_OPTIONS = [
+  ['==', '== equals'],
+  ['!=', '!= not equal'],
+  ['>', '> greater'],
+  ['>=', '>= greater or equal'],
+  ['<', '< less'],
+  ['<=', '<= less or equal'],
+  ['contains', 'contains'],
+  ['not_contains', 'does not contain'],
+  ['empty', 'is empty'],
+  ['not_empty', 'is not empty'],
+];
+
+const CONFIG_LABELS: Record<string, string> = {
+  title: 'Title',
+  message: 'Message',
+  screen: 'Screen / View Name',
+  params: 'Params (optional)',
+  method: 'HTTP Method',
+  url: 'URL',
+  body: 'Request Body (optional)',
+  saveAs: 'Save result as variable',
+  text: 'Text',
+  event: 'Event Name',
+  detail: 'Detail',
+  duration: 'Duration',
+  unit: 'Unit',
+  left: 'Left value',
+  op: 'Operator',
+  right: 'Right value',
+  value: 'Value',
+  count: 'Repeat count (max 25)',
+  indexVar: 'Loop index variable',
+  reason: 'Stop reason',
+  prompt: 'Prompt shown to user',
+  varName: 'Variable name',
+  inputType: 'Input type',
+  defaultValue: 'Default value',
+  mode: 'Transform mode',
+  listVar: 'List variable name',
+  item: 'Item to append',
+  template: 'JSON template',
+  prefix: 'ID prefix',
+  format: 'Format',
+  min: 'Min',
+  max: 'Max',
+};
+
+export function NodeInspectorSheet({
+  block,
+  upstreamVars,
+  isDark,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  block: FlowBlock;
+  upstreamVars: string[];
+  isDark: boolean;
+  onClose: () => void;
+  onSave: (updated: FlowBlock) => void;
+  onDelete: (id: string) => void;
+}) {
+  const meta = BLOCK_META_MAP[block.type];
+  const th = CATEGORY_THEMES[meta.category];
+  const [label, setLabel] = useState(block.label);
+  const [muted, setMuted] = useState(Boolean(block.muted));
+  const [note, setNote] = useState(block.note || '');
+  const [config, setConfig] = useState<Record<string, string>>({ ...meta.defaultConfig, ...block.config });
+  const [branches, setBranches] = useState(block.branches ? block.branches.map((b) => ({ ...b })) : []);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const setField = (key: string, val: string) => {
+    setConfig((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const insertVarChip = (key: string, varName: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      [key]: `${prev[key] || ''}{{${varName}}}`,
+    }));
+  };
+
+  const inputCls = `w-full h-11 px-3 rounded-xl border text-[13px] font-mono outline-none focus:ring-2 focus:ring-blue-500/40 ${
+    isDark
+      ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-500'
+      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+  }`;
+
+  const configKeys = Object.keys({ ...meta.defaultConfig, ...config });
+
+  return (
+    <div
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Edit ${block.label}`}
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full sm:max-w-lg max-h-[88vh] rounded-t-2xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+          isDark
+            ? 'bg-slate-900 border-slate-700 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className="sm:hidden flex justify-center pt-2 pb-1">
+          <div className={`w-10 h-1 rounded-full ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
+        </div>
+
+        {/* Colored header */}
+        <div
+          style={{
+            backgroundColor: isDark ? th.tintBgDark : th.tintBgLight,
+            borderBottomColor: isDark ? th.borderDark : th.borderLight,
+          }}
+          className="px-4 py-3 border-b-2 flex items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              style={{ backgroundColor: th.iconBg }}
+              className="w-9 h-9 rounded-lg text-white flex items-center justify-center shrink-0"
+            >
+              <BlockIcon type={block.type} className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[14.5px] font-bold truncate">{meta.label}</div>
+              <div
+                style={{ color: isDark ? th.badgeTextDark : th.badgeTextLight }}
+                className="text-[11px] font-semibold uppercase tracking-wider"
+              >
+                {th.label} block
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer ${
+              isDark ? 'hover:bg-slate-800/70 text-slate-300' : 'hover:bg-white/70 text-slate-600'
+            }`}
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Fields */}
+        <div className="p-4 overflow-y-auto space-y-4 flex-1">
+          {/* Block Label + Mute toggle */}
+          <div className="flex items-end gap-2">
+            <div className="flex-1 min-w-0">
+              <label className={`block text-[11.5px] font-semibold mb-1 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                Block label
+              </label>
+              <input
+                type="text"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                className={`w-full h-11 px-3 rounded-xl border text-[13.5px] font-semibold outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                  isDark
+                    ? 'bg-slate-800 border-slate-700 text-slate-100'
+                    : 'bg-slate-50 border-slate-200 text-slate-900'
+                }`}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setMuted((m) => !m)}
+              className={`h-11 px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                muted
+                  ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                  : isDark
+                    ? 'border-slate-700 bg-slate-800 text-slate-300'
+                    : 'border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              {muted ? 'Muted' : 'Active'}
+            </button>
+          </div>
+
+          {/* Dynamic config fields */}
+          {configKeys.map((key) => {
+            const val = config[key] ?? '';
+            const labelText = CONFIG_LABELS[key] || key;
+            const isOp = key === 'op' && (block.type === 'if_else' || block.type === 'compare');
+            const isMathOp = key === 'op' && block.type === 'math_calc';
+            const isMethod = key === 'method' && block.type === 'http_request';
+            const isUnit = key === 'unit' && block.type === 'delay';
+            const isFormat = key === 'format' && block.type === 'timestamp';
+            const isMode = key === 'mode' && block.type === 'format_text';
+            const isInputType = key === 'inputType' && block.type === 'user_input';
+            const showVarChips =
+              upstreamVars.length > 0 &&
+              !isOp &&
+              !isMathOp &&
+              !isMethod &&
+              !isUnit &&
+              !isFormat &&
+              !isMode &&
+              !isInputType &&
+              key !== 'varName' &&
+              key !== 'saveAs' &&
+              key !== 'indexVar';
+
+            return (
+              <div key={key} className="space-y-1.5">
+                <label className={`block text-[11.5px] font-semibold ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                  {labelText}
+                </label>
+                {showVarChips && (
+                  <div className="flex flex-wrap gap-1">
+                    {upstreamVars.map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => insertVarChip(key, v)}
+                        className={`h-7 px-2 rounded-lg border text-[11px] font-mono font-semibold cursor-pointer ${
+                          isDark
+                            ? 'border-emerald-700 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/70'
+                            : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                      >
+                        + {`{{${v}}}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {isOp ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    {OP_OPTIONS.map(([v, txt]) => (
+                      <option key={v} value={v}>
+                        {txt}
+                      </option>
+                    ))}
+                  </select>
+                ) : isMathOp ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="+">+ Add</option>
+                    <option value="-">− Subtract</option>
+                    <option value="*">× Multiply</option>
+                    <option value="/">÷ Divide</option>
+                    <option value="%">% Modulo</option>
+                    <option value="^">^ Power</option>
+                  </select>
+                ) : isMethod ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                ) : isUnit ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="seconds">seconds</option>
+                    <option value="minutes">minutes</option>
+                    <option value="hours">hours</option>
+                  </select>
+                ) : isFormat ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="date">Date (YYYY-MM-DD)</option>
+                    <option value="time">Time (HH:MM)</option>
+                    <option value="datetime">Date &amp; Time</option>
+                  </select>
+                ) : isMode ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="upper">UPPERCASE</option>
+                    <option value="lower">lowercase</option>
+                    <option value="trim">Trim whitespace</option>
+                    <option value="length">Character count</option>
+                  </select>
+                ) : isInputType ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="text">Text</option>
+                    <option value="number">Number</option>
+                    <option value="email">Email</option>
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={val}
+                    onChange={(e) => setField(key, e.target.value)}
+                    className={inputCls}
+                  />
+                )}
+              </div>
+            );
+          })}
+
+          {/* Editable branch labels (+ add/remove on Choice Branch) */}
+          {meta.branching && branches.length > 0 && (
+            <div className={`pt-2 border-t space-y-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+              <div className="flex items-center justify-between">
+                <span className={`text-[11.5px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Branch paths
+                </span>
+                {block.type === 'choice_branch' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBranches((prev) => [
+                        ...prev,
+                        { id: fkUid('br'), label: `Option ${prev.length + 1}`, children: [] },
+                      ])
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-amber-500 text-white text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Option
+                  </button>
+                )}
+              </div>
+              {branches.map((br, idx) => (
+                <div key={br.id} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={br.label}
+                    onChange={(e) =>
+                      setBranches((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x))
+                      )
+                    }
+                    className={inputCls}
+                  />
+                  {block.type === 'choice_branch' && branches.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setBranches((prev) => prev.filter((_, i) => i !== idx))}
+                      className="w-11 h-11 rounded-xl border border-red-300 text-red-500 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950/40 flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label="Remove branch option"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Optional note */}
+          <div>
+            <label className={`block text-[11.5px] font-semibold mb-1 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+              Optional note
+            </label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Document what this step does (also shown when muted)..."
+              className={`w-full p-3 rounded-xl border text-[12.5px] outline-none focus:ring-2 focus:ring-blue-500/40 resize-none ${
+                isDark
+                  ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-500'
+                  : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+              }`}
+            />
+          </div>
+        </div>
+
+        {/* Footer actions */}
+        <div
+          className={`px-4 py-3 border-t flex items-center justify-between gap-2 shrink-0 ${
+            isDark ? 'border-slate-800 bg-slate-900' : 'border-slate-200 bg-slate-50'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (!confirmDelete) {
+                setConfirmDelete(true);
+                window.setTimeout(() => setConfirmDelete(false), 3500);
+                return;
+              }
+              onDelete(block.id);
+            }}
+            className={`h-11 px-3.5 rounded-xl border text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              confirmDelete
+                ? 'bg-red-600 border-red-600 text-white'
+                : isDark
+                  ? 'border-red-900/70 text-red-400 hover:bg-red-950/40'
+                  : 'border-red-200 text-red-600 hover:bg-red-50'
+            }`}
+          >
+            <Trash2 className="w-4 h-4" />
+            {confirmDelete ? 'Confirm Delete' : 'Delete'}
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className={`h-11 px-4 rounded-xl border text-[13px] font-semibold cursor-pointer ${
+                isDark
+                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onSave({
+                  ...block,
+                  label: label.trim() || meta.label,
+                  muted,
+                  note,
+                  config,
+                  branches: meta.branching ? branches : undefined,
+                })
+              }
+              className="h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Check className="w-4 h-4" /> Done
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* WorkflowsManagerModal — Switch, create, rename, templates, export JSON     */
+/* -------------------------------------------------------------------------- */
+export function WorkflowsManagerModal({
+  workflows,
+  activeId,
+  isDark,
+  onClose,
+  onSelect,
+  onCreateBlank,
+  onLoadTemplate,
+  onRenameOrTrigger,
+  onDelete,
+  onExportJson,
+  onSwitchClassic,
+}: {
+  workflows: FlowWorkflow[];
+  activeId: string;
+  isDark: boolean;
+  onClose: () => void;
+  onSelect: (id: string) => void;
+  onCreateBlank: (name: string) => void;
+  onLoadTemplate: (tpl: FlowWorkflow) => void;
+  onRenameOrTrigger: (id: string, name: string, trigger: string) => void;
+  onDelete: (id: string) => void;
+  onExportJson: () => void;
+  onSwitchClassic?: () => void;
+}) {
+  const templates = useMemo(() => buildStarterTemplates(), []);
+  const active = workflows.find((w) => w.id === activeId);
+  const [newName, setNewName] = useState('');
+  const [editName, setEditName] = useState(active?.name || '');
+  const [editTrigger, setEditTrigger] = useState(active?.trigger || '');
+
+  useEffect(() => {
+    setEditName(active?.name || '');
+    setEditTrigger(active?.trigger || '');
+  }, [active?.id, active?.name, active?.trigger]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Workflows manager"
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full sm:max-w-xl max-h-[88vh] rounded-t-2xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+          isDark
+            ? 'bg-slate-900 border-slate-700 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className="sm:hidden flex justify-center pt-2 pb-1">
+          <div className={`w-10 h-1 rounded-full ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
+        </div>
+        <div className={`px-4 py-3 border-b flex items-center justify-between ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <div className="flex items-center gap-2">
+            <FolderOpen className="w-4 h-4 text-blue-500" />
+            <h3 className="text-[15px] font-bold">Workflows &amp; Templates</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer ${
+              isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-500'
+            }`}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto space-y-5">
+          {/* Active workflow metadata */}
+          {active && (
+            <div className={`p-3 rounded-xl border space-y-2 ${isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+              <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Current Workflow Settings
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Workflow name"
+                  className={`h-10 px-3 rounded-lg border text-[13px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                />
+                <input
+                  type="text"
+                  value={editTrigger}
+                  onChange={(e) => setEditTrigger(e.target.value)}
+                  placeholder="Trigger (e.g. Manual Run)"
+                  className={`h-10 px-3 rounded-lg border text-[13px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={onExportJson}
+                  className={`h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                    isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-700' : 'border-slate-300 text-slate-700 hover:bg-white'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5" /> Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRenameOrTrigger(active.id, editName.trim() || active.name, editTrigger.trim() || 'Manual Run')}
+                  className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold cursor-pointer"
+                >
+                  Update Details
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Create new */}
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="New blank workflow name..."
+              className={`flex-1 h-10 px-3 rounded-xl border text-[13px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                isDark ? 'bg-slate-800 border-slate-700 text-slate-100' : 'bg-slate-50 border-slate-200 text-slate-900'
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onCreateBlank(newName.trim() || `Flow ${workflows.length + 1}`);
+                setNewName('');
+              }}
+              className="h-10 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> New
+            </button>
+          </div>
+
+          {/* Saved list */}
+          <div className="space-y-1.5">
+            <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              Saved Workflows ({workflows.length})
+            </div>
+            {workflows.map((wf) => {
+              const isAct = wf.id === activeId;
+              return (
+                <div
+                  key={wf.id}
+                  className={`flex items-center gap-2 p-2.5 rounded-xl border ${
+                    isAct
+                      ? isDark
+                        ? 'border-blue-500 bg-blue-950/35'
+                        : 'border-blue-500 bg-blue-50'
+                      : isDark
+                        ? 'border-slate-800 bg-slate-800/40'
+                        : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelect(wf.id)}
+                    className="flex-1 min-w-0 text-left cursor-pointer"
+                  >
+                    <div className="text-[13.5px] font-semibold truncate">{wf.name}</div>
+                    <div className={`text-[11px] font-mono truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {wf.trigger} · {wf.blocks.length} top-level
+                    </div>
+                  </button>
+                  {workflows.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(wf.id)}
+                      className="w-9 h-9 rounded-lg text-red-500 hover:bg-red-500/10 flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label={`Delete ${wf.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Starter templates */}
+          <div className="space-y-1.5">
+            <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              Load Template
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {templates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => onLoadTemplate(tpl)}
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    isDark
+                      ? 'border-slate-700 bg-slate-800/50 hover:border-blue-500'
+                      : 'border-slate-200 bg-slate-50 hover:border-blue-500'
+                  }`}
+                >
+                  <div className="text-[13px] font-bold">{tpl.name}</div>
+                  <div className={`text-[11px] mt-0.5 line-clamp-2 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {tpl.description}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {onSwitchClassic && (
+            <div className={`pt-3 border-t flex items-center justify-between gap-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+              <span className={`text-[12px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Need database record triggers &amp; macros?
+              </span>
+              <button
+                type="button"
+                onClick={onSwitchClassic}
+                className={`h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <FileCode2 className="w-3.5 h-3.5" /> Classic Automations
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* PreviewRunnerModal — Interactive step-by-step workflow simulator           */
+/* -------------------------------------------------------------------------- */
+export function PreviewRunnerModal({
+  workflow,
+  isDark,
+  onClose,
+}: {
+  workflow: FlowWorkflow;
+  isDark: boolean;
+  onClose: () => void;
+}) {
+  const runnerRef = useRef<RunnerState | null>(null);
+  const [result, setResult] = useState<RunResult | null>(null);
+  const [inputVal, setInputVal] = useState('');
+
+  const startRun = () => {
+    const st = createRunner(workflow.blocks);
+    runnerRef.current = st;
+    const res = runUntilPauseOrEnd(st);
+    setResult(res);
+    setInputVal(res.pendingInput?.defaultValue || '');
+  };
+
+  useEffect(() => {
+    startRun();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSubmitInput = (prompt: PendingInputPrompt) => {
+    if (!runnerRef.current) return;
+    const res = submitRunnerInput(runnerRef.current, prompt, inputVal);
+    setResult(res);
+    setInputVal(res.pendingInput?.defaultValue || '');
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[92] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Preview workflow"
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full sm:max-w-lg max-h-[88vh] rounded-t-2xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+          isDark
+            ? 'bg-slate-900 border-slate-700 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Play className="w-4 h-4 fill-current" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[14px] font-bold truncate">Preview: {workflow.name}</div>
+              <div className={`text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                {result?.status === 'paused_input'
+                  ? 'Waiting for input…'
+                  : result?.status === 'stopped'
+                    ? 'Stopped early'
+                    : 'Finished'}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={startRun}
+              className={`h-9 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Restart
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+                isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-500'
+              }`}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 overflow-y-auto space-y-4 flex-1">
+          {/* Interactive input prompt */}
+          {result?.status === 'paused_input' && result.pendingInput && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSubmitInput(result.pendingInput!);
+              }}
+              className={`p-3.5 rounded-xl border-2 border-emerald-500 space-y-2.5 ${
+                isDark ? 'bg-emerald-950/30' : 'bg-emerald-50'
+              }`}
+            >
+              <div className="text-[13px] font-bold">{result.pendingInput.prompt}</div>
+              <div className={`text-[11px] font-mono ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                Saves to {`{{${result.pendingInput.varName}}}`}
+              </div>
+              <input
+                type={result.pendingInput.inputType === 'number' ? 'number' : 'text'}
+                value={inputVal}
+                onChange={(e) => setInputVal(e.target.value)}
+                autoFocus
+                className={`w-full h-11 px-3 rounded-xl border text-[14px] outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                  isDark ? 'bg-slate-900 border-emerald-700 text-white' : 'bg-white border-emerald-300 text-slate-900'
+                }`}
+              />
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13.5px] font-semibold cursor-pointer"
+              >
+                Continue
+              </button>
+            </form>
+          )}
+
+          {/* Outputs */}
+          {result && result.outputs.length > 0 && (
+            <div className="space-y-1.5">
+              <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Outputs
+              </div>
+              {result.outputs.map((out, i) => (
+                <div
+                  key={i}
+                  className={`px-3 py-2 rounded-xl border text-[13px] font-medium ${
+                    isDark ? 'bg-blue-950/35 border-blue-800 text-blue-100' : 'bg-blue-50 border-blue-200 text-blue-900'
+                  }`}
+                >
+                  {out}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Collected variables */}
+          {result && Object.keys(result.vars).length > 0 && (
+            <div className="space-y-1.5">
+              <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Variables
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {Object.entries(result.vars).map(([k, v]) => (
+                  <div
+                    key={k}
+                    className={`px-2.5 py-1.5 rounded-lg border font-mono text-[11.5px] flex items-center justify-between gap-2 ${
+                      isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold truncate">{k}</span>
+                    <span className="truncate">{v}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Step trace */}
+          <div className="space-y-1.5">
+            <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              Step Trace ({result?.trace.length || 0})
+            </div>
+            {!result || result.trace.length === 0 ? (
+              <div className={`text-[12.5px] py-4 text-center ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                {workflow.blocks.length === 0
+                  ? 'Workflow is blank — add blocks beneath Start to run.'
+                  : 'Waiting for first step…'}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {result.trace.map((t) => (
+                  <div
+                    key={t.step}
+                    className={`px-2.5 py-2 rounded-lg border text-[12px] flex items-start gap-2 ${
+                      isDark ? 'bg-slate-800/60 border-slate-700' : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    {t.status === 'skipped' ? (
+                      <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                    ) : t.status === 'stopped' ? (
+                      <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold">{t.label}</span>{' '}
+                      <span className={`font-mono text-[11px] break-all ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        — {t.detail}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

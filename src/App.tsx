@@ -22,6 +22,7 @@ import {
   LayoutGrid,
   Lock,
   Menu,
+  MessageSquare,
   Plus,
   RefreshCw,
   Table2,
@@ -359,6 +360,25 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [commentsModalOpen, setCommentsModalOpen] = useState(false);
   const [activeLibraryCommentCount, setActiveLibraryCommentCount] = useState(0);
+  const [chatPopup, setChatPopup] = useState<{
+    id: string;
+    libraryId: string;
+    libraryName: string;
+    sender: string;
+    text: string;
+  } | null>(null);
+  const [chatPopupEnabled, setChatPopupEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fb_v2_chat_popup_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const seenCommentIdsRef = useRef<Map<string, Set<string>>>(new Map());
+  const commentsModalOpenRef = useRef(commentsModalOpen);
+  commentsModalOpenRef.current = commentsModalOpen;
+  const chatPopupEnabledRef = useRef(chatPopupEnabled);
+  chatPopupEnabledRef.current = chatPopupEnabled;
 
   // Online status & optional manual Google Drive Sync (token persisted until expiry so account settings stay saved)
   const isOnline = useOnlineStatus();
@@ -929,6 +949,33 @@ export default function App() {
     const unsub = subscribeLibraryComments(
       activeSharedLibraryFirestoreId,
       (list) => {
+        const seenMap = seenCommentIdsRef.current;
+        const alreadyInitialized = seenMap.has(activeSharedLibraryFirestoreId);
+        let seen = seenMap.get(activeSharedLibraryFirestoreId);
+        if (!seen) {
+          seen = new Set<string>(list.map((c) => c.commentId));
+          seenMap.set(activeSharedLibraryFirestoreId, seen);
+        } else {
+          const fresh = list.filter((c) => !seen!.has(c.commentId));
+          fresh.forEach((c) => seen!.add(c.commentId));
+          if (alreadyInitialized && chatPopupEnabledRef.current && !commentsModalOpenRef.current) {
+            const incoming = fresh.filter((c) => c.authorUid !== fbUser.uid);
+            const newest = incoming[incoming.length - 1];
+            if (newest) {
+              const libName =
+                librariesRef.current.find(
+                  (l) => toSafeFirestoreId(l.id) === activeSharedLibraryFirestoreId || l.id === activeSharedLibraryFirestoreId
+                )?.name || 'Team Chat';
+              setChatPopup({
+                id: newest.commentId,
+                libraryId: activeSharedLibraryFirestoreId,
+                libraryName: libName,
+                sender: newest.authorName || newest.authorEmail || 'Teammate',
+                text: newest.text || (newest.attachmentName ? `Shared ${newest.attachmentName}` : 'New message'),
+              });
+            }
+          }
+        }
         setActiveLibraryCommentCount(list.length);
         setSharedCommentsByLibrary((prev) => {
           const next = {
@@ -982,6 +1029,12 @@ export default function App() {
       });
     }
   }, [fbUser, sharedIndexEntries, sanitizeCommentsForCache]);
+
+  useEffect(() => {
+    if (!chatPopup) return;
+    const t = window.setTimeout(() => setChatPopup(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [chatPopup]);
 
   useEffect(() => {
     if (activePage === 'assistant' && fbAuthReady && fbUser && isOnline) {
@@ -5327,6 +5380,68 @@ export default function App() {
           onCreate={(lib, sampleRecords) => handleCreateLibrary(lib, undefined, sampleRecords)}
         />
       )}
+      {/* New shared chat message popup */}
+      {chatPopup && (
+        <div
+          role="alert"
+          className="fixed bottom-16 right-4 z-[82] w-[min(340px,calc(100vw-2rem))] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--accent)]/40 shadow-2xl p-3.5 space-y-2 print:hidden"
+        >
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0">
+              <MessageSquare className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                  {chatPopup.sender}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setChatPopup(null)}
+                  className="p-0.5 rounded text-[var(--text-faint)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label="Dismiss chat notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="text-[10.5px] font-medium text-[var(--accent)] truncate">
+                {chatPopup.libraryName} · New message
+              </div>
+              <p className="text-[12px] text-[var(--text-secondary)] line-clamp-2 mt-0.5">
+                {chatPopup.text}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onClick={() => {
+                setChatPopupEnabled(false);
+                try {
+                  localStorage.setItem('fb_v2_chat_popup_enabled', 'false');
+                } catch {
+                  // ignore
+                }
+                setChatPopup(null);
+              }}
+              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Mute popups
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCommentsModalOpen(true);
+                setChatPopup(null);
+              }}
+              className="h-7 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11.5px] font-semibold cursor-pointer"
+            >
+              Open Chat
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Transient toast notification */}
       {toast && (
         <div

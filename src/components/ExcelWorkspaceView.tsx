@@ -149,7 +149,8 @@ type CondOp =
 
 interface CondRule {
   id: string;
-  colId: string; // '__all__' or column id
+  colId: string; // '__all__' | '__selection__' | column id
+  cellKeys?: string[];
   op: CondOp;
   value: string;
   value2?: string;
@@ -195,7 +196,17 @@ interface CellValidation {
 interface EmbeddedChartDef {
   id: string;
   title: string;
-  type: 'bar' | 'line' | 'pie' | 'scatter';
+  type:
+    | 'bar'
+    | 'horizontal_bar'
+    | 'line'
+    | 'area'
+    | 'stepped_line'
+    | 'pie'
+    | 'doughnut'
+    | 'radar'
+    | 'polar'
+    | 'scatter';
   r1: number;
   c1: number;
   r2: number;
@@ -1382,6 +1393,13 @@ export function ExcelWorkspaceView({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const theadRef = useRef<HTMLTableSectionElement | null>(null);
   const fillDraggingRef = useRef<{ targetR: number; targetC: number } | null>(null);
+  const multiDragRef = useRef<{
+    baseSet: Set<string>;
+    startR: number;
+    startC: number;
+    mode: 'add' | 'remove';
+  } | null>(null);
+  const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   const adjustZoom = useCallback((next: number) => {
     setZoom(Math.round(Math.max(0.5, Math.min(2, next)) * 100) / 100);
@@ -1566,12 +1584,82 @@ export function ExcelWorkspaceView({
     };
   }, [resizingCol, resizingRow, activeSheetIdx]);
 
-  // Stop drag selection on global pointer up
+  // Global drag selection: supports mouse + touch, multi-select drag, and edge auto-scroll
   useEffect(() => {
     if (!draggingSel) return;
-    const up = () => setDraggingSel(false);
+    let rafId = 0;
+
+    const updateSelectionAtPoint = (clientX: number, clientY: number) => {
+      const hit = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const cellEl = hit?.closest('[data-cell-r][data-cell-c]') as HTMLElement | null;
+      if (!cellEl) return;
+      const r = Number(cellEl.getAttribute('data-cell-r'));
+      const c = Number(cellEl.getAttribute('data-cell-c'));
+      if (!Number.isFinite(r) || !Number.isFinite(c)) return;
+      const md = multiDragRef.current;
+      if (md) {
+        const nextSet = new Set<string>(md.baseSet);
+        const r1 = Math.min(md.startR, r);
+        const r2 = Math.max(md.startR, r);
+        const c1 = Math.min(md.startC, c);
+        const c2 = Math.max(md.startC, c);
+        for (let rr = r1; rr <= r2; rr += 1) {
+          for (let cc = c1; cc <= c2; cc += 1) {
+            const k = `${rr}:${cc}`;
+            if (md.mode === 'add') nextSet.add(k);
+            else if (nextSet.size > 1) nextSet.delete(k);
+          }
+        }
+        setExtraCells(nextSet);
+        setAnchor({ r: md.startR, c: md.startC });
+        setFocus({ r, c });
+      } else {
+        setFocus({ r, c });
+      }
+    };
+
+    const tickAutoScroll = () => {
+      const pt = dragPointerRef.current;
+      const el = gridContainerRef.current;
+      if (pt && el) {
+        const rect = el.getBoundingClientRect();
+        const edge = 44;
+        let dx = 0;
+        let dy = 0;
+        if (pt.y > rect.bottom - edge) dy = Math.min(24, Math.ceil(((pt.y - (rect.bottom - edge)) / edge) * 20) + 4);
+        else if (pt.y < rect.top + edge + 28) dy = -Math.min(24, Math.ceil((((rect.top + edge + 28) - pt.y) / edge) * 20) + 4);
+        if (pt.x > rect.right - edge) dx = Math.min(24, Math.ceil(((pt.x - (rect.right - edge)) / edge) * 20) + 4);
+        else if (pt.x < rect.left + edge + 36) dx = -Math.min(24, Math.ceil((((rect.left + edge + 36) - pt.x) / edge) * 20) + 4);
+        if (dx !== 0 || dy !== 0) {
+          el.scrollLeft += dx;
+          el.scrollTop += dy;
+          updateSelectionAtPoint(pt.x, pt.y);
+        }
+      }
+      rafId = requestAnimationFrame(tickAutoScroll);
+    };
+
+    const onMove = (e: PointerEvent) => {
+      dragPointerRef.current = { x: e.clientX, y: e.clientY };
+      updateSelectionAtPoint(e.clientX, e.clientY);
+    };
+
+    const up = () => {
+      dragPointerRef.current = null;
+      multiDragRef.current = null;
+      setDraggingSel(false);
+    };
+
+    rafId = requestAnimationFrame(tickAutoScroll);
+    window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', up);
-    return () => window.removeEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
   }, [draggingSel]);
 
   const cellKey = (rowId: string, colId: string) => `${rowId}__${colId}`;
@@ -1795,14 +1883,20 @@ export function ExcelWorkspaceView({
     if (sortState) {
       const { colId, dir } = sortState;
       indices = [...indices].sort((aIdx, bIdx) => {
-        const va = evalCache.get(cellKey(rows[aIdx].id, colId)) ?? '';
-        const vb = evalCache.get(cellKey(rows[bIdx].id, colId)) ?? '';
+        const va = evalCache.get(cellKey(rows[aIdx].id, colId)) ?? rows[aIdx].cells[colId] ?? '';
+        const vb = evalCache.get(cellKey(rows[bIdx].id, colId)) ?? rows[bIdx].cells[colId] ?? '';
+        const aEmpty = String(va ?? '').trim() === '';
+        const bEmpty = String(vb ?? '').trim() === '';
+        // Always keep blank rows anchored at the bottom so real data starts at row 1
+        if (aEmpty && bEmpty) return aIdx - bIdx;
+        if (aEmpty) return 1;
+        if (bEmpty) return -1;
         const na = parseNumeric(va);
         const nb = parseNumeric(vb);
         let cmp = 0;
         if (na !== null && nb !== null) cmp = na - nb;
         else cmp = String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' });
-        return dir === 'asc' ? cmp : -cmp;
+        return cmp !== 0 ? (dir === 'asc' ? cmp : -cmp) : aIdx - bIdx;
       });
     }
     return indices;
@@ -2280,6 +2374,7 @@ export function ExcelWorkspaceView({
       const rMax = Math.max(...coords.map((p) => p.r));
       const cMin = Math.min(...coords.map((p) => p.c));
       const cMax = Math.max(...coords.map((p) => p.c));
+      const selectedCoordSet = new Set(coords.map((p) => `${p.r}:${p.c}`));
       const bStyle = opts?.style ?? borderDraftStyle;
       const bColor = opts?.color ?? borderDraftColor;
       const bWidth = opts?.width ?? borderDraftWidth;
@@ -2323,20 +2418,25 @@ export function ExcelWorkspaceView({
               left: { ...patchStyle },
             };
           } else if (preset === 'outer') {
-            const isT = r === rMin;
-            const isB = r === rMax;
-            const isL = c === cMin;
-            const isR = c === cMax;
-            borderSides = {
-              top: isT ? true : prevSides.top,
-              bottom: isB ? true : prevSides.bottom,
-              left: isL ? true : prevSides.left,
-              right: isR ? true : prevSides.right,
+            // Treat the entire selection as one unified region matching the blue outline
+            const isT = !selectedCoordSet.has(`${r - 1}:${c}`);
+            const isB = !selectedCoordSet.has(`${r + 1}:${c}`);
+            const isL = !selectedCoordSet.has(`${r}:${c - 1}`);
+            const isR = !selectedCoordSet.has(`${r}:${c + 1}`);
+            const nextSides: BorderSideSet = {
+              top: isT,
+              bottom: isB,
+              left: isL,
+              right: isR,
             };
-            if (isT) prevSideStyles.top = { ...patchStyle };
-            if (isB) prevSideStyles.bottom = { ...patchStyle };
-            if (isL) prevSideStyles.left = { ...patchStyle };
-            if (isR) prevSideStyles.right = { ...patchStyle };
+            const nextSideStyles: Partial<Record<BorderSideKey, BorderSideStyle>> = {};
+            if (isT) nextSideStyles.top = { ...patchStyle };
+            if (isB) nextSideStyles.bottom = { ...patchStyle };
+            if (isL) nextSideStyles.left = { ...patchStyle };
+            if (isR) nextSideStyles.right = { ...patchStyle };
+            const hasAny = isT || isB || isL || isR;
+            borderSides = hasAny ? nextSides : undefined;
+            borderSideStyles = hasAny ? nextSideStyles : undefined;
           } else if (isSingleSide) {
             if (shouldTurnOff) {
               prevSides[preset] = false;
@@ -3377,9 +3477,13 @@ export function ExcelWorkspaceView({
     return { countsByCol, avgByCol, allCounts, globalAvg };
   }, [cols, rows, evalCache]);
 
-  // Matches conditional formatting rules
-  const matchesCondRule = (rule: CondRule, val: EvalVal, colId: string): boolean => {
-    if (rule.colId !== '__all__' && rule.colId !== colId) return false;
+  // Matches conditional formatting rules (supports column, all columns, or multi-selected cells)
+  const matchesCondRule = (rule: CondRule, val: EvalVal, colId: string, cKey?: string): boolean => {
+    if (rule.colId === '__selection__') {
+      if (!cKey || !rule.cellKeys?.includes(cKey)) return false;
+    } else if (rule.colId !== '__all__' && rule.colId !== colId) {
+      return false;
+    }
     const str = String(val ?? '');
     const norm = str.trim().toLowerCase();
     const rv = (rule.value || '').toLowerCase();
@@ -3575,7 +3679,7 @@ export function ExcelWorkspaceView({
     }
 
     if (e.ctrlKey || e.metaKey || multiSelectMode) {
-      // Non-contiguous multi-select (Ctrl/Cmd + Click, or mobile Multi toggle)
+      // Non-contiguous multi-select (supports both click-to-toggle AND drag-to-select ranges!)
       const nextSet = new Set<string>(extraCells);
       if (nextSet.size === 0) {
         for (let r = selRange.r1; r <= selRange.r2; r += 1) {
@@ -3585,7 +3689,15 @@ export function ExcelWorkspaceView({
         }
       }
       const key = `${rIdx}:${cIdx}`;
-      if (nextSet.has(key) && nextSet.size > 1) {
+      const wasSelected = nextSet.has(key) && nextSet.size > 1;
+      const mode: 'add' | 'remove' = wasSelected ? 'remove' : 'add';
+      multiDragRef.current = {
+        baseSet: new Set(nextSet),
+        startR: rIdx,
+        startC: cIdx,
+        mode,
+      };
+      if (wasSelected) {
         nextSet.delete(key);
         const first = Array.from(nextSet)[0];
         if (first) {
@@ -3599,16 +3711,21 @@ export function ExcelWorkspaceView({
         setFocus({ r: rIdx, c: cIdx });
       }
       setExtraCells(nextSet);
+      dragPointerRef.current = { x: e.clientX, y: e.clientY };
+      setDraggingSel(true);
     } else if (e.shiftKey || rangeSelectMode) {
+      multiDragRef.current = null;
       setExtraCells(new Set());
       setFocus({ r: rIdx, c: cIdx });
+      dragPointerRef.current = { x: e.clientX, y: e.clientY };
+      setDraggingSel(true);
     } else {
+      multiDragRef.current = null;
       setExtraCells(new Set());
       setAnchor({ r: rIdx, c: cIdx });
       setFocus({ r: rIdx, c: cIdx });
-      if (e.pointerType === 'mouse') {
-        setDraggingSel(true);
-      }
+      dragPointerRef.current = { x: e.clientX, y: e.clientY };
+      setDraggingSel(true);
     }
     gridContainerRef.current?.focus({ preventScroll: true });
   };
@@ -4591,7 +4708,18 @@ export function ExcelWorkspaceView({
                   Insert to Side Panel
                 </div>
                 <div className="grid grid-cols-2 gap-1">
-                  {(['bar', 'line', 'pie', 'scatter'] as const).map((t) => (
+                  {([
+                    ['bar', 'Bar'],
+                    ['horizontal_bar', 'H-Bar'],
+                    ['line', 'Line'],
+                    ['area', 'Area'],
+                    ['stepped_line', 'Stepped'],
+                    ['pie', 'Pie'],
+                    ['doughnut', 'Doughnut'],
+                    ['radar', 'Radar'],
+                    ['polar', 'Polar'],
+                    ['scatter', 'Scatter'],
+                  ] as const).map(([t, label]) => (
                     <button
                       key={`panel-${t}`}
                       type="button"
@@ -4599,9 +4727,9 @@ export function ExcelWorkspaceView({
                         handleAddChartFromSelection(t, 'panel');
                         setOpenMenu(null);
                       }}
-                      className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:border-[var(--accent)] text-[11.5px] font-medium capitalize inline-flex items-center justify-center gap-1 cursor-pointer"
+                      className="h-7 px-2 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:border-[var(--accent)] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <PanelRight className="w-3 h-3 opacity-70" /> {t}
+                      <PanelRight className="w-3 h-3 opacity-70" /> {label}
                     </button>
                   ))}
                 </div>
@@ -4609,7 +4737,18 @@ export function ExcelWorkspaceView({
                   Insert on Workspace (Floating)
                 </div>
                 <div className="grid grid-cols-2 gap-1">
-                  {(['bar', 'line', 'pie', 'scatter'] as const).map((t) => (
+                  {([
+                    ['bar', 'Bar'],
+                    ['horizontal_bar', 'H-Bar'],
+                    ['line', 'Line'],
+                    ['area', 'Area'],
+                    ['stepped_line', 'Stepped'],
+                    ['pie', 'Pie'],
+                    ['doughnut', 'Doughnut'],
+                    ['radar', 'Radar'],
+                    ['polar', 'Polar'],
+                    ['scatter', 'Scatter'],
+                  ] as const).map(([t, label]) => (
                     <button
                       key={`ws-${t}`}
                       type="button"
@@ -4617,9 +4756,9 @@ export function ExcelWorkspaceView({
                         handleAddChartFromSelection(t, 'workspace');
                         setOpenMenu(null);
                       }}
-                      className="h-7 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 hover:bg-[var(--accent-soft)] text-[var(--accent)] text-[11.5px] font-medium capitalize inline-flex items-center justify-center gap-1 cursor-pointer"
+                      className="h-7 px-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 hover:bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <Maximize2 className="w-3 h-3 opacity-80" /> {t}
+                      <Maximize2 className="w-3 h-3 opacity-80" /> {label}
                     </button>
                   ))}
                 </div>
@@ -4849,22 +4988,28 @@ export function ExcelWorkspaceView({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const selCoords = getSelectedCoords();
+                  const selCellKeys = selCoords
+                    .map(({ r, c }) => (rows[r] && cols[c] ? cellKey(rows[r].id, cols[c].id) : ''))
+                    .filter(Boolean);
+                  const targetMulti = selCellKeys.length > 1;
                   updateActiveSheet((s) => ({
                     ...s,
                     condRules: [
                       ...s.condRules,
                       {
                         id: uid('cf'),
-                        colId: activeCol?.id || '__all__',
+                        colId: targetMulti ? '__selection__' : activeCol?.id || '__all__',
+                        cellKeys: targetMulti ? selCellKeys : undefined,
                         op: 'gt',
                         value: '0',
                         bgColor: '#dcfce7',
                         textColor: '#166534',
                       },
                     ],
-                  }))
-                }
+                  }));
+                }}
                 className="h-7 px-2.5 rounded-md bg-[var(--accent)] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3 h-3" /> Add rule
@@ -4880,7 +5025,7 @@ export function ExcelWorkspaceView({
           </div>
           {condRules.length === 0 ? (
             <p className="text-[11px] text-[var(--text-muted)]">
-              Add a rule to automatically color cells matching numeric or text criteria.
+              Add a rule to automatically color cells matching numeric or text criteria (works on selected cells, a column, or all columns).
             </p>
           ) : (
             <div className="space-y-1.5 max-h-36 overflow-y-auto">
@@ -4888,17 +5033,33 @@ export function ExcelWorkspaceView({
                 <div key={rule.id} className="flex flex-nowrap overflow-x-auto items-center gap-1.5 text-[11px]">
                   <select
                     value={rule.colId}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextColId = e.target.value;
+                      const selCellKeys =
+                        nextColId === '__selection__'
+                          ? getSelectedCoords()
+                              .map(({ r, c }) => (rows[r] && cols[c] ? cellKey(rows[r].id, cols[c].id) : ''))
+                              .filter(Boolean)
+                          : undefined;
                       updateActiveSheet((s) => ({
                         ...s,
                         condRules: s.condRules.map((r) =>
-                          r.id === rule.id ? { ...r, colId: e.target.value } : r
+                          r.id === rule.id
+                            ? {
+                                ...r,
+                                colId: nextColId,
+                                cellKeys: nextColId === '__selection__' ? selCellKeys : undefined,
+                              }
+                            : r
                         ),
-                      }))
-                    }
+                      }));
+                    }}
                     className="h-7 px-1.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] shrink-0"
                   >
                     <option value="__all__">All columns</option>
+                    <option value="__selection__">
+                      Selected cells{rule.cellKeys?.length ? ` (${rule.cellKeys.length})` : ''}
+                    </option>
                     {cols.map((c, ci) => (
                       <option key={c.id} value={c.id}>
                         {colIndexToLetter(ci)} · {c.header}
@@ -5332,7 +5493,7 @@ export function ExcelWorkspaceView({
                     let bgColor = fmt.bgColor;
                     let textColor = fmt.textColor;
                     for (const rule of condRules) {
-                      if (matchesCondRule(rule, computed, col.id)) {
+                      if (matchesCondRule(rule, computed, col.id, k)) {
                         bgColor = rule.bgColor;
                         textColor = rule.textColor;
                       }
@@ -5376,22 +5537,28 @@ export function ExcelWorkspaceView({
                         ? 'system-ui, -apple-system, sans-serif'
                         : undefined;
 
-                    // Compute seamless Excel-style perimeter outline around the ENTIRE selected range
-                    let rangeBoxShadow: string | undefined;
-                    if (refColor) {
-                      rangeBoxShadow = `inset 0 0 0 2px ${refColor}`;
-                    } else if (isFillPreview) {
-                      rangeBoxShadow = 'inset 0 0 0 1px dashed var(--accent)';
-                    } else if (extraCells.size > 1 && isSelected) {
-                      rangeBoxShadow = 'inset 0 0 0 1.5px var(--accent)';
-                    } else if (isInContigRange) {
-                      const edges: string[] = [];
-                      if (rIdx === firstVisRowInRange) edges.push('inset 0 2px 0 0 var(--accent)');
-                      if (rIdx === lastVisRowInRange) edges.push('inset 0 -2px 0 0 var(--accent)');
-                      if (cIdx === firstVisColInRange) edges.push('inset 2px 0 0 0 var(--accent)');
-                      if (cIdx === lastVisColInRange) edges.push('inset -2px 0 0 0 var(--accent)');
-                      if (edges.length > 0) rangeBoxShadow = edges.join(', ');
+                    // Compute seamless Excel-style perimeter outline around the ENTIRE selected shape
+                    // (both contiguous ranges AND multi-select groups) while keeping conditional highlights visible!
+                    const shadowParts: string[] = [];
+                    if (isSelected && !isAnchor && bgColor) {
+                      shadowParts.push('inset 0 0 0 9999px rgba(37, 99, 235, 0.14)');
                     }
+                    if (refColor) {
+                      shadowParts.push(`inset 0 0 0 2px ${refColor}`);
+                    } else if (isFillPreview) {
+                      shadowParts.push('inset 0 0 0 1px dashed var(--accent)');
+                    } else if (extraCells.size > 0 && isSelected) {
+                      if (!extraCells.has(`${rIdx - 1}:${cIdx}`)) shadowParts.push('inset 0 2px 0 0 var(--accent)');
+                      if (!extraCells.has(`${rIdx + 1}:${cIdx}`)) shadowParts.push('inset 0 -2px 0 0 var(--accent)');
+                      if (!extraCells.has(`${rIdx}:${cIdx - 1}`)) shadowParts.push('inset 2px 0 0 0 var(--accent)');
+                      if (!extraCells.has(`${rIdx}:${cIdx + 1}`)) shadowParts.push('inset -2px 0 0 0 var(--accent)');
+                    } else if (isInContigRange) {
+                      if (rIdx === firstVisRowInRange) shadowParts.push('inset 0 2px 0 0 var(--accent)');
+                      if (rIdx === lastVisRowInRange) shadowParts.push('inset 0 -2px 0 0 var(--accent)');
+                      if (cIdx === firstVisColInRange) shadowParts.push('inset 2px 0 0 0 var(--accent)');
+                      if (cIdx === lastVisColInRange) shadowParts.push('inset -2px 0 0 0 var(--accent)');
+                    }
+                    const rangeBoxShadow = shadowParts.length > 0 ? shadowParts.join(', ') : undefined;
 
                     return (
                       <td
@@ -5415,16 +5582,20 @@ export function ExcelWorkspaceView({
                             ? 'rgba(37, 99, 235, 0.12)'
                             : isFindHit
                             ? 'rgba(245, 158, 11, 0.25)'
+                            : bgColor
+                            ? bgColor
                             : isSelected && !isAnchor
                             ? 'var(--accent-soft)'
-                            : bgColor || (isFrozenCol || isFrozenRow ? 'var(--bg-surface)' : undefined),
+                            : isFrozenCol || isFrozenRow
+                            ? 'var(--bg-surface)'
+                            : undefined,
                           color: isErr ? 'var(--danger)' : textColor || undefined,
                           boxShadow: rangeBoxShadow,
                           ...borderInline,
                         }}
                         onPointerDown={(e) => handleCellPointerDown(rIdx, cIdx, e)}
                         onPointerEnter={() => {
-                          if (draggingSel) setFocus({ r: rIdx, c: cIdx });
+                          if (draggingSel && !multiDragRef.current) setFocus({ r: rIdx, c: cIdx });
                         }}
                         onDoubleClick={() => {
                           setEditing({ r: rIdx, c: cIdx, draft: raw });
@@ -5650,7 +5821,7 @@ export function ExcelWorkspaceView({
           body += `<text x="${W / 2}" y="28" text-anchor="middle" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#0f172a">${escXml(cht.title || 'Chart')}</text>`;
           if (pts.length === 0) {
             body += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="13" fill="#64748b">No numeric data</text>`;
-          } else if (cht.type === 'pie') {
+          } else if (cht.type === 'pie' || cht.type === 'doughnut') {
             const cx = 190;
             const cy = 185;
             const r = 110;
@@ -5674,6 +5845,66 @@ export function ExcelWorkspaceView({
               body += `<rect x="335" y="${78 + i * 22}" width="12" height="12" rx="2" fill="${palette[i % palette.length]}"/>`;
               body += `<text x="353" y="${88 + i * 22}" font-family="system-ui,sans-serif" font-size="11.5" fill="#334155">${escXml(p.label)} (${p.value} · ${(frac * 100).toFixed(1)}%)</text>`;
             });
+            if (cht.type === 'doughnut') {
+              body += `<circle cx="${cx}" cy="${cy}" r="56" fill="#ffffff"/>`;
+              body += `<text x="${cx}" y="${cy + 6}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="18" font-weight="700" fill="#0f172a">${totalV >= 1000 ? `${(totalV / 1000).toFixed(1)}k` : Math.round(totalV)}</text>`;
+            }
+          } else if (cht.type === 'polar') {
+            const cx = 190;
+            const cy = 185;
+            const maxR = 110;
+            const slice = pts.slice(0, 10);
+            const n = Math.max(1, slice.length);
+            slice.forEach((p, i) => {
+              const r = Math.max(14, (Math.max(0, p.value) / maxV) * maxR);
+              const a1 = (i / n) * Math.PI * 2 - Math.PI / 2;
+              const a2 = ((i + 1) / n) * Math.PI * 2 - Math.PI / 2;
+              const x1 = cx + Math.cos(a1) * r;
+              const y1 = cy + Math.sin(a1) * r;
+              const x2 = cx + Math.cos(a2) * r;
+              const y2 = cy + Math.sin(a2) * r;
+              body += `<path d="M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 0 1 ${x2} ${y2} Z" fill="${palette[i % palette.length]}" opacity="0.88" stroke="#ffffff" stroke-width="1.5"/>`;
+              body += `<rect x="335" y="${78 + i * 22}" width="12" height="12" rx="2" fill="${palette[i % palette.length]}"/>`;
+              body += `<text x="353" y="${88 + i * 22}" font-family="system-ui,sans-serif" font-size="11.5" fill="#334155">${escXml(p.label)} (${p.value})</text>`;
+            });
+          } else if (cht.type === 'radar') {
+            const cx = W / 2;
+            const cy = 188;
+            const maxR = 112;
+            const slice = pts.slice(0, 10);
+            const n = Math.max(3, slice.length);
+            const ring = (frac: number) =>
+              Array.from({ length: n }, (_, i) => {
+                const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+                return `${cx + Math.cos(ang) * maxR * frac},${cy + Math.sin(ang) * maxR * frac}`;
+              }).join(' ');
+            [0.33, 0.66, 1].forEach((f) => {
+              body += `<polygon points="${ring(f)}" fill="none" stroke="#cbd5e1" stroke-width="1"/>`;
+            });
+            slice.forEach((p, i) => {
+              const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+              body += `<line x1="${cx}" y1="${cy}" x2="${cx + Math.cos(ang) * maxR}" y2="${cy + Math.sin(ang) * maxR}" stroke="#e2e8f0" stroke-width="1"/>`;
+              body += `<text x="${cx + Math.cos(ang) * (maxR + 18)}" y="${cy + Math.sin(ang) * (maxR + 18) + 4}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#475569">${escXml(p.label.slice(0, 12))}</text>`;
+            });
+            const dataPoly = slice
+              .map((p, i) => {
+                const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+                const rr = (Math.max(0, p.value) / maxV) * maxR;
+                return `${cx + Math.cos(ang) * rr},${cy + Math.sin(ang) * rr}`;
+              })
+              .join(' ');
+            body += `<polygon points="${dataPoly}" fill="#2563eb" fill-opacity="0.22" stroke="#2563eb" stroke-width="2.2"/>`;
+          } else if (cht.type === 'horizontal_bar') {
+            const slice = pts.slice(0, 12);
+            const rowH = 240 / Math.max(1, slice.length);
+            const bh = Math.max(10, rowH - 6);
+            slice.forEach((p, i) => {
+              const y = 52 + i * rowH;
+              const bw = Math.max(4, (Math.max(0, p.value) / maxV) * 350);
+              body += `<text x="128" y="${y + bh / 2 + 4}" text-anchor="end" font-family="system-ui,sans-serif" font-size="10.5" fill="#334155">${escXml(p.label.slice(0, 16))}</text>`;
+              body += `<rect x="136" y="${y}" width="${bw}" height="${bh}" rx="3" fill="${palette[i % palette.length]}"/>`;
+              body += `<text x="${144 + bw}" y="${y + bh / 2 + 4}" font-family="system-ui,sans-serif" font-size="10" fill="#64748b">${p.value}</text>`;
+            });
           } else {
             const left = 64;
             const right = 532;
@@ -5681,7 +5912,6 @@ export function ExcelWorkspaceView({
             const bottom = 278;
             const plotW = right - left;
             const plotH = bottom - top;
-            // Axes + horizontal gridlines
             for (let g = 0; g <= 4; g += 1) {
               const gy = bottom - (g / 4) * plotH;
               const gv = ((g / 4) * maxV).toFixed(maxV >= 10 ? 0 : 1);
@@ -5704,18 +5934,36 @@ export function ExcelWorkspaceView({
                   body += `<text x="${bx + bw / 2}" y="${bottom + 14}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="9.5" fill="#475569">${escXml(p.label.slice(0, 8))}</text>`;
                 }
               });
-            } else if (cht.type === 'line') {
+            } else if (cht.type === 'line' || cht.type === 'area') {
               const lpts = pts.map((p, i) => ({
                 x: pts.length === 1 ? left + plotW / 2 : left + (i / (pts.length - 1)) * plotW,
                 y: bottom - (Math.max(0, p.value) / maxV) * plotH,
                 p,
               }));
-              body += `<polyline fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${lpts.map((pt) => `${pt.x},${pt.y}`).join(' ')}"/>`;
+              const pStr = lpts.map((pt) => `${pt.x},${pt.y}`).join(' ');
+              if (cht.type === 'area' && lpts.length > 0) {
+                body += `<polygon points="${lpts[0].x},${bottom} ${pStr} ${lpts[lpts.length - 1].x},${bottom}" fill="#2563eb" opacity="0.18"/>`;
+              }
+              body += `<polyline fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${pStr}"/>`;
               lpts.forEach((pt, i) => {
                 body += `<circle cx="${pt.x}" cy="${pt.y}" r="4" fill="#2563eb"/>`;
                 if (lpts.length <= 10 || i % Math.ceil(lpts.length / 8) === 0) {
                   body += `<text x="${pt.x}" y="${bottom + 14}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="9.5" fill="#475569">${escXml(pt.p.label.slice(0, 8))}</text>`;
                 }
+              });
+            } else if (cht.type === 'stepped_line') {
+              const lpts = pts.map((p, i) => ({
+                x: pts.length === 1 ? left + plotW / 2 : left + (i / (pts.length - 1)) * plotW,
+                y: bottom - (Math.max(0, p.value) / maxV) * plotH,
+                p,
+              }));
+              let d = '';
+              lpts.forEach((pt, i) => {
+                d += i === 0 ? `M ${pt.x} ${pt.y}` : ` H ${pt.x} V ${pt.y}`;
+              });
+              body += `<path d="${d}" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round"/>`;
+              lpts.forEach((pt) => {
+                body += `<circle cx="${pt.x}" cy="${pt.y}" r="4" fill="#2563eb"/>`;
               });
             } else {
               const xs = pts.map((p) => p.xVal);
@@ -5893,8 +6141,14 @@ export function ExcelWorkspaceView({
                   className="h-6 px-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[10.5px] outline-none cursor-pointer"
                 >
                   <option value="bar">Bar</option>
+                  <option value="horizontal_bar">Horizontal Bar</option>
                   <option value="line">Line</option>
+                  <option value="area">Area</option>
+                  <option value="stepped_line">Stepped Line</option>
                   <option value="pie">Pie</option>
+                  <option value="doughnut">Doughnut</option>
+                  <option value="radar">Radar</option>
+                  <option value="polar">Polar Area</option>
                   <option value="scatter">Scatter</option>
                 </select>
                 <button
@@ -6150,6 +6404,216 @@ export function ExcelWorkspaceView({
                           return (
                             <path key={i} d={d} fill={palette[i % palette.length]} stroke="var(--bg-canvas)" strokeWidth="1">
                               <title>{`${p.label}: ${p.value} (${(frac * 100).toFixed(1)}%)`}</title>
+                            </path>
+                          );
+                        });
+                      })()}
+                    </svg>
+                    <div className="min-w-0 flex-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
+                      {pts.slice(0, 8).map((p, i) => (
+                        <div key={i} className="flex items-center gap-1 min-w-0">
+                          <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: palette[i % palette.length] }} />
+                          <span className="truncate text-[var(--text-secondary)]">{p.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : cht.type === 'horizontal_bar' ? (
+                  <svg viewBox="0 0 280 138" className={isFloating ? 'w-full h-full' : 'w-full h-36'}>
+                    {pts.slice(0, 10).map((p, i) => {
+                      const count = Math.min(pts.length, 10);
+                      const rowH = 112 / count;
+                      const bh = Math.max(5, rowH - 4);
+                      const y = 10 + i * rowH;
+                      const bw = Math.max(3, (Math.max(0, p.value) / maxV) * 190);
+                      return (
+                        <g key={i}>
+                          <text x="64" y={y + bh / 2 + 2.5} fontSize="7.5" textAnchor="end" fill="var(--text-muted)">
+                            {p.label.slice(0, 10)}
+                          </text>
+                          <rect x="68" y={y} width={bw} height={bh} rx="2" fill={palette[i % palette.length]}>
+                            <title>{`${p.label}: ${p.value}`}</title>
+                          </rect>
+                          <text x={72 + bw} y={y + bh / 2 + 2.5} fontSize="7" fill="var(--text-faint)">
+                            {Number.isInteger(p.value) ? p.value : p.value.toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                ) : cht.type === 'area' ? (
+                  <svg viewBox="0 0 280 132" className={isFloating ? 'w-full h-full' : 'w-full h-36'}>
+                    <line x1="28" y1="10" x2="28" y2="98" stroke="var(--border-default)" strokeWidth="1" />
+                    <line x1="28" y1="98" x2="270" y2="98" stroke="var(--border-default)" strokeWidth="1" />
+                    <text x="8" y="54" fontSize="7.5" textAnchor="middle" fill="var(--text-faint)" transform="rotate(-90 8 54)">
+                      {yTitle.slice(0, 14)}
+                    </text>
+                    <text x="149" y="126" fontSize="7.5" textAnchor="middle" fill="var(--text-faint)">
+                      {xTitle.slice(0, 22)}
+                    </text>
+                    {(() => {
+                      const linePts = pts.map((p, i) => ({
+                        x: pts.length === 1 ? 149 : 34 + (i / (pts.length - 1)) * 228,
+                        y: 96 - (Math.max(0, p.value) / maxV) * 80,
+                        p,
+                      }));
+                      const polyStr = linePts.map((pt) => `${pt.x},${pt.y}`).join(' ');
+                      const firstX = linePts[0]?.x ?? 34;
+                      const lastX = linePts[linePts.length - 1]?.x ?? 262;
+                      return (
+                        <>
+                          <polygon points={`${firstX},98 ${polyStr} ${lastX},98`} fill="var(--accent)" opacity="0.2" />
+                          <polyline fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" points={polyStr} />
+                          {linePts.map((pt, i) => (
+                            <circle key={i} cx={pt.x} cy={pt.y} r="2.8" fill="var(--accent)">
+                              <title>{`${pt.p.label}: ${pt.p.value}`}</title>
+                            </circle>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </svg>
+                ) : cht.type === 'stepped_line' ? (
+                  <svg viewBox="0 0 280 132" className={isFloating ? 'w-full h-full' : 'w-full h-36'}>
+                    <line x1="28" y1="10" x2="28" y2="98" stroke="var(--border-default)" strokeWidth="1" />
+                    <line x1="28" y1="98" x2="270" y2="98" stroke="var(--border-default)" strokeWidth="1" />
+                    <text x="149" y="126" fontSize="7.5" textAnchor="middle" fill="var(--text-faint)">
+                      {xTitle.slice(0, 22)}
+                    </text>
+                    {(() => {
+                      const linePts = pts.map((p, i) => ({
+                        x: pts.length === 1 ? 149 : 34 + (i / (pts.length - 1)) * 228,
+                        y: 96 - (Math.max(0, p.value) / maxV) * 80,
+                        p,
+                      }));
+                      let d = '';
+                      linePts.forEach((pt, i) => {
+                        d += i === 0 ? `M ${pt.x} ${pt.y}` : ` H ${pt.x} V ${pt.y}`;
+                      });
+                      return (
+                        <>
+                          <path d={d} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinejoin="round" />
+                          {linePts.map((pt, i) => (
+                            <circle key={i} cx={pt.x} cy={pt.y} r="2.8" fill="var(--accent)">
+                              <title>{`${pt.p.label}: ${pt.p.value}`}</title>
+                            </circle>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </svg>
+                ) : cht.type === 'doughnut' ? (
+                  <div className="flex items-center gap-2 w-full h-full">
+                    <svg viewBox="0 0 110 110" className={isFloating ? 'h-full max-w-[55%] shrink-0' : 'w-28 h-28 shrink-0'}>
+                      {(() => {
+                        let acc = 0;
+                        const cx = 55;
+                        const cy = 55;
+                        const r = 46;
+                        return pts.slice(0, 10).map((p, i) => {
+                          const frac = Math.max(0, p.value) / totalV;
+                          if (frac <= 0) return null;
+                          const a1 = acc * Math.PI * 2 - Math.PI / 2;
+                          acc += frac;
+                          const a2 = acc * Math.PI * 2 - Math.PI / 2;
+                          const x1 = cx + Math.cos(a1) * r;
+                          const y1 = cy + Math.sin(a1) * r;
+                          const x2 = cx + Math.cos(a2) * r;
+                          const y2 = cy + Math.sin(a2) * r;
+                          const large = frac > 0.5 ? 1 : 0;
+                          const d =
+                            frac >= 0.999
+                              ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
+                              : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
+                          return (
+                            <path key={i} d={d} fill={palette[i % palette.length]} stroke="var(--bg-canvas)" strokeWidth="1">
+                              <title>{`${p.label}: ${p.value} (${(frac * 100).toFixed(1)}%)`}</title>
+                            </path>
+                          );
+                        });
+                      })()}
+                      <circle cx="55" cy="55" r="24" fill="var(--bg-canvas)" />
+                      <text x="55" y="58" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="var(--text-primary)">
+                        {totalV >= 1000 ? `${(totalV / 1000).toFixed(1)}k` : Math.round(totalV)}
+                      </text>
+                    </svg>
+                    <div className="min-w-0 flex-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
+                      {pts.slice(0, 8).map((p, i) => (
+                        <div key={i} className="flex items-center gap-1 min-w-0">
+                          <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: palette[i % palette.length] }} />
+                          <span className="truncate text-[var(--text-secondary)]">{p.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : cht.type === 'radar' ? (
+                  <svg viewBox="0 0 180 132" className={isFloating ? 'w-full h-full' : 'w-full h-36'}>
+                    {(() => {
+                      const cx = 90;
+                      const cy = 66;
+                      const maxR = 46;
+                      const slice = pts.slice(0, 10);
+                      const n = Math.max(3, slice.length);
+                      const ring = (frac: number) =>
+                        Array.from({ length: n }, (_, i) => {
+                          const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+                          return `${cx + Math.cos(ang) * maxR * frac},${cy + Math.sin(ang) * maxR * frac}`;
+                        }).join(' ');
+                      const dataPoly = slice
+                        .map((p, i) => {
+                          const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+                          const rr = (Math.max(0, p.value) / maxV) * maxR;
+                          return `${cx + Math.cos(ang) * rr},${cy + Math.sin(ang) * rr}`;
+                        })
+                        .join(' ');
+                      return (
+                        <>
+                          {[0.33, 0.66, 1].map((f) => (
+                            <polygon key={f} points={ring(f)} fill="none" stroke="var(--border-default)" strokeWidth="0.7" />
+                          ))}
+                          {slice.map((p, i) => {
+                            const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+                            return (
+                              <g key={i}>
+                                <line x1={cx} y1={cy} x2={cx + Math.cos(ang) * maxR} y2={cy + Math.sin(ang) * maxR} stroke="var(--border-subtle)" strokeWidth="0.7" />
+                                <text
+                                  x={cx + Math.cos(ang) * (maxR + 10)}
+                                  y={cy + Math.sin(ang) * (maxR + 10) + 2}
+                                  fontSize="6.5"
+                                  textAnchor="middle"
+                                  fill="var(--text-muted)"
+                                >
+                                  {p.label.slice(0, 6)}
+                                </text>
+                              </g>
+                            );
+                          })}
+                          <polygon points={dataPoly} fill="var(--accent)" fillOpacity="0.22" stroke="var(--accent)" strokeWidth="1.8" />
+                        </>
+                      );
+                    })()}
+                  </svg>
+                ) : cht.type === 'polar' ? (
+                  <div className="flex items-center gap-2 w-full h-full">
+                    <svg viewBox="0 0 110 110" className={isFloating ? 'h-full max-w-[55%] shrink-0' : 'w-28 h-28 shrink-0'}>
+                      {(() => {
+                        const cx = 55;
+                        const cy = 55;
+                        const maxR = 46;
+                        const slice = pts.slice(0, 10);
+                        const n = Math.max(1, slice.length);
+                        return slice.map((p, i) => {
+                          const r = Math.max(6, (Math.max(0, p.value) / maxV) * maxR);
+                          const a1 = (i / n) * Math.PI * 2 - Math.PI / 2;
+                          const a2 = ((i + 1) / n) * Math.PI * 2 - Math.PI / 2;
+                          const x1 = cx + Math.cos(a1) * r;
+                          const y1 = cy + Math.sin(a1) * r;
+                          const x2 = cx + Math.cos(a2) * r;
+                          const y2 = cy + Math.sin(a2) * r;
+                          const d = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 0 1 ${x2} ${y2} Z`;
+                          return (
+                            <path key={i} d={d} fill={palette[i % palette.length]} opacity="0.88" stroke="var(--bg-canvas)" strokeWidth="1">
+                              <title>{`${p.label}: ${p.value}`}</title>
                             </path>
                           );
                         });

@@ -1,0 +1,1349 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ClipboardPaste,
+  Copy,
+  Eraser,
+  FoldVertical,
+  Indent,
+  Minus,
+  Moon,
+  Outdent,
+  Pencil,
+  Play,
+  Plus,
+  Redo2,
+  Save,
+  Sun,
+  Trash2,
+  Undo2,
+  UnfoldVertical,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  BLOCK_META_MAP,
+  CATEGORY_THEMES,
+  FlowBlock,
+  FlowBlockType,
+  FlowWorkflow,
+  buildBlankWorkflow,
+  createBlock,
+  getBlockSummary,
+} from './types';
+import {
+  InsertSlot,
+  canIndentBlock,
+  canOutdentBlock,
+  cloneBlockWithNewIds,
+  collectFoldableIds,
+  collectUpstreamVariables,
+  countAllBlocks,
+  countDescendants,
+  deleteBlockById,
+  findBlock,
+  hasAnyBranches,
+  indentBlockIntoPrevBranch,
+  insertBlockAt,
+  moveBlockSibling,
+  outdentBlockFromBranch,
+  updateBlockById,
+} from './treeOps';
+import { BlockIcon } from './BlockIcon';
+import {
+  NodeInspectorSheet,
+  PreviewRunnerModal,
+  QuickInsertSheet,
+  WorkflowsManagerModal,
+} from './FlowKitSheets';
+
+const STORAGE_WORKFLOWS_KEY = 'fb_v2_flowkit_workflows_v1';
+const STORAGE_ACTIVE_KEY = 'fb_v2_flowkit_active_v1';
+const STORAGE_THEME_KEY = 'fb_v2_flowkit_theme_v1';
+const MAX_HISTORY = 20;
+const START_NODE_ID = '__flowkit_start__';
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReduced(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  return reduced;
+}
+
+function loadInitialWorkflows(): { workflows: FlowWorkflow[]; activeId: string } {
+  try {
+    const raw = localStorage.getItem(STORAGE_WORKFLOWS_KEY);
+    const savedActive = localStorage.getItem(STORAGE_ACTIVE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const activeId =
+          savedActive && parsed.some((w: FlowWorkflow) => w.id === savedActive)
+            ? savedActive
+            : parsed[0].id;
+        return { workflows: parsed, activeId };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const blank = buildBlankWorkflow('Untitled Flow');
+  return { workflows: [blank], activeId: blank.id };
+}
+
+function loadInitialTheme(): 'light' | 'dark' {
+  try {
+    const saved = localStorage.getItem(STORAGE_THEME_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // ignore
+  }
+  return 'light';
+}
+
+/* -------------------------------------------------------------------------- */
+/* Memoized Icon-Only "+" Insertion Slot                                      */
+/* -------------------------------------------------------------------------- */
+interface PlusSlotProps {
+  parentBranchId: string | null;
+  index: number;
+  isDark: boolean;
+  onOpenInsert: (parentBranchId: string | null, index: number) => void;
+}
+
+const PlusSlot = memo(function PlusSlot({
+  parentBranchId,
+  index,
+  isDark,
+  onOpenInsert,
+}: PlusSlotProps) {
+  const handleClick = useCallback(() => {
+    onOpenInsert(parentBranchId, index);
+  }, [onOpenInsert, parentBranchId, index]);
+
+  return (
+    <div className="flex items-center">
+      <button
+        type="button"
+        onClick={handleClick}
+        aria-label="Insert block here"
+        title="Insert block here"
+        className={`w-10 h-10 rounded-xl border-2 border-dotted flex items-center justify-center transition-colors shrink-0 cursor-pointer active:scale-95 ${
+          isDark
+            ? 'border-slate-600 bg-slate-900/80 text-slate-300 hover:border-blue-400 hover:text-blue-300 hover:bg-blue-950/40'
+            : 'border-slate-400 bg-white text-slate-600 hover:border-blue-600 hover:text-blue-600 hover:bg-blue-50'
+        }`}
+      >
+        <Plus className="w-4 h-4 stroke-[2.5]" />
+      </button>
+    </div>
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Memoized Tree Block Row (Recursive split-block tree with fold controls)    */
+/* -------------------------------------------------------------------------- */
+interface TreeBlockRowProps {
+  block: FlowBlock;
+  parentBranchId: string | null;
+  index: number;
+  selectedId: string | null;
+  justAddedId: string | null;
+  collapsedIds: ReadonlySet<string>;
+  isDark: boolean;
+  reducedMotion: boolean;
+  onSelect: (id: string) => void;
+  onToggleCollapse: (id: string) => void;
+  onOpenInsert: (parentBranchId: string | null, index: number) => void;
+  onOpenEdit: (id: string) => void;
+}
+
+const TreeBlockRow = memo(function TreeBlockRow({
+  block,
+  parentBranchId,
+  index,
+  selectedId,
+  justAddedId,
+  collapsedIds,
+  isDark,
+  reducedMotion,
+  onSelect,
+  onToggleCollapse,
+  onOpenInsert,
+  onOpenEdit,
+}: TreeBlockRowProps) {
+  const meta = BLOCK_META_MAP[block.type];
+  const th = CATEGORY_THEMES[meta.category];
+  const isSelected = selectedId === block.id;
+  const isJustAdded = justAddedId === block.id;
+  const isMuted = Boolean(block.muted);
+  const hasBranches = Boolean(block.branches && block.branches.length > 0);
+  const isCollapsed = collapsedIds.has(block.id);
+  const summary = getBlockSummary(block);
+  const borderColor = isDark ? th.borderDark : th.borderLight;
+  const tintBg = isDark ? th.tintBgDark : th.tintBgLight;
+  const badgeText = isDark ? th.badgeTextDark : th.badgeTextLight;
+  const hiddenCount = isCollapsed && hasBranches ? countDescendants(block) : 0;
+
+  const rowRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isJustAdded && rowRef.current) {
+      rowRef.current.scrollIntoView({
+        behavior: reducedMotion ? 'auto' : 'smooth',
+        block: 'nearest',
+        inline: 'nearest',
+      });
+    }
+  }, [isJustAdded, reducedMotion]);
+
+  const handleSelect = useCallback(() => {
+    onSelect(block.id);
+  }, [onSelect, block.id]);
+
+  const handleToggleSelf = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      onToggleCollapse(block.id);
+    },
+    [onToggleCollapse, block.id]
+  );
+
+  const handleEdit = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      onOpenEdit(block.id);
+    },
+    [onOpenEdit, block.id]
+  );
+
+  return (
+    <div ref={rowRef} className="flex flex-col">
+      {/* Connector stem above the block + split block row */}
+      <div className="flex items-center">
+        {/* Horizontal dotted tree branch arm */}
+        <div
+          className={`w-5 border-t-2 border-dotted shrink-0 ${
+            isDark ? 'border-slate-600' : 'border-slate-400'
+          }`}
+        />
+
+        {/* Fold toggle for branching blocks */}
+        {hasBranches && (
+          <button
+            type="button"
+            onClick={handleToggleSelf}
+            aria-label={isCollapsed ? 'Expand branches' : 'Collapse branches'}
+            className={`w-7 h-7 mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
+              isDark
+                ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                : 'border-slate-400 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {isCollapsed ? <Plus className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+        )}
+
+        {/* Two-tone split block */}
+        <button
+          type="button"
+          onClick={handleSelect}
+          style={{
+            borderColor: isMuted
+              ? isDark
+                ? '#475569'
+                : '#94a3b8'
+              : borderColor,
+          }}
+          className={`group flex items-stretch rounded-xl border-2 text-left overflow-hidden min-h-[44px] max-w-none whitespace-nowrap shrink-0 cursor-pointer transition-shadow ${
+            isMuted ? 'border-dashed opacity-65' : 'shadow-sm'
+          } ${
+            isSelected
+              ? isDark
+                ? 'ring-2 ring-blue-400 ring-offset-2 ring-offset-slate-950 shadow-md'
+                : 'ring-2 ring-blue-600 ring-offset-2 ring-offset-slate-100 shadow-md'
+              : ''
+          } ${
+            isJustAdded && !reducedMotion ? 'animate-pulse' : ''
+          }`}
+        >
+          {/* Left pane: category-tinted bg + solid colored icon tile + bold label */}
+          <div
+            style={{ backgroundColor: isMuted ? (isDark ? '#1e293b' : '#f1f5f9') : tintBg }}
+            className="px-3 py-1.5 flex items-center gap-2 shrink-0"
+          >
+            <span
+              style={{
+                backgroundColor: isMuted ? (isDark ? '#475569' : '#94a3b8') : th.iconBg,
+              }}
+              className="w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0"
+            >
+              <BlockIcon type={block.type} className="w-3.5 h-3.5" />
+            </span>
+            <span
+              className={`text-[13px] font-bold tracking-tight ${
+                isMuted ? 'line-through' : ''
+              } ${isDark ? 'text-slate-100' : 'text-slate-900'}`}
+            >
+              {block.label}
+            </span>
+            {isMuted && (
+              <span
+                className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${
+                  isDark
+                    ? 'border-slate-600 bg-slate-800 text-slate-300'
+                    : 'border-slate-300 bg-slate-200/80 text-slate-600'
+                }`}
+              >
+                Muted
+              </span>
+            )}
+          </div>
+
+          {/* Right pane: pure white (or dark slate-900) separated by colored border + monospace summary */}
+          <div
+            style={{
+              borderLeftColor: isMuted
+                ? isDark
+                  ? '#475569'
+                  : '#94a3b8'
+                : borderColor,
+            }}
+            className={`px-3 py-1.5 border-l-2 flex items-center gap-2 shrink-0 ${
+              isDark ? 'bg-slate-900 text-slate-200' : 'bg-white text-slate-700'
+            }`}
+          >
+            <span
+              className={`text-[12px] font-mono ${
+                isMuted ? 'line-through opacity-75' : ''
+              }`}
+            >
+              {summary || meta.description}
+            </span>
+            {isCollapsed && hasBranches && (
+              <span
+                style={{ color: badgeText }}
+                className="text-[11px] font-mono font-semibold"
+              >
+                ({hiddenCount} hidden)
+              </span>
+            )}
+          </div>
+        </button>
+
+        {/* Contextual mobile/inline Edit button beside selected block */}
+        {isSelected && (
+          <button
+            type="button"
+            onClick={handleEdit}
+            className="ml-2 h-10 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+          >
+            <Pencil className="w-3.5 h-3.5" /> Edit
+          </button>
+        )}
+      </div>
+
+      {/* Expanded branches subtree */}
+      {hasBranches && !isCollapsed && block.branches && (
+        <div
+          className={`ml-8 pl-4 pt-2 pb-1 border-l-2 border-dotted flex flex-col gap-2.5 ${
+            isDark ? 'border-slate-600' : 'border-slate-400'
+          }`}
+        >
+          {block.branches.map((br) => {
+            const brCollapsed = collapsedIds.has(br.id);
+            const brCount = br.children.length;
+            return (
+              <div key={br.id} className="flex flex-col">
+                {/* Branch path header */}
+                <div className="flex items-center">
+                  <div
+                    className={`w-4 border-t-2 border-dotted shrink-0 ${
+                      isDark ? 'border-slate-600' : 'border-slate-400'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onToggleCollapse(br.id)}
+                    aria-label={brCollapsed ? `Expand ${br.label}` : `Collapse ${br.label}`}
+                    className={`w-7 h-7 mr-1.5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
+                      isDark
+                        ? 'border-amber-700/70 bg-amber-950/50 text-amber-300'
+                        : 'border-amber-400 bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {brCollapsed ? <Plus className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleCollapse(br.id)}
+                    className={`h-8 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                      isDark
+                        ? 'border-amber-700/60 bg-slate-900 text-amber-200'
+                        : 'border-amber-300 bg-amber-50/90 text-amber-900'
+                    }`}
+                  >
+                    <span>{br.label}</span>
+                    <span className="font-mono text-[11px] opacity-75">
+                      {brCollapsed ? `(${brCount} hidden)` : `(${brCount})`}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Branch children */}
+                {!brCollapsed && (
+                  <div
+                    className={`ml-7 pl-0 pt-2 border-l-2 border-dotted flex flex-col gap-2.5 ${
+                      isDark ? 'border-slate-600' : 'border-slate-400'
+                    }`}
+                  >
+                    {br.children.map((child, childIdx) => (
+                      <TreeBlockRow
+                        key={child.id}
+                        block={child}
+                        parentBranchId={br.id}
+                        index={childIdx}
+                        selectedId={selectedId}
+                        justAddedId={justAddedId}
+                        collapsedIds={collapsedIds}
+                        isDark={isDark}
+                        reducedMotion={reducedMotion}
+                        onSelect={onSelect}
+                        onToggleCollapse={onToggleCollapse}
+                        onOpenInsert={onOpenInsert}
+                        onOpenEdit={onOpenEdit}
+                      />
+                    ))}
+
+                    {/* Nested "+" slot at the end of this branch path */}
+                    <div className="flex items-center">
+                      <div
+                        className={`w-5 border-t-2 border-dotted shrink-0 ${
+                          isDark ? 'border-slate-600' : 'border-slate-400'
+                        }`}
+                      />
+                      <PlusSlot
+                        parentBranchId={br.id}
+                        index={br.children.length}
+                        isDark={isDark}
+                        onOpenInsert={onOpenInsert}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Keeps parentBranchId / index stable for memo comparison */}
+      <span className="hidden" data-slot={`${parentBranchId ?? 'root'}:${index}`} />
+    </div>
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Main FlowKitEditor Component                                               */
+/* -------------------------------------------------------------------------- */
+export function FlowKitEditor({
+  onSwitchClassic,
+}: {
+  onSwitchClassic?: () => void;
+}) {
+  const reducedMotion = usePrefersReducedMotion();
+
+  const [initial] = useState(() => loadInitialWorkflows());
+  const [workflows, setWorkflows] = useState<FlowWorkflow[]>(initial.workflows);
+  const [activeId, setActiveId] = useState<string>(initial.activeId);
+  const [theme, setTheme] = useState<'light' | 'dark'>(loadInitialTheme);
+  const isDark = theme === 'dark';
+
+  const activeWorkflow = useMemo(
+    () => workflows.find((w) => w.id === activeId) || workflows[0],
+    [workflows, activeId]
+  );
+
+  // Editing working copy of blocks for active workflow + undo/redo stack
+  const [blocks, setBlocks] = useState<FlowBlock[]>(activeWorkflow?.blocks || []);
+  const [past, setPast] = useState<FlowBlock[][]>([]);
+  const [future, setFuture] = useState<FlowBlock[][]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  // Selection / UI state
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [clipboard, setClipboard] = useState<FlowBlock | null>(null);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+
+  // Confirm states for destructive toolbar actions
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmBlank, setConfirmBlank] = useState(false);
+
+  // Sheets / Modals
+  const [insertSlot, setInsertSlot] = useState<InsertSlot | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const deleteTimerRef = useRef<number | null>(null);
+  const blankTimerRef = useRef<number | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+
+  // Persist theme
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  // Helper to commit a tree edit with undo history (max 20 states)
+  const commitBlocks = useCallback((next: FlowBlock[]) => {
+    setBlocks((prev) => {
+      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), prev]);
+      setFuture([]);
+      return next;
+    });
+    setDirty(true);
+    setConfirmDelete(false);
+    setConfirmBlank(false);
+  }, []);
+
+  // Save active workflow to localStorage
+  const handleSave = useCallback(() => {
+    const now = new Date().toISOString();
+    setWorkflows((prev) => {
+      const next = prev.map((w) =>
+        w.id === activeId ? { ...w, blocks, updatedAt: now } : w
+      );
+      try {
+        localStorage.setItem(STORAGE_WORKFLOWS_KEY, JSON.stringify(next));
+        localStorage.setItem(STORAGE_ACTIVE_KEY, activeId);
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+    setDirty(false);
+    setSavedFeedback(true);
+    if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setSavedFeedback(false), 1800);
+  }, [activeId, blocks]);
+
+  // Persist workflows metadata changes
+  const persistWorkflows = useCallback((nextList: FlowWorkflow[], nextActiveId: string) => {
+    setWorkflows(nextList);
+    setActiveId(nextActiveId);
+    try {
+      localStorage.setItem(STORAGE_WORKFLOWS_KEY, JSON.stringify(nextList));
+      localStorage.setItem(STORAGE_ACTIVE_KEY, nextActiveId);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const flashJustAdded = useCallback((id: string) => {
+    setJustAddedId(id);
+    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = window.setTimeout(() => setJustAddedId(null), 1200);
+  }, []);
+
+  // Undo / Redo
+  const handleUndo = useCallback(() => {
+    setPast((p) => {
+      if (p.length === 0) return p;
+      const previous = p[p.length - 1];
+      setBlocks((curr) => {
+        setFuture((f) => [curr, ...f].slice(0, MAX_HISTORY));
+        return previous;
+      });
+      setDirty(true);
+      return p.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setFuture((f) => {
+      if (f.length === 0) return f;
+      const next = f[0];
+      setBlocks((curr) => {
+        setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), curr]);
+        return next;
+      });
+      setDirty(true);
+      return f.slice(1);
+    });
+  }, []);
+
+  // Stable callbacks for memoized tree rows
+  const handleSelectBlock = useCallback((id: string) => {
+    setSelectedId(id);
+    setConfirmDelete(false);
+  }, []);
+
+  const handleToggleCollapse = useCallback((id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleOpenInsert = useCallback((parentBranchId: string | null, index: number) => {
+    setInsertSlot({ parentBranchId, index });
+  }, []);
+
+  const handleOpenEdit = useCallback((id: string) => {
+    setSelectedId(id);
+    setEditingId(id);
+  }, []);
+
+  // Toolbar Add button inserts after selected block (or at root end)
+  const handleToolbarAdd = useCallback(() => {
+    if (selectedId) {
+      const found = findBlock(blocks, selectedId);
+      if (found) {
+        setInsertSlot({ parentBranchId: found.parentBranchId, index: found.index + 1 });
+        return;
+      }
+    }
+    setInsertSlot({ parentBranchId: null, index: blocks.length });
+  }, [blocks, selectedId]);
+
+  const handlePickBlockType = useCallback(
+    (type: FlowBlockType) => {
+      if (!insertSlot) return;
+      const created = createBlock(type);
+      const next = insertBlockAt(blocks, insertSlot, created);
+      commitBlocks(next);
+      setSelectedId(created.id);
+      flashJustAdded(created.id);
+      setInsertSlot(null);
+      // Ensure Start node is expanded when adding beneath it
+      setCollapsedIds((prev) => {
+        if (!prev.has(START_NODE_ID)) return prev;
+        const n = new Set(prev);
+        n.delete(START_NODE_ID);
+        return n;
+      });
+    },
+    [blocks, commitBlocks, flashJustAdded, insertSlot]
+  );
+
+  // Move / Indent / Outdent
+  const selectedFound = useMemo(
+    () => (selectedId ? findBlock(blocks, selectedId) : null),
+    [blocks, selectedId]
+  );
+  const canIndent = useMemo(() => canIndentBlock(blocks, selectedId), [blocks, selectedId]);
+  const canOutdent = useMemo(() => canOutdentBlock(blocks, selectedId), [blocks, selectedId]);
+  const canMoveUp = Boolean(selectedFound && selectedFound.index > 0);
+  const canMoveDown = Boolean(
+    selectedFound && selectedFound.index < selectedFound.list.length - 1
+  );
+  const anyBranches = useMemo(() => hasAnyBranches(blocks), [blocks]);
+
+  const handleIndent = useCallback(() => {
+    if (!selectedId || !canIndent) return;
+    commitBlocks(indentBlockIntoPrevBranch(blocks, selectedId));
+  }, [blocks, canIndent, commitBlocks, selectedId]);
+
+  const handleOutdent = useCallback(() => {
+    if (!selectedId || !canOutdent) return;
+    commitBlocks(outdentBlockFromBranch(blocks, selectedId));
+  }, [blocks, canOutdent, commitBlocks, selectedId]);
+
+  const handleMoveUp = useCallback(() => {
+    if (!selectedId || !canMoveUp) return;
+    commitBlocks(moveBlockSibling(blocks, selectedId, -1));
+  }, [blocks, canMoveUp, commitBlocks, selectedId]);
+
+  const handleMoveDown = useCallback(() => {
+    if (!selectedId || !canMoveDown) return;
+    commitBlocks(moveBlockSibling(blocks, selectedId, 1));
+  }, [blocks, canMoveDown, commitBlocks, selectedId]);
+
+  const handleCopy = useCallback(() => {
+    if (!selectedFound) return;
+    setClipboard(cloneBlockWithNewIds(selectedFound.block));
+  }, [selectedFound]);
+
+  const handlePaste = useCallback(() => {
+    if (!clipboard) return;
+    const copy = cloneBlockWithNewIds(clipboard);
+    const slot: InsertSlot = selectedFound
+      ? { parentBranchId: selectedFound.parentBranchId, index: selectedFound.index + 1 }
+      : { parentBranchId: null, index: blocks.length };
+    commitBlocks(insertBlockAt(blocks, slot, copy));
+    setSelectedId(copy.id);
+    flashJustAdded(copy.id);
+  }, [blocks, clipboard, commitBlocks, flashJustAdded, selectedFound]);
+
+  const handleToggleMute = useCallback(() => {
+    if (!selectedId) return;
+    commitBlocks(
+      updateBlockById(blocks, selectedId, (b) => ({ ...b, muted: !b.muted }))
+    );
+  }, [blocks, commitBlocks, selectedId]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!selectedId) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      if (deleteTimerRef.current) window.clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = window.setTimeout(() => setConfirmDelete(false), 3200);
+      return;
+    }
+    commitBlocks(deleteBlockById(blocks, selectedId));
+    setSelectedId(null);
+    setConfirmDelete(false);
+  }, [blocks, commitBlocks, confirmDelete, selectedId]);
+
+  const foldableIds = useMemo(() => collectFoldableIds(blocks), [blocks]);
+  const allFolded = useMemo(
+    () => foldableIds.length > 0 && foldableIds.every((id) => collapsedIds.has(id)),
+    [collapsedIds, foldableIds]
+  );
+
+  const handleToggleFoldAll = useCallback(() => {
+    setCollapsedIds((prev) => {
+      if (allFolded) return new Set();
+      return new Set([...prev, ...foldableIds]);
+    });
+  }, [allFolded, foldableIds]);
+
+  const handleBlankConfirm = useCallback(() => {
+    if (!confirmBlank) {
+      setConfirmBlank(true);
+      if (blankTimerRef.current) window.clearTimeout(blankTimerRef.current);
+      blankTimerRef.current = window.setTimeout(() => setConfirmBlank(false), 3200);
+      return;
+    }
+    commitBlocks([]);
+    setSelectedId(null);
+    setCollapsedIds(new Set());
+    setConfirmBlank(false);
+  }, [commitBlocks, confirmBlank]);
+
+  // Save/delete from inspector dialog
+  const editingFound = useMemo(
+    () => (editingId ? findBlock(blocks, editingId) : null),
+    [blocks, editingId]
+  );
+  const editingUpstreamVars = useMemo(
+    () => (editingId ? collectUpstreamVariables(blocks, editingId) : []),
+    [blocks, editingId]
+  );
+
+  const handleSaveEditedBlock = useCallback(
+    (updated: FlowBlock) => {
+      commitBlocks(updateBlockById(blocks, updated.id, () => updated));
+      setEditingId(null);
+    },
+    [blocks, commitBlocks]
+  );
+
+  const handleDeleteFromInspector = useCallback(
+    (id: string) => {
+      commitBlocks(deleteBlockById(blocks, id));
+      if (selectedId === id) setSelectedId(null);
+      setEditingId(null);
+    },
+    [blocks, commitBlocks, selectedId]
+  );
+
+  // Workflows Manager actions
+  const switchToWorkflow = useCallback(
+    (wf: FlowWorkflow) => {
+      setActiveId(wf.id);
+      setBlocks(wf.blocks);
+      setPast([]);
+      setFuture([]);
+      setDirty(false);
+      setSelectedId(null);
+      setCollapsedIds(new Set());
+      setManagerOpen(false);
+      try {
+        localStorage.setItem(STORAGE_ACTIVE_KEY, wf.id);
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
+
+  const handleCreateBlankWorkflow = useCallback(
+    (name: string) => {
+      const wf = buildBlankWorkflow(name);
+      const next = [wf, ...workflows];
+      persistWorkflows(next, wf.id);
+      setBlocks([]);
+      setPast([]);
+      setFuture([]);
+      setDirty(false);
+      setSelectedId(null);
+      setCollapsedIds(new Set());
+      setManagerOpen(false);
+    },
+    [persistWorkflows, workflows]
+  );
+
+  const handleLoadTemplate = useCallback(
+    (tpl: FlowWorkflow) => {
+      const fresh: FlowWorkflow = {
+        ...tpl,
+        id: buildBlankWorkflow().id,
+        updatedAt: new Date().toISOString(),
+        blocks: tpl.blocks.map(cloneBlockWithNewIds),
+      };
+      const next = [fresh, ...workflows];
+      persistWorkflows(next, fresh.id);
+      setBlocks(fresh.blocks);
+      setPast([]);
+      setFuture([]);
+      setDirty(false);
+      setSelectedId(null);
+      setCollapsedIds(new Set());
+      setManagerOpen(false);
+    },
+    [persistWorkflows, workflows]
+  );
+
+  const handleRenameOrTrigger = useCallback(
+    (id: string, name: string, trigger: string) => {
+      const next = workflows.map((w) =>
+        w.id === id ? { ...w, name, trigger, updatedAt: new Date().toISOString() } : w
+      );
+      persistWorkflows(next, activeId);
+    },
+    [activeId, persistWorkflows, workflows]
+  );
+
+  const handleDeleteWorkflow = useCallback(
+    (id: string) => {
+      if (workflows.length <= 1) return;
+      const next = workflows.filter((w) => w.id !== id);
+      const nextActive = id === activeId ? next[0] : next.find((w) => w.id === activeId) || next[0];
+      persistWorkflows(next, nextActive.id);
+      if (id === activeId) {
+        setBlocks(nextActive.blocks);
+        setPast([]);
+        setFuture([]);
+        setDirty(false);
+        setSelectedId(null);
+      }
+    },
+    [activeId, persistWorkflows, workflows]
+  );
+
+  const handleExportJson = useCallback(() => {
+    const payload: FlowWorkflow = {
+      ...activeWorkflow,
+      blocks,
+      updatedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(activeWorkflow.name || 'workflow').toLowerCase().replace(/[^a-z0-9]+/g, '_')}.flowkit.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [activeWorkflow, blocks]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSave();
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (previewOpen) setPreviewOpen(false);
+        else if (editingId) setEditingId(null);
+        else if (insertSlot) setInsertSlot(null);
+        else if (managerOpen) setManagerOpen(false);
+        else setSelectedId(null);
+        return;
+      }
+
+      if (isInput || previewOpen || editingId || insertSlot || managerOpen) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingId, handleRedo, handleSave, handleUndo, insertSlot, managerOpen, previewOpen]);
+
+  // Cleanup timers
+  useEffect(() => {
+    return () => {
+      if (deleteTimerRef.current) window.clearTimeout(deleteTimerRef.current);
+      if (blankTimerRef.current) window.clearTimeout(blankTimerRef.current);
+      if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
+      if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
+
+  const startCollapsed = collapsedIds.has(START_NODE_ID);
+  const totalBlockCount = useMemo(() => countAllBlocks(blocks), [blocks]);
+
+  const previewWorkflowObj = useMemo<FlowWorkflow>(
+    () => ({ ...activeWorkflow, blocks }),
+    [activeWorkflow, blocks]
+  );
+
+  const actionBtnBase = `snap-start h-[42px] px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed`;
+  const actionBtnNeutral = isDark
+    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
+
+  return (
+    <div
+      className={`flex flex-col rounded-2xl border overflow-hidden min-h-[72vh] ${
+        isDark
+          ? 'bg-slate-950 border-slate-800 text-slate-100'
+          : 'bg-slate-100 border-slate-200 text-slate-900'
+      }`}
+    >
+      {/* TopBar (h-14, sticky) */}
+      <header
+        className={`sticky top-0 z-20 h-14 px-2.5 sm:px-4 border-b flex items-center justify-between gap-2 ${
+          isDark
+            ? 'bg-slate-900/95 border-slate-800'
+            : 'bg-white/95 border-slate-200'
+        } backdrop-blur`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="hidden sm:inline text-[14px] font-extrabold tracking-tight text-amber-500 shrink-0">
+            FlowKit /
+          </span>
+          <button
+            type="button"
+            onClick={() => setManagerOpen(true)}
+            className={`h-10 px-2.5 rounded-xl border text-[13.5px] font-bold inline-flex items-center gap-1.5 max-w-[190px] sm:max-w-[280px] cursor-pointer ${
+              isDark
+                ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                : 'border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100'
+            }`}
+            title="Switch workflow or load template"
+          >
+            <span className="truncate">
+              {activeWorkflow.name}
+              {dirty ? ' *' : ''}
+            </span>
+            <ChevronDown className="w-4 h-4 shrink-0 opacity-70" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Contextual Edit button ONLY when a block is selected */}
+          {selectedId && (
+            <button
+              type="button"
+              onClick={() => setEditingId(selectedId)}
+              className={`h-10 px-3 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                isDark
+                  ? 'border-blue-500/70 bg-blue-950/60 text-blue-200 hover:bg-blue-900/60'
+                  : 'border-blue-500 bg-blue-50 text-blue-700 hover:bg-blue-100'
+              }`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline">Edit</span>
+            </button>
+          )}
+
+          {/* Theme toggle */}
+          <button
+            type="button"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={isDark ? 'Light theme' : 'Dark theme'}
+            className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer ${
+              isDark
+                ? 'border-slate-700 bg-slate-800 text-amber-300 hover:bg-slate-700'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          {/* Save */}
+          <button
+            type="button"
+            onClick={handleSave}
+            className={`h-10 px-3 rounded-xl border text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              savedFeedback
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : isDark
+                  ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
+            }`}
+          >
+            {savedFeedback ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+            <span className="hidden sm:inline">{savedFeedback ? 'Saved' : 'Save'}</span>
+          </button>
+
+          {/* Primary Preview */}
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            className="h-10 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+          >
+            <Play className="w-4 h-4 fill-current" />
+            <span>Preview</span>
+          </button>
+        </div>
+      </header>
+
+      {/* SnapActionBar (sticky right below TopBar, horizontal scroll, hidden scrollbar) */}
+      <div
+        className={`sticky top-14 z-10 px-2.5 sm:px-4 py-2 border-b overflow-x-auto snap-x snap-mandatory flex items-center gap-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+          isDark
+            ? 'bg-slate-900/90 border-slate-800'
+            : 'bg-slate-50/95 border-slate-200'
+        } backdrop-blur`}
+      >
+        <button
+          type="button"
+          onClick={handleToolbarAdd}
+          className="snap-start h-[42px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 border border-blue-600 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+        >
+          <Plus className="w-4 h-4" /> Add
+        </button>
+
+        <button
+          type="button"
+          onClick={handleUndo}
+          disabled={past.length === 0}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          title="Undo (Ctrl+Z)"
+        >
+          <Undo2 className="w-4 h-4" /> Undo
+        </button>
+
+        <button
+          type="button"
+          onClick={handleRedo}
+          disabled={future.length === 0}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          title="Redo (Ctrl+Shift+Z)"
+        >
+          <Redo2 className="w-4 h-4" /> Redo
+        </button>
+
+        <button
+          type="button"
+          onClick={handleIndent}
+          disabled={!canIndent}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          title="Move into previous branching block"
+        >
+          <Indent className="w-4 h-4" /> Indent
+        </button>
+
+        <button
+          type="button"
+          onClick={handleOutdent}
+          disabled={!canOutdent}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+          title="Promote out of current branch"
+        >
+          <Outdent className="w-4 h-4" /> Outdent
+        </button>
+
+        <button
+          type="button"
+          onClick={handleMoveUp}
+          disabled={!canMoveUp}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+        >
+          <ArrowUp className="w-4 h-4" /> Up
+        </button>
+
+        <button
+          type="button"
+          onClick={handleMoveDown}
+          disabled={!canMoveDown}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+        >
+          <ArrowDown className="w-4 h-4" /> Down
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectedId && setEditingId(selectedId)}
+          disabled={!selectedId}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+        >
+          <Pencil className="w-4 h-4" /> Edit
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCopy}
+          disabled={!selectedId}
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+        >
+          <Copy className="w-4 h-4" /> Copy
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePaste}
+          disabled={!clipboard}
+          className={`${actionBtnBase} ${
+            clipboard
+              ? 'border-blue-500 bg-blue-600/15 text-blue-600 dark:text-blue-300 hover:bg-blue-600/25'
+              : actionBtnNeutral
+          }`}
+        >
+          <ClipboardPaste className="w-4 h-4" /> Paste
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          disabled={!selectedId}
+          className={`${actionBtnBase} ${
+            selectedFound?.block.muted
+              ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+              : actionBtnNeutral
+          }`}
+        >
+          {selectedFound?.block.muted ? (
+            <>
+              <Volume2 className="w-4 h-4" /> Enable
+            </>
+          ) : (
+            <>
+              <VolumeX className="w-4 h-4" /> Mute
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleDeleteSelected}
+          disabled={!selectedId}
+          className={`${actionBtnBase} ${
+            confirmDelete
+              ? 'border-red-600 bg-red-600 text-white'
+              : isDark
+                ? 'border-red-900/70 bg-slate-800 text-red-400 hover:bg-red-950/40'
+                : 'border-red-200 bg-white text-red-600 hover:bg-red-50'
+          }`}
+        >
+          <Trash2 className="w-4 h-4" /> {confirmDelete ? 'Confirm' : 'Delete'}
+        </button>
+
+        {anyBranches && (
+          <button
+            type="button"
+            onClick={handleToggleFoldAll}
+            className={`${actionBtnBase} ${actionBtnNeutral}`}
+          >
+            {allFolded ? (
+              <>
+                <UnfoldVertical className="w-4 h-4" /> Expand all
+              </>
+            ) : (
+              <>
+                <FoldVertical className="w-4 h-4" /> Fold all
+              </>
+            )}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={handleBlankConfirm}
+          className={`${actionBtnBase} ${
+            confirmBlank
+              ? 'border-amber-600 bg-amber-500 text-white'
+              : actionBtnNeutral
+          }`}
+          title="Clear workflow back to Start only"
+        >
+          <Eraser className="w-4 h-4" /> {confirmBlank ? 'Clear?' : 'Blank'}
+        </button>
+      </div>
+
+      {/* Drafting Dot-Grid Canvas (smooth horizontal scrolling) */}
+      <div
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setSelectedId(null);
+        }}
+        style={{
+          backgroundImage: isDark
+            ? 'radial-gradient(rgba(148,163,184,0.22) 1.2px, transparent 1.2px)'
+            : 'radial-gradient(rgba(100,116,139,0.28) 1.2px, transparent 1.2px)',
+          backgroundSize: '20px 20px',
+        }}
+        className="flex-1 overflow-auto p-5 sm:p-8"
+      >
+        <div className="inline-flex flex-col items-start min-w-max pb-20">
+          {/* High-contrast amber Start root node */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleToggleCollapse(START_NODE_ID)}
+              aria-label={startCollapsed ? 'Expand Start flow' : 'Collapse Start flow'}
+              className={`w-8 h-8 rounded-lg border-2 flex items-center justify-center shrink-0 cursor-pointer ${
+                isDark
+                  ? 'border-amber-500/80 bg-slate-900 text-amber-300 hover:bg-slate-800'
+                  : 'border-amber-600 bg-white text-amber-700 hover:bg-amber-50'
+              }`}
+            >
+              {startCollapsed ? <Plus className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
+            </button>
+
+            <div className="h-[46px] px-4 rounded-xl bg-amber-500 border-2 border-amber-600 text-slate-950 shadow-md flex items-center gap-2.5 shrink-0">
+              <span className="w-7 h-7 rounded-lg bg-slate-950 text-amber-400 flex items-center justify-center shrink-0">
+                <Play className="w-3.5 h-3.5 fill-current" />
+              </span>
+              <span className="text-[14px] font-extrabold tracking-tight">Start</span>
+              <span className="text-[11.5px] font-mono font-semibold bg-amber-400/80 px-2 py-0.5 rounded-md">
+                {activeWorkflow.trigger}
+              </span>
+              {startCollapsed && totalBlockCount > 0 && (
+                <span className="text-[11.5px] font-mono font-bold">
+                  ({totalBlockCount} hidden)
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Root dotted vertical connector line + children + final "+" slot */}
+          {!startCollapsed && (
+            <div
+              className={`ml-4 pl-0 pt-3 border-l-2 border-dotted flex flex-col gap-3 ${
+                isDark ? 'border-slate-600' : 'border-slate-400'
+              }`}
+            >
+              {blocks.map((blk, idx) => (
+                <TreeBlockRow
+                  key={blk.id}
+                  block={blk}
+                  parentBranchId={null}
+                  index={idx}
+                  selectedId={selectedId}
+                  justAddedId={justAddedId}
+                  collapsedIds={collapsedIds}
+                  isDark={isDark}
+                  reducedMotion={reducedMotion}
+                  onSelect={handleSelectBlock}
+                  onToggleCollapse={handleToggleCollapse}
+                  onOpenInsert={handleOpenInsert}
+                  onOpenEdit={handleOpenEdit}
+                />
+              ))}
+
+              {/* Single icon-only square "+" button beneath the last block */}
+              <div className="flex items-center">
+                <div
+                  className={`w-5 border-t-2 border-dotted shrink-0 ${
+                    isDark ? 'border-slate-600' : 'border-slate-400'
+                  }`}
+                />
+                <PlusSlot
+                  parentBranchId={null}
+                  index={blocks.length}
+                  isDark={isDark}
+                  onOpenInsert={handleOpenInsert}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Component selector sheet */}
+      {insertSlot && (
+        <QuickInsertSheet
+          isDark={isDark}
+          onClose={() => setInsertSlot(null)}
+          onPick={handlePickBlockType}
+        />
+      )}
+
+      {/* Block settings dialog (ALWAYS bottom sheet mobile, centered modal sm+) */}
+      {editingFound && (
+        <NodeInspectorSheet
+          block={editingFound.block}
+          upstreamVars={editingUpstreamVars}
+          isDark={isDark}
+          onClose={() => setEditingId(null)}
+          onSave={handleSaveEditedBlock}
+          onDelete={handleDeleteFromInspector}
+        />
+      )}
+
+      {/* Workflows & templates manager modal */}
+      {managerOpen && (
+        <WorkflowsManagerModal
+          workflows={workflows}
+          activeId={activeId}
+          isDark={isDark}
+          onClose={() => setManagerOpen(false)}
+          onSelect={(id) => {
+            const found = workflows.find((w) => w.id === id);
+            if (found) switchToWorkflow(found);
+          }}
+          onCreateBlank={handleCreateBlankWorkflow}
+          onLoadTemplate={handleLoadTemplate}
+          onRenameOrTrigger={handleRenameOrTrigger}
+          onDelete={handleDeleteWorkflow}
+          onExportJson={handleExportJson}
+          onSwitchClassic={
+            onSwitchClassic
+              ? () => {
+                  setManagerOpen(false);
+                  onSwitchClassic();
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {/* Interactive step-by-step preview runner */}
+      {previewOpen && (
+        <PreviewRunnerModal
+          workflow={previewWorkflowObj}
+          isDark={isDark}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

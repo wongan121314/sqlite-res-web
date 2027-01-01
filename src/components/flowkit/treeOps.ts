@@ -1,0 +1,302 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { FlowBlock, FlowBranch, fkUid } from './types';
+
+export interface InsertSlot {
+  parentBranchId: string | null; // null = root list under Start
+  index: number;
+}
+
+export interface FoundBlock {
+  block: FlowBlock;
+  list: FlowBlock[];
+  index: number;
+  parentBranchId: string | null;
+}
+
+export function cloneBlockWithNewIds(block: FlowBlock): FlowBlock {
+  return {
+    ...block,
+    id: fkUid('blk'),
+    config: { ...block.config },
+    branches: block.branches?.map((br) => ({
+      ...br,
+      id: fkUid('br'),
+      children: br.children.map(cloneBlockWithNewIds),
+    })),
+  };
+}
+
+export function countDescendants(block: FlowBlock): number {
+  if (!block.branches) return 0;
+  let total = 0;
+  for (const br of block.branches) {
+    total += br.children.length;
+    for (const ch of br.children) {
+      total += countDescendants(ch);
+    }
+  }
+  return total;
+}
+
+export function countAllBlocks(blocks: FlowBlock[]): number {
+  let total = 0;
+  for (const b of blocks) {
+    total += 1 + countDescendants(b);
+  }
+  return total;
+}
+
+export function findBlock(
+  blocks: FlowBlock[],
+  targetId: string,
+  parentBranchId: string | null = null
+): FoundBlock | null {
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b.id === targetId) {
+      return { block: b, list: blocks, index: i, parentBranchId };
+    }
+    if (b.branches) {
+      for (const br of b.branches) {
+        const hit = findBlock(br.children, targetId, br.id);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+export function mapBranchList(
+  blocks: FlowBlock[],
+  targetBranchId: string | null,
+  fn: (list: FlowBlock[]) => FlowBlock[]
+): FlowBlock[] {
+  if (targetBranchId === null) {
+    return fn(blocks);
+  }
+  return blocks.map((b) => {
+    if (!b.branches) return b;
+    let changed = false;
+    const nextBranches = b.branches.map((br) => {
+      if (br.id === targetBranchId) {
+        changed = true;
+        return { ...br, children: fn(br.children) };
+      }
+      const nextChildren = mapBranchList(br.children, targetBranchId, fn);
+      if (nextChildren !== br.children) {
+        changed = true;
+        return { ...br, children: nextChildren };
+      }
+      return br;
+    });
+    return changed ? { ...b, branches: nextBranches } : b;
+  });
+}
+
+export function insertBlockAt(
+  blocks: FlowBlock[],
+  slot: InsertSlot,
+  newBlock: FlowBlock
+): FlowBlock[] {
+  return mapBranchList(blocks, slot.parentBranchId, (list) => {
+    const next = [...list];
+    const safeIdx = Math.max(0, Math.min(slot.index, next.length));
+    next.splice(safeIdx, 0, newBlock);
+    return next;
+  });
+}
+
+export function updateBlockById(
+  blocks: FlowBlock[],
+  targetId: string,
+  updater: (b: FlowBlock) => FlowBlock
+): FlowBlock[] {
+  return blocks.map((b) => {
+    if (b.id === targetId) return updater(b);
+    if (!b.branches) return b;
+    let changed = false;
+    const nextBranches = b.branches.map((br) => {
+      const nextChildren = updateBlockById(br.children, targetId, updater);
+      if (nextChildren !== br.children) {
+        changed = true;
+        return { ...br, children: nextChildren };
+      }
+      return br;
+    });
+    return changed ? { ...b, branches: nextBranches } : b;
+  });
+}
+
+export function deleteBlockById(blocks: FlowBlock[], targetId: string): FlowBlock[] {
+  const next: FlowBlock[] = [];
+  let changed = false;
+  for (const b of blocks) {
+    if (b.id === targetId) {
+      changed = true;
+      continue;
+    }
+    if (b.branches) {
+      let brChanged = false;
+      const nextBranches = b.branches.map((br) => {
+        const nextChildren = deleteBlockById(br.children, targetId);
+        if (nextChildren !== br.children) {
+          brChanged = true;
+          return { ...br, children: nextChildren };
+        }
+        return br;
+      });
+      if (brChanged) {
+        changed = true;
+        next.push({ ...b, branches: nextBranches });
+        continue;
+      }
+    }
+    next.push(b);
+  }
+  return changed ? next : blocks;
+}
+
+export function moveBlockSibling(
+  blocks: FlowBlock[],
+  targetId: string,
+  dir: -1 | 1
+): FlowBlock[] {
+  const found = findBlock(blocks, targetId);
+  if (!found) return blocks;
+  const swapIdx = found.index + dir;
+  if (swapIdx < 0 || swapIdx >= found.list.length) return blocks;
+  return mapBranchList(blocks, found.parentBranchId, (list) => {
+    const next = [...list];
+    const [item] = next.splice(found.index, 1);
+    next.splice(swapIdx, 0, item);
+    return next;
+  });
+}
+
+export function indentBlockIntoPrevBranch(blocks: FlowBlock[], targetId: string): FlowBlock[] {
+  const found = findBlock(blocks, targetId);
+  if (!found || found.index <= 0) return blocks;
+  const prevSibling = found.list[found.index - 1];
+  if (!prevSibling?.branches || prevSibling.branches.length === 0) return blocks;
+  const targetBranch = prevSibling.branches[0];
+  const without = deleteBlockById(blocks, targetId);
+  return insertBlockAt(
+    without,
+    { parentBranchId: targetBranch.id, index: targetBranch.children.length },
+    found.block
+  );
+}
+
+function findParentContainer(
+  blocks: FlowBlock[],
+  branchId: string,
+  grandParentBranchId: string | null = null
+): { ownerBlock: FlowBlock; ownerList: FlowBlock[]; ownerIndex: number; grandParentBranchId: string | null } | null {
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b.branches) {
+      for (const br of b.branches) {
+        if (br.id === branchId) {
+          return { ownerBlock: b, ownerList: blocks, ownerIndex: i, grandParentBranchId };
+        }
+        const hit = findParentContainer(br.children, branchId, br.id);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+export function outdentBlockFromBranch(blocks: FlowBlock[], targetId: string): FlowBlock[] {
+  const found = findBlock(blocks, targetId);
+  if (!found || found.parentBranchId === null) return blocks;
+  const parent = findParentContainer(blocks, found.parentBranchId);
+  if (!parent) return blocks;
+  const without = deleteBlockById(blocks, targetId);
+  return insertBlockAt(
+    without,
+    { parentBranchId: parent.grandParentBranchId, index: parent.ownerIndex + 1 },
+    found.block
+  );
+}
+
+export function collectFoldableIds(blocks: FlowBlock[]): string[] {
+  const ids: string[] = [];
+  for (const b of blocks) {
+    if (b.branches && b.branches.length > 0) {
+      ids.push(b.id);
+      for (const br of b.branches) {
+        ids.push(br.id);
+        ids.push(...collectFoldableIds(br.children));
+      }
+    }
+  }
+  return ids;
+}
+
+export function collectUpstreamVariables(blocks: FlowBlock[], targetId: string): string[] {
+  const vars = new Set<string>();
+  const scanBlock = (b: FlowBlock) => {
+    const c = b.config || {};
+    if (b.type === 'user_input' && c.varName) vars.add(c.varName.trim());
+    if (b.type === 'set_variable' && c.varName) vars.add(c.varName.trim());
+    if (b.type === 'list_append' && c.listVar) vars.add(c.listVar.trim());
+    if (b.type === 'repeat_loop' && c.indexVar) vars.add(c.indexVar.trim());
+    if (c.saveAs) vars.add(c.saveAs.trim());
+  };
+
+  let stopped = false;
+  const walk = (list: FlowBlock[]) => {
+    for (const b of list) {
+      if (stopped) return;
+      if (b.id === targetId) {
+        stopped = true;
+        return;
+      }
+      scanBlock(b);
+      if (b.branches) {
+        for (const br of b.branches) {
+          walk(br.children);
+          if (stopped) return;
+        }
+      }
+    }
+  };
+  walk(blocks);
+  return Array.from(vars).filter(Boolean);
+}
+
+export function canIndentBlock(blocks: FlowBlock[], targetId: string | null): boolean {
+  if (!targetId) return false;
+  const found = findBlock(blocks, targetId);
+  if (!found || found.index <= 0) return false;
+  const prev = found.list[found.index - 1];
+  return Boolean(prev?.branches && prev.branches.length > 0);
+}
+
+export function canOutdentBlock(blocks: FlowBlock[], targetId: string | null): boolean {
+  if (!targetId) return false;
+  const found = findBlock(blocks, targetId);
+  return Boolean(found && found.parentBranchId !== null);
+}
+
+export function hasAnyBranches(blocks: FlowBlock[]): boolean {
+  return blocks.some((b) => Boolean(b.branches && b.branches.length > 0));
+}
+
+export function findBranchById(blocks: FlowBlock[], branchId: string): FlowBranch | null {
+  for (const b of blocks) {
+    if (b.branches) {
+      for (const br of b.branches) {
+        if (br.id === branchId) return br;
+        const hit = findBranchById(br.children, branchId);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
