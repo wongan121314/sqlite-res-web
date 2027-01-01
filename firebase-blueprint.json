@@ -35,6 +35,65 @@
       },
       "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
     },
+    "UserWorkflow": {
+      "title": "User Visual Workflow",
+      "description": "Cloud-synced visual automation workflow isolated strictly to the owning verified account.",
+      "type": "object",
+      "properties": {
+        "workflowId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "trigger": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded array (max 12) of short workflow tag strings."
+        },
+        "favorite": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "triggerConfigJson": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "blocksJson": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workflowId", "ownerUid", "name", "trigger", "blocksJson", "updatedAt"]
+    },
     "SharedLibrary": {
       "title": "Shared Library",
       "description": "Master definition and schema for a Fieldbase library shared with other accounts.",
@@ -579,6 +638,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user account profile readable and writable only by the owning user."
+    },
+    "/users/{userId}/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/UserWorkflow" },
+      "description": "Owner-only cloud-synced FlowKit visual workflows."
     },
     "/sharedLibraries/{libraryId}": {
       "schema": { "$ref": "#/entities/SharedLibrary" },

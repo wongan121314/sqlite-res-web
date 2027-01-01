@@ -130,6 +130,13 @@ import {
   executeAutomationAsync,
   runMatchingAutomations,
 } from './services/automationEngine';
+import {
+  LiveFlowCallbacks,
+  NotificationTarget,
+  runMatchingFlowWorkflows,
+  runScheduledFlowWorkflows,
+} from './components/flowkit/liveRuntime';
+import type { StartEventType } from './components/flowkit/types';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -543,12 +550,15 @@ export default function App() {
     saveLocalJson(STORAGE_KEYS.driveTombstones, next);
   }, []);
 
-  const showToast = useCallback((message: string) => {
+  const [toastTarget, setToastTarget] = useState<NotificationTarget | null>(null);
+  const showToast = useCallback((message: string, target?: NotificationTarget) => {
     setToast(message);
+    setToastTarget(target || null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 3200);
+      setToastTarget(null);
+    }, target ? 5200 : 3200);
   }, []);
 
   useEffect(() => {
@@ -3036,6 +3046,50 @@ export default function App() {
     };
   }, [showToast]);
 
+  const handleNavigateFlowTarget = useCallback(
+    (target: NotificationTarget) => {
+      if (target.libraryId) {
+        const lib = librariesRef.current.find(
+          (l) => l.id === target.libraryId || l.name.toLowerCase() === target.libraryId?.toLowerCase()
+        );
+        if (lib) {
+          setActiveLibraryId(lib.id);
+          setActiveView(lib.defaultView);
+          setActivePage('library');
+          if (target.recordId) {
+            setDrawerState({
+              libraryId: lib.id,
+              recordId: target.recordId,
+              isNew: false,
+            });
+          }
+          return;
+        }
+      }
+      if (target.screen) {
+        const sc = target.screen.trim().toLowerCase();
+        if (sc.includes('dashboard') || sc.includes('home')) setActivePage('home');
+        else if (sc.includes('setting') || sc.includes('workflow') || sc.includes('auto')) setActivePage('settings');
+        else if (sc.includes('assist') || sc.includes('ai')) setActivePage('assistant');
+        else if (sc.includes('about')) setActivePage('about');
+      }
+    },
+    []
+  );
+
+  const liveFlowCallbacks = useMemo<LiveFlowCallbacks>(() => {
+    const autoCbs = buildAutomationCallbacks();
+    return {
+      getLibraries: autoCbs.getLibraries,
+      getRecords: (libId) => recordsByLibraryRef.current[libId] || [],
+      createRecord: autoCbs.createRecord,
+      updateRecordField: autoCbs.updateRecordField,
+      deleteRecord: autoCbs.deleteRecord,
+      navigateTo: handleNavigateFlowTarget,
+      showToast: (msg, target) => showToast(msg, target),
+    };
+  }, [buildAutomationCallbacks, handleNavigateFlowTarget, showToast]);
+
   const fireAutomationEvent = useCallback(
     (event: AutomationEvent) => {
       try {
@@ -3043,8 +3097,49 @@ export default function App() {
       } catch {
         // never crash primary UI flows from user automations
       }
+      try {
+        const mappedEvent: StartEventType | null =
+          event.trigger === 'record_created'
+            ? 'record_created'
+            : event.trigger === 'record_updated'
+              ? 'record_updated'
+              : event.trigger === 'record_deleted'
+                ? 'record_deleted'
+                : event.trigger === 'app_opened'
+                  ? 'app_opened'
+                  : null;
+        if (mappedEvent) {
+          void runMatchingFlowWorkflows(
+            {
+              eventType: mappedEvent,
+              libraryId: event.libraryId,
+              record: event.record || null,
+              userEmail: fbUser?.email || undefined,
+            },
+            liveFlowCallbacks
+          );
+        }
+        if (event.trigger === 'record_updated' && event.changedKeys && event.changedKeys.length > 0) {
+          for (const fk of event.changedKeys) {
+            void runMatchingFlowWorkflows(
+              {
+                eventType: 'field_changed',
+                libraryId: event.libraryId,
+                fieldKey: fk,
+                oldValue: event.prevRecord?.[fk],
+                value: event.record?.[fk],
+                record: event.record || null,
+                userEmail: fbUser?.email || undefined,
+              },
+              liveFlowCallbacks
+            );
+          }
+        }
+      } catch {
+        // never crash primary UI flows from FlowKit workflows
+      }
     },
-    [buildAutomationCallbacks]
+    [buildAutomationCallbacks, fbUser?.email, liveFlowCallbacks]
   );
 
   // Phone / browser Back button confirmation guard
@@ -3124,10 +3219,19 @@ export default function App() {
         if (dailyChanged) saveLocalJson(dailyKey, dailyMap);
         if (weeklyChanged) saveLocalJson(weeklyKey, weeklyMap);
         if (intervalChanged) saveLocalJson(intervalKey, intervalMap);
+        runScheduledFlowWorkflows(liveFlowCallbacks);
       } catch {
         // ignore schedule errors
       }
     };
+
+    const onReconnected = () => {
+      void runMatchingFlowWorkflows(
+        { eventType: 'online_reconnected', userEmail: fbUser?.email || undefined },
+        liveFlowCallbacks
+      );
+    };
+    window.addEventListener('online', onReconnected);
 
     if (!sessionAutomationsFiredRef.current) {
       sessionAutomationsFiredRef.current = true;
@@ -3137,8 +3241,11 @@ export default function App() {
       }, 600);
     }
     const intervalId = window.setInterval(runSchedules, 60_000);
-    return () => window.clearInterval(intervalId);
-  }, [isIdbHydrated, fireAutomationEvent, buildAutomationCallbacks]);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', onReconnected);
+    };
+  }, [isIdbHydrated, fireAutomationEvent, buildAutomationCallbacks, liveFlowCallbacks, fbUser?.email]);
 
   const handleCreateAutomation = useCallback(
     (auto: AutomationDef): { ok: boolean; error?: string } => {
@@ -5118,6 +5225,9 @@ export default function App() {
             onClearAutomationLogs={handleClearAutomationLogs}
             onSendToSharedChat={(libId, payload) => handleSendToSharedChat(payload, libId)}
             onSendToAiAssistant={(libId, payload) => handleSendToAiAssistant(payload, libId)}
+            fbUser={fbUser}
+            liveFlowCallbacks={liveFlowCallbacks}
+            onOpenRecord={handleNavigateFlowTarget}
           />
         )}
 
@@ -5189,6 +5299,7 @@ export default function App() {
           siblingIds={drawerRecords.map((r) => r.__id)}
           allLibraries={effectiveLibraries}
           allRecords={effectiveRecordsByLibrary}
+          liveFlowCallbacks={liveFlowCallbacks}
           onClose={() => {
             setDrawerHistory([]);
             setDrawerState(null);
@@ -5442,14 +5553,28 @@ export default function App() {
         </div>
       )}
 
-      {/* Transient toast notification */}
+      {/* Transient toast notification (clickable when linked to a record or screen) */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-[80] flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl text-[13px] font-medium text-[var(--text-primary)] print:hidden"
+          onClick={() => {
+            if (toastTarget) {
+              handleNavigateFlowTarget(toastTarget);
+              setToast(null);
+              setToastTarget(null);
+            }
+          }}
+          className={`fixed bottom-4 right-4 z-[80] flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-xl text-[13px] font-medium text-[var(--text-primary)] print:hidden ${
+            toastTarget ? 'cursor-pointer hover:border-[var(--accent)]' : ''
+          }`}
         >
           <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
           <span>{toast}</span>
+          {toastTarget && (
+            <span className="text-[11.5px] font-semibold text-[var(--accent)] ml-1">
+              Open →
+            </span>
+          )}
         </div>
       )}
 

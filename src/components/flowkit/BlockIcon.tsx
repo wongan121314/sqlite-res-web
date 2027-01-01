@@ -17,6 +17,8 @@ import {
   CornerDownRight,
   CornerUpLeft,
   Dice5,
+  FilePenLine,
+  FilePlus2,
   Fingerprint,
   GitBranch,
   Globe,
@@ -34,6 +36,7 @@ import {
   Regex,
   Repeat,
   Repeat2,
+  Search,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -41,9 +44,11 @@ import {
   Split,
   StickyNote,
   TextCursorInput,
+  Trash2,
   Type,
   Variable,
   Wand2,
+  Workflow,
 } from 'lucide-react';
 import { FlowBlockType } from './types';
 
@@ -76,6 +81,16 @@ export function BlockIcon({
       return <ClipboardCopy className={className} />;
     case 'emit_event':
       return <Radio className={className} />;
+    case 'db_create_record':
+      return <FilePlus2 className={className} />;
+    case 'db_update_record':
+      return <FilePenLine className={className} />;
+    case 'db_delete_record':
+      return <Trash2 className={className} />;
+    case 'db_find_records':
+      return <Search className={className} />;
+    case 'call_workflow':
+      return <Workflow className={className} />;
     // Logic
     case 'if_else':
       return <GitBranch className={className} />;

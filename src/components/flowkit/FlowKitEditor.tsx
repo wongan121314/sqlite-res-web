@@ -12,12 +12,18 @@ import {
   Bell,
   BellOff,
   Check,
+  CheckSquare,
   ChevronDown,
+  ChevronUp,
   ClipboardPaste,
+  Cloud,
   Copy,
   Eraser,
   FoldVertical,
+  GitBranch,
+  History,
   Indent,
+  Loader2,
   Minus,
   Moon,
   Outdent,
@@ -25,7 +31,9 @@ import {
   Play,
   Plus,
   Redo2,
+  RotateCcw,
   Save,
+  Search,
   Sun,
   Trash2,
   Undo2,
@@ -34,13 +42,17 @@ import {
   VolumeX,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
-import type { LibraryDef } from '../../types/database';
+import type { User } from 'firebase/auth';
+import type { AutomationDef, LibraryDef, RecordRow } from '../../types/database';
 import {
   BLOCK_META_MAP,
   CATEGORY_THEMES,
   FlowBlock,
   FlowBlockType,
+  FlowNoteColor,
   FlowWorkflow,
   StartTriggerConfig,
   buildBlankWorkflow,
@@ -66,7 +78,9 @@ import {
   insertBlockAt,
   moveBlockSibling,
   outdentBlockFromBranch,
+  searchBlockIds,
   updateBlockById,
+  wrapBlocksInContainer,
 } from './treeOps';
 import { BlockIcon } from './BlockIcon';
 import {
@@ -75,6 +89,16 @@ import {
   QuickInsertSheet,
   WorkflowsManagerModal,
 } from './FlowKitSheets';
+import {
+  AuthVaultModal,
+  ClassicImportModal,
+  ImportJsonModal,
+  QuietHoursModal,
+  RunHistoryModal,
+  SnapshotsModal,
+  WrapBlockModal,
+  WrapContainerType,
+} from './FlowKitExtras';
 import { StartTriggerSheet } from './StartTriggerSheet';
 import { WorkflowsHomeList } from './WorkflowsHomeList';
 import {
@@ -82,9 +106,30 @@ import {
   getNotificationPermission,
   requestBrowserNotificationPermission,
 } from './notifications';
+import {
+  STORAGE_ACTIVE_KEY,
+  STORAGE_WORKFLOWS_KEY,
+  VaultSecret,
+  WorkflowSnapshot,
+  deleteWorkflowFromCloud,
+  loadVaultSecrets,
+  mergeCloudAndLocalWorkflows,
+  pullWorkflowsFromCloud,
+  pushWorkflowToCloud,
+  saveStoredWorkflows,
+  saveWorkflowSnapshot,
+} from './storage';
+import { BlockValidationIssue, validateWorkflowBlocks } from './validation';
+import type { LiveFlowCallbacks, NotificationTarget } from './liveRuntime';
 
-const STORAGE_WORKFLOWS_KEY = 'fb_v2_flowkit_workflows_v1';
-const STORAGE_ACTIVE_KEY = 'fb_v2_flowkit_active_v1';
+const NOTE_BADGE_STYLES: Record<FlowNoteColor, { light: string; dark: string }> = {
+  amber: { light: 'bg-amber-100/90 border-amber-300 text-amber-900', dark: 'bg-amber-950/60 border-amber-700/80 text-amber-200' },
+  blue: { light: 'bg-blue-100/90 border-blue-300 text-blue-900', dark: 'bg-blue-950/60 border-blue-700/80 text-blue-200' },
+  emerald: { light: 'bg-emerald-100/90 border-emerald-300 text-emerald-900', dark: 'bg-emerald-950/60 border-emerald-700/80 text-emerald-200' },
+  rose: { light: 'bg-rose-100/90 border-rose-300 text-rose-900', dark: 'bg-rose-950/60 border-rose-700/80 text-rose-200' },
+  violet: { light: 'bg-violet-100/90 border-violet-300 text-violet-900', dark: 'bg-violet-950/60 border-violet-700/80 text-violet-200' },
+};
+
 const STORAGE_THEME_KEY = 'fb_v2_flowkit_theme_v1';
 const MAX_HISTORY = 20;
 const START_NODE_ID = '__flowkit_start__';
@@ -180,7 +225,12 @@ interface TreeBlockRowProps {
   parentBranchId: string | null;
   index: number;
   selectedId: string | null;
+  multiSelectedIds: ReadonlySet<string>;
   justAddedId: string | null;
+  activeDebugBlockId: string | null;
+  searchHitId: string | null;
+  searchMatches: ReadonlySet<string>;
+  validationMap: Record<string, BlockValidationIssue[]>;
   collapsedIds: ReadonlySet<string>;
   isDark: boolean;
   reducedMotion: boolean;
@@ -195,7 +245,12 @@ const TreeBlockRow = memo(function TreeBlockRow({
   parentBranchId,
   index,
   selectedId,
+  multiSelectedIds,
   justAddedId,
+  activeDebugBlockId,
+  searchHitId,
+  searchMatches,
+  validationMap,
   collapsedIds,
   isDark,
   reducedMotion,
@@ -206,8 +261,13 @@ const TreeBlockRow = memo(function TreeBlockRow({
 }: TreeBlockRowProps) {
   const meta = BLOCK_META_MAP[block.type];
   const th = CATEGORY_THEMES[meta.category];
-  const isSelected = selectedId === block.id;
+  const isSelected = selectedId === block.id || multiSelectedIds.has(block.id);
   const isJustAdded = justAddedId === block.id;
+  const isDebugging = activeDebugBlockId === block.id;
+  const isSearchFocus = searchHitId === block.id;
+  const isSearchMatch = searchMatches.has(block.id);
+  const issues = validationMap[block.id] || [];
+  const hasError = issues.some((i) => i.severity === 'error');
   const isMuted = Boolean(block.muted);
   const hasBranches = Boolean(block.branches && block.branches.length > 0);
   const isCollapsed = collapsedIds.has(block.id);
@@ -216,18 +276,19 @@ const TreeBlockRow = memo(function TreeBlockRow({
   const tintBg = isDark ? th.tintBgDark : th.tintBgLight;
   const badgeText = isDark ? th.badgeTextDark : th.badgeTextLight;
   const hiddenCount = isCollapsed && hasBranches ? countDescendants(block) : 0;
+  const notePalette = NOTE_BADGE_STYLES[block.noteColor || 'amber'];
 
   const rowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (isJustAdded && rowRef.current) {
+    if ((isJustAdded || isDebugging || isSearchFocus) && rowRef.current) {
       rowRef.current.scrollIntoView({
         behavior: reducedMotion ? 'auto' : 'smooth',
         block: 'nearest',
         inline: 'nearest',
       });
     }
-  }, [isJustAdded, reducedMotion]);
+  }, [isJustAdded, isDebugging, isSearchFocus, reducedMotion]);
 
   const handleSelect = useCallback(() => {
     onSelect(block.id);
@@ -290,11 +351,17 @@ const TreeBlockRow = memo(function TreeBlockRow({
           className={`group flex items-stretch rounded-xl border-2 text-left overflow-hidden min-h-[40px] sm:min-h-[44px] max-w-none whitespace-nowrap shrink-0 cursor-pointer transition-shadow ${
             isMuted ? 'border-dashed opacity-65' : 'shadow-sm'
           } ${
-            isSelected
-              ? isDark
-                ? 'ring-2 ring-blue-400 ring-offset-2 ring-offset-slate-950 shadow-md'
-                : 'ring-2 ring-blue-600 ring-offset-2 ring-offset-slate-100 shadow-md'
-              : ''
+            isDebugging
+              ? 'ring-4 ring-emerald-400 ring-offset-2 ring-offset-slate-950 shadow-lg'
+              : isSearchFocus
+                ? 'ring-4 ring-amber-400 ring-offset-2 ring-offset-slate-950 shadow-lg'
+                : isSearchMatch
+                  ? 'ring-2 ring-amber-400/70'
+                  : isSelected
+                    ? isDark
+                      ? 'ring-2 ring-blue-400 ring-offset-2 ring-offset-slate-950 shadow-md'
+                      : 'ring-2 ring-blue-600 ring-offset-2 ring-offset-slate-100 shadow-md'
+                    : ''
           } ${
             isJustAdded && !reducedMotion ? 'animate-pulse' : ''
           }`}
@@ -363,8 +430,25 @@ const TreeBlockRow = memo(function TreeBlockRow({
           </div>
         </button>
 
+        {/* Validation warning/error badge */}
+        {issues.length > 0 && (
+          <button
+            type="button"
+            onClick={handleEdit}
+            title={issues.map((i) => i.message).join(' • ')}
+            aria-label={issues[0].message}
+            className={`ml-1.5 w-6 h-6 sm:w-7 sm:h-7 rounded-full border text-[11px] font-black flex items-center justify-center shrink-0 cursor-pointer ${
+              hasError
+                ? 'bg-red-500 border-red-600 text-white'
+                : 'bg-amber-400 border-amber-500 text-slate-950'
+            }`}
+          >
+            !
+          </button>
+        )}
+
         {/* Contextual mobile/inline Edit button beside selected block */}
-        {isSelected && (
+        {selectedId === block.id && (
           <button
             type="button"
             onClick={handleEdit}
@@ -377,6 +461,17 @@ const TreeBlockRow = memo(function TreeBlockRow({
           </button>
         )}
       </div>
+
+      {/* Pinned sticky note beneath block */}
+      {block.note && block.note.trim() && (
+        <div
+          className={`ml-6 sm:ml-10 mt-1 px-2.5 py-1 rounded-lg border text-[11px] max-w-[340px] whitespace-normal leading-snug shadow-xs ${
+            isDark ? notePalette.dark : notePalette.light
+          }`}
+        >
+          {block.note.trim()}
+        </div>
+      )}
 
       {/* Expanded branches subtree */}
       {hasBranches && !isCollapsed && block.branches && (
@@ -439,7 +534,12 @@ const TreeBlockRow = memo(function TreeBlockRow({
                         parentBranchId={br.id}
                         index={childIdx}
                         selectedId={selectedId}
+                        multiSelectedIds={multiSelectedIds}
                         justAddedId={justAddedId}
+                        activeDebugBlockId={activeDebugBlockId}
+                        searchHitId={searchHitId}
+                        searchMatches={searchMatches}
+                        validationMap={validationMap}
                         collapsedIds={collapsedIds}
                         isDark={isDark}
                         reducedMotion={reducedMotion}
@@ -483,9 +583,19 @@ const TreeBlockRow = memo(function TreeBlockRow({
 /* -------------------------------------------------------------------------- */
 export function FlowKitEditor({
   libraries = [],
+  recordsByLibrary = {},
+  classicAutomations = [],
+  fbUser = null,
+  liveCallbacks,
+  onOpenRecord,
   onSwitchClassic,
 }: {
   libraries?: LibraryDef[];
+  recordsByLibrary?: Record<string, RecordRow[]>;
+  classicAutomations?: AutomationDef[];
+  fbUser?: User | null;
+  liveCallbacks?: LiveFlowCallbacks;
+  onOpenRecord?: (target: NotificationTarget) => void;
   onSwitchClassic?: () => void;
 }) {
   const reducedMotion = usePrefersReducedMotion();
@@ -513,9 +623,32 @@ export function FlowKitEditor({
 
   // Selection / UI state
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<Set<string>>(() => new Set());
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [activeDebugBlockId, setActiveDebugBlockId] = useState<string | null>(null);
   const [clipboard, setClipboard] = useState<FlowBlock | null>(null);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+
+  // Canvas search & zoom
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIdx, setSearchIdx] = useState(0);
+  const [zoom, setZoom] = useState(1);
+
+  // Action toast feedback for icon-only buttons
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showActionToast = useCallback((msg: string) => {
+    setActionToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setActionToast(null), 1600);
+  }, []);
+
+  // Cloud sync state
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [vaultSecrets, setVaultSecrets] = useState<VaultSecret[]>(() => loadVaultSecrets());
 
   // Confirm states for destructive toolbar actions
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -537,6 +670,13 @@ export function FlowKitEditor({
   const [editingStart, setEditingStart] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [quietOpen, setQuietOpen] = useState(false);
+  const [classicImportOpen, setClassicImportOpen] = useState(false);
+  const [importJsonOpen, setImportJsonOpen] = useState(false);
+  const [wrapOpen, setWrapOpen] = useState(false);
 
   const isStartSelected = selectedId === START_NODE_ID;
   const activeTriggerConfig = useMemo(
@@ -547,6 +687,19 @@ export function FlowKitEditor({
     () => getTriggerPayloadVars(activeTriggerConfig),
     [activeTriggerConfig]
   );
+
+  // Live validation map for amber/red badges
+  const otherWorkflowIds = useMemo(() => workflows.map((w) => w.id), [workflows]);
+  const vaultSecretNames = useMemo(() => vaultSecrets.map((s) => s.name), [vaultSecrets]);
+  const validationMap = useMemo(
+    () => validateWorkflowBlocks(blocks, startPayloadVars, otherWorkflowIds, vaultSecretNames),
+    [blocks, startPayloadVars, otherWorkflowIds, vaultSecretNames]
+  );
+
+  // Canvas search hits
+  const searchMatchesList = useMemo(() => searchBlockIds(blocks, searchQuery), [blocks, searchQuery]);
+  const searchMatchesSet = useMemo(() => new Set(searchMatchesList), [searchMatchesList]);
+  const activeSearchHitId = searchMatchesList.length > 0 ? searchMatchesList[searchIdx % searchMatchesList.length] : null;
 
   const deleteTimerRef = useRef<number | null>(null);
   const blankTimerRef = useRef<number | null>(null);
@@ -579,6 +732,68 @@ export function FlowKitEditor({
       document.body.style.overflow = '';
     };
   }, [viewMode]);
+
+  // Warn before closing tab with unsaved workflow edits
+  useEffect(() => {
+    if (!dirty || viewMode !== 'canvas') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty, viewMode]);
+
+  // Sync workflows with Firestore
+  const handleCloudSync = useCallback(async () => {
+    if (!fbUser) return;
+    setSyncStatus('syncing');
+    setSyncMessage(null);
+    try {
+      const remote = await pullWorkflowsFromCloud(fbUser);
+      const merged = mergeCloudAndLocalWorkflows(workflows, remote);
+      setWorkflows(merged);
+      saveStoredWorkflows(merged, activeId);
+      // Push any newer local workflows back up
+      const remoteMap = new Map(remote.map((r) => [r.id, Date.parse(r.updatedAt) || 0]));
+      for (const wf of merged) {
+        const remTs = remoteMap.get(wf.id) || 0;
+        if ((Date.parse(wf.updatedAt) || 0) > remTs) {
+          await pushWorkflowToCloud(fbUser, wf);
+        }
+      }
+      setSyncStatus('synced');
+      setSyncMessage('Synced');
+      showActionToast('Synced with cloud');
+    } catch {
+      setSyncStatus('error');
+      setSyncMessage('Sync failed');
+      showActionToast('Cloud sync failed');
+    }
+  }, [activeId, fbUser, showActionToast, workflows]);
+
+  // Auto-pull cloud workflows once when signed in
+  const didInitialPullRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!fbUser || didInitialPullRef.current === fbUser.uid) return;
+    didInitialPullRef.current = fbUser.uid;
+    void (async () => {
+      try {
+        const remote = await pullWorkflowsFromCloud(fbUser);
+        if (remote.length > 0) {
+          setWorkflows((local) => {
+            const merged = mergeCloudAndLocalWorkflows(local, remote);
+            saveStoredWorkflows(merged, activeId);
+            return merged;
+          });
+          setSyncStatus('synced');
+          setSyncMessage('Synced');
+        }
+      } catch {
+        // silent initial pull
+      }
+    })();
+  }, [fbUser, activeId]);
 
   // Close Move dropdown on outside click / resize / scroll
   useEffect(() => {
@@ -657,37 +872,45 @@ export function FlowKitEditor({
     setConfirmBlank(false);
   }, []);
 
-  // Save active workflow to localStorage
+  // Save active workflow to localStorage + Snapshot + optional Firestore sync
   const handleSave = useCallback(() => {
     const now = new Date().toISOString();
+    let savedWf: FlowWorkflow | null = null;
     setWorkflows((prev) => {
-      const next = prev.map((w) =>
-        w.id === activeId ? { ...w, blocks, updatedAt: now } : w
-      );
-      try {
-        localStorage.setItem(STORAGE_WORKFLOWS_KEY, JSON.stringify(next));
-        localStorage.setItem(STORAGE_ACTIVE_KEY, activeId);
-      } catch {
-        // ignore quota errors
-      }
+      const next = prev.map((w) => {
+        if (w.id !== activeId) return w;
+        savedWf = { ...w, blocks, updatedAt: now };
+        return savedWf;
+      });
+      saveStoredWorkflows(next, activeId);
       return next;
     });
+    if (savedWf) {
+      saveWorkflowSnapshot(savedWf, 'Manual save');
+      if (fbUser) {
+        void pushWorkflowToCloud(fbUser, savedWf)
+          .then(() => {
+            setSyncStatus('synced');
+            setSyncMessage('Synced');
+          })
+          .catch(() => {
+            setSyncStatus('error');
+            setSyncMessage('Sync failed');
+          });
+      }
+    }
     setDirty(false);
     setSavedFeedback(true);
+    showActionToast('Saved workflow');
     if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
     savedTimerRef.current = window.setTimeout(() => setSavedFeedback(false), 1800);
-  }, [activeId, blocks]);
+  }, [activeId, blocks, fbUser, showActionToast]);
 
   // Persist workflows metadata changes
   const persistWorkflows = useCallback((nextList: FlowWorkflow[], nextActiveId: string) => {
     setWorkflows(nextList);
     setActiveId(nextActiveId);
-    try {
-      localStorage.setItem(STORAGE_WORKFLOWS_KEY, JSON.stringify(nextList));
-      localStorage.setItem(STORAGE_ACTIVE_KEY, nextActiveId);
-    } catch {
-      // ignore
-    }
+    saveStoredWorkflows(nextList, nextActiveId);
   }, []);
 
   const flashJustAdded = useCallback((id: string) => {
@@ -706,9 +929,10 @@ export function FlowKitEditor({
         return previous;
       });
       setDirty(true);
+      showActionToast('Undone');
       return p.slice(0, -1);
     });
-  }, []);
+  }, [showActionToast]);
 
   const handleRedo = useCallback(() => {
     setFuture((f) => {
@@ -719,15 +943,27 @@ export function FlowKitEditor({
         return next;
       });
       setDirty(true);
+      showActionToast('Redone');
       return f.slice(1);
     });
-  }, []);
+  }, [showActionToast]);
 
   // Stable callbacks for memoized tree rows
-  const handleSelectBlock = useCallback((id: string) => {
-    setSelectedId(id);
-    setConfirmDelete(false);
-  }, []);
+  const handleSelectBlock = useCallback(
+    (id: string) => {
+      if (multiSelectMode) {
+        setMultiSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      }
+      setSelectedId(id);
+      setConfirmDelete(false);
+    },
+    [multiSelectMode]
+  );
 
   const handleToggleCollapse = useCallback((id: string) => {
     setCollapsedIds((prev) => {
@@ -815,27 +1051,32 @@ export function FlowKitEditor({
   const handleIndent = useCallback(() => {
     if (!selectedId || !canIndent) return;
     commitBlocks(indentBlockIntoPrevBranch(blocks, selectedId));
-  }, [blocks, canIndent, commitBlocks, selectedId]);
+    showActionToast('Indented into branch');
+  }, [blocks, canIndent, commitBlocks, selectedId, showActionToast]);
 
   const handleOutdent = useCallback(() => {
     if (!selectedId || !canOutdent) return;
     commitBlocks(outdentBlockFromBranch(blocks, selectedId));
-  }, [blocks, canOutdent, commitBlocks, selectedId]);
+    showActionToast('Outdented');
+  }, [blocks, canOutdent, commitBlocks, selectedId, showActionToast]);
 
   const handleMoveUp = useCallback(() => {
     if (!selectedId || !canMoveUp) return;
     commitBlocks(moveBlockSibling(blocks, selectedId, -1));
-  }, [blocks, canMoveUp, commitBlocks, selectedId]);
+    showActionToast('Moved up');
+  }, [blocks, canMoveUp, commitBlocks, selectedId, showActionToast]);
 
   const handleMoveDown = useCallback(() => {
     if (!selectedId || !canMoveDown) return;
     commitBlocks(moveBlockSibling(blocks, selectedId, 1));
-  }, [blocks, canMoveDown, commitBlocks, selectedId]);
+    showActionToast('Moved down');
+  }, [blocks, canMoveDown, commitBlocks, selectedId, showActionToast]);
 
   const handleCopy = useCallback(() => {
     if (!selectedFound) return;
     setClipboard(cloneBlockWithNewIds(selectedFound.block));
-  }, [selectedFound]);
+    showActionToast('Copied block');
+  }, [selectedFound, showActionToast]);
 
   const handlePaste = useCallback(() => {
     if (!clipboard) return;
@@ -846,14 +1087,39 @@ export function FlowKitEditor({
     commitBlocks(insertBlockAt(blocks, slot, copy));
     setSelectedId(copy.id);
     flashJustAdded(copy.id);
-  }, [blocks, clipboard, commitBlocks, flashJustAdded, selectedFound]);
+    showActionToast('Pasted block');
+  }, [blocks, clipboard, commitBlocks, flashJustAdded, selectedFound, showActionToast]);
 
   const handleToggleMute = useCallback(() => {
     if (!selectedId) return;
+    const willMute = !selectedFound?.block.muted;
     commitBlocks(
       updateBlockById(blocks, selectedId, (b) => ({ ...b, muted: !b.muted }))
     );
-  }, [blocks, commitBlocks, selectedId]);
+    showActionToast(willMute ? 'Muted block' : 'Unmuted block');
+  }, [blocks, commitBlocks, selectedFound?.block.muted, selectedId, showActionToast]);
+
+  const handleWrapSelection = useCallback(
+    (containerType: WrapContainerType) => {
+      const targets =
+        multiSelectMode && multiSelectedIds.size > 0
+          ? Array.from(multiSelectedIds)
+          : selectedId && selectedId !== START_NODE_ID
+            ? [selectedId]
+            : [];
+      if (targets.length === 0) return;
+      const { next, wrappedId } = wrapBlocksInContainer(blocks, targets, containerType);
+      if (wrappedId) {
+        commitBlocks(next);
+        setSelectedId(wrappedId);
+        setMultiSelectedIds(new Set());
+        setMultiSelectMode(false);
+        flashJustAdded(wrappedId);
+        showActionToast(`Wrapped in ${BLOCK_META_MAP[containerType].label}`);
+      }
+    },
+    [blocks, commitBlocks, flashJustAdded, multiSelectMode, multiSelectedIds, selectedId, showActionToast]
+  );
 
   const handleDeleteSelected = useCallback(() => {
     if (!selectedId) return;
@@ -1040,17 +1306,61 @@ export function FlowKitEditor({
     [activeId, persistWorkflows, workflows]
   );
 
+  const handleToggleFavorite = useCallback(
+    (id: string) => {
+      const next = workflows.map((w) =>
+        w.id === id ? { ...w, favorite: !w.favorite, updatedAt: new Date().toISOString() } : w
+      );
+      persistWorkflows(next, activeId);
+    },
+    [activeId, persistWorkflows, workflows]
+  );
+
+  const handleUpdateMetadata = useCallback(
+    (
+      id: string,
+      meta: { name: string; trigger: string; folder?: string; tags?: string[]; favorite?: boolean }
+    ) => {
+      const next = workflows.map((w) =>
+        w.id === id ? { ...w, ...meta, updatedAt: new Date().toISOString() } : w
+      );
+      persistWorkflows(next, activeId);
+      showActionToast('Updated details');
+    },
+    [activeId, persistWorkflows, showActionToast, workflows]
+  );
+
+  const handleImportWorkflows = useCallback(
+    (imported: FlowWorkflow[]) => {
+      const next = [...imported, ...workflows];
+      persistWorkflows(next, imported[0]?.id || activeId);
+      if (imported[0] && viewMode === 'canvas') {
+        setBlocks(imported[0].blocks);
+        setDirty(false);
+        setSelectedId(null);
+      }
+      showActionToast(`Imported ${imported.length} workflow${imported.length === 1 ? '' : 's'}`);
+    },
+    [activeId, persistWorkflows, showActionToast, viewMode, workflows]
+  );
+
+  const handleRestoreSnapshot = useCallback(
+    (snap: WorkflowSnapshot) => {
+      commitBlocks(JSON.parse(JSON.stringify(snap.blocks)) as FlowBlock[]);
+      showActionToast('Restored version');
+    },
+    [commitBlocks, showActionToast]
+  );
+
   const handleDeleteWorkflow = useCallback(
     (id: string) => {
       const next = workflows.filter((w) => w.id !== id);
       const nextActiveId = next[0]?.id || '';
       setWorkflows(next);
       setActiveId(nextActiveId);
-      try {
-        localStorage.setItem(STORAGE_WORKFLOWS_KEY, JSON.stringify(next));
-        localStorage.setItem(STORAGE_ACTIVE_KEY, nextActiveId);
-      } catch {
-        // ignore
+      saveStoredWorkflows(next, nextActiveId);
+      if (fbUser) {
+        void deleteWorkflowFromCloud(fbUser, id).catch(() => undefined);
       }
       if (id === activeId) {
         if (next[0]) {
@@ -1065,7 +1375,7 @@ export function FlowKitEditor({
         setSelectedId(null);
       }
     },
-    [activeId, workflows]
+    [activeId, fbUser, workflows]
   );
 
   const handleExportJson = useCallback(() => {
@@ -1127,6 +1437,7 @@ export function FlowKitEditor({
       if (blankTimerRef.current) window.clearTimeout(blankTimerRef.current);
       if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
       if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
@@ -1143,6 +1454,12 @@ export function FlowKitEditor({
     ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
   const canMoveAny = canIndent || canOutdent || canMoveUp || canMoveDown;
+  const wrapCount =
+    multiSelectMode && multiSelectedIds.size > 0
+      ? multiSelectedIds.size
+      : selectedId && selectedId !== START_NODE_ID
+        ? 1
+        : 0;
 
   if (viewMode === 'list') {
     return (
@@ -1150,6 +1467,10 @@ export function FlowKitEditor({
         <WorkflowsHomeList
           workflows={workflows}
           isDark={isDark}
+          fbUser={fbUser}
+          syncStatus={syncStatus}
+          syncMessage={syncMessage}
+          classicCount={classicAutomations.length}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onEdit={switchToWorkflow}
           onCreateNew={handleCreateBlankWorkflow}
@@ -1157,14 +1478,61 @@ export function FlowKitEditor({
           onDuplicate={handleDuplicateWorkflow}
           onDelete={handleDeleteWorkflow}
           onToggleEnabled={handleToggleWorkflowEnabled}
+          onToggleFavorite={handleToggleFavorite}
           onPreview={(wf) => setPreviewTarget(wf)}
           onSwitchClassic={onSwitchClassic}
+          onCloudSync={() => void handleCloudSync()}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onOpenVault={() => setVaultOpen(true)}
+          onOpenQuietHours={() => setQuietOpen(true)}
+          onOpenImportJson={() => setImportJsonOpen(true)}
+          onOpenImportClassic={() => setClassicImportOpen(true)}
         />
         {previewTarget && (
           <PreviewRunnerModal
             workflow={previewTarget}
             isDark={isDark}
+            libraries={libraries}
+            recordsByLibrary={recordsByLibrary}
+            liveCallbacks={liveCallbacks}
+            onNavigateTarget={onOpenRecord || liveCallbacks?.navigateTo}
             onClose={() => setPreviewTarget(null)}
+          />
+        )}
+        {historyOpen && (
+          <RunHistoryModal
+            isDark={isDark}
+            workflows={workflows}
+            onClose={() => setHistoryOpen(false)}
+          />
+        )}
+        {vaultOpen && (
+          <AuthVaultModal
+            isDark={isDark}
+            onChange={setVaultSecrets}
+            onClose={() => setVaultOpen(false)}
+          />
+        )}
+        {quietOpen && (
+          <QuietHoursModal
+            isDark={isDark}
+            onClose={() => setQuietOpen(false)}
+          />
+        )}
+        {importJsonOpen && (
+          <ImportJsonModal
+            isDark={isDark}
+            onImport={handleImportWorkflows}
+            onClose={() => setImportJsonOpen(false)}
+          />
+        )}
+        {classicImportOpen && (
+          <ClassicImportModal
+            isDark={isDark}
+            classicAutomations={classicAutomations}
+            libraries={libraries}
+            onImportWorkflow={(wf) => handleImportWorkflows([wf])}
+            onClose={() => setClassicImportOpen(false)}
           />
         )}
       </>
@@ -1237,6 +1605,65 @@ export function FlowKitEditor({
               }`}
             >
               <Pencil className="w-4 h-4" />
+            </button>
+          )}
+
+          {/* Search blocks toggle */}
+          <button
+            type="button"
+            onClick={() => setSearchOpen((o) => !o)}
+            aria-label="Search blocks"
+            title="Search blocks & variables"
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
+              searchOpen
+                ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                : isDark
+                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          {/* Snapshots / Version history */}
+          <button
+            type="button"
+            onClick={() => setSnapshotsOpen(true)}
+            aria-label="Version history"
+            title="Version snapshots & rollback"
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
+              isDark
+                ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+
+          {/* Cloud sync */}
+          {fbUser && (
+            <button
+              type="button"
+              onClick={() => void handleCloudSync()}
+              aria-label="Sync with cloud"
+              title={syncMessage || 'Sync workflows to cloud'}
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
+                syncStatus === 'synced'
+                  ? isDark
+                    ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-300'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : syncStatus === 'error'
+                    ? 'border-red-500/60 bg-red-500/10 text-red-500'
+                    : isDark
+                      ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {syncStatus === 'syncing' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Cloud className="w-4 h-4" />
+              )}
             </button>
           )}
 
@@ -1482,6 +1909,46 @@ export function FlowKitEditor({
 
         <button
           type="button"
+          onClick={() => {
+            setMultiSelectMode((m) => {
+              if (m) setMultiSelectedIds(new Set());
+              return !m;
+            });
+          }}
+          aria-label="Toggle multi-select"
+          title="Multi-select blocks (to wrap in If/Loop)"
+          className={`${actionBtnBase} ${
+            multiSelectMode
+              ? 'border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-300'
+              : actionBtnNeutral
+          }`}
+        >
+          <CheckSquare className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setWrapOpen(true)}
+          disabled={wrapCount === 0}
+          aria-label="Wrap selection in logic block"
+          title="Wrap selected block(s) in If/Else, Try/Catch, or Loop"
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+        >
+          <GitBranch className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHistoryOpen(true)}
+          aria-label="Run history"
+          title="Execution history log"
+          className={`${actionBtnBase} ${actionBtnNeutral}`}
+        >
+          <History className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
           onClick={handleBlankConfirm}
           aria-label={confirmBlank ? 'Tap again to clear workflow' : 'Clear to blank workflow'}
           title={confirmBlank ? 'Tap again to clear' : 'Clear workflow back to Start only'}
@@ -1495,6 +1962,62 @@ export function FlowKitEditor({
           {confirmBlank && <span>?</span>}
         </button>
       </div>
+
+      {/* Canvas Search bar */}
+      {searchOpen && (
+        <div
+          className={`px-3 py-2 border-b flex items-center gap-2 shrink-0 ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+          }`}
+        >
+          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <input
+            type="search"
+            autoFocus
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchIdx(0);
+            }}
+            placeholder="Find block, label, note, or {{variable}}..."
+            className={`flex-1 min-w-0 h-8 px-2 rounded-lg border text-[12.5px] outline-none ${
+              isDark ? 'bg-slate-800 border-slate-700 text-slate-100' : 'bg-slate-50 border-slate-200 text-slate-900'
+            }`}
+          />
+          <span className="text-[11px] font-mono text-slate-400 shrink-0">
+            {searchMatchesList.length > 0 ? `${(searchIdx % searchMatchesList.length) + 1}/${searchMatchesList.length}` : '0'}
+          </span>
+          <button
+            type="button"
+            disabled={searchMatchesList.length === 0}
+            onClick={() => setSearchIdx((i) => (i - 1 + searchMatchesList.length) % searchMatchesList.length)}
+            className="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-700 flex items-center justify-center disabled:opacity-35 cursor-pointer"
+            aria-label="Previous match"
+          >
+            <ChevronUp className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={searchMatchesList.length === 0}
+            onClick={() => setSearchIdx((i) => (i + 1) % searchMatchesList.length)}
+            className="w-7 h-7 rounded-lg border border-slate-300 dark:border-slate-700 flex items-center justify-center disabled:opacity-35 cursor-pointer"
+            aria-label="Next match"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              setSearchQuery('');
+            }}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
+            aria-label="Close search"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Optional inline notification permission hint */}
       {notifTip && (
@@ -1608,9 +2131,12 @@ export function FlowKitEditor({
             : 'radial-gradient(rgba(100,116,139,0.28) 1.2px, transparent 1.2px)',
           backgroundSize: '20px 20px',
         }}
-        className="flex-1 overflow-auto p-3 sm:p-8"
+        className="relative flex-1 overflow-auto p-3 sm:p-8"
       >
-        <div className="inline-flex flex-col items-start min-w-max pb-20">
+        <div
+          style={{ zoom }}
+          className="inline-flex flex-col items-start min-w-max pb-20"
+        >
           {/* High-contrast amber Start root node */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
@@ -1717,7 +2243,12 @@ export function FlowKitEditor({
                   parentBranchId={null}
                   index={idx}
                   selectedId={selectedId}
+                  multiSelectedIds={multiSelectedIds}
                   justAddedId={justAddedId}
+                  activeDebugBlockId={activeDebugBlockId}
+                  searchHitId={activeSearchHitId}
+                  searchMatches={searchMatchesSet}
+                  validationMap={validationMap}
                   collapsedIds={collapsedIds}
                   isDark={isDark}
                   reducedMotion={reducedMotion}
@@ -1747,6 +2278,47 @@ export function FlowKitEditor({
         </div>
       </div>
 
+      {/* Floating Zoom Controls + Action Toast */}
+      <div className="pointer-events-none fixed sm:absolute bottom-3 right-3 z-[72] flex items-center gap-2">
+        {actionToast && (
+          <div className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[12px] font-semibold shadow-lg">
+            {actionToast}
+          </div>
+        )}
+        <div
+          className={`pointer-events-auto flex items-center gap-0.5 p-1 rounded-xl border shadow-md backdrop-blur ${
+            isDark
+              ? 'bg-slate-900/90 border-slate-700 text-slate-200'
+              : 'bg-white/95 border-slate-200 text-slate-700'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.6, Math.round((z - 0.1) * 10) / 10))}
+            aria-label="Zoom out"
+            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            title="Reset zoom"
+            className="px-1.5 h-7 rounded-lg font-mono text-[11px] font-bold hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(1.4, Math.round((z + 0.1) * 10) / 10))}
+            aria-label="Zoom in"
+            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
       {/* Component selector sheet */}
       {insertSlot && (
         <QuickInsertSheet
@@ -1762,6 +2334,10 @@ export function FlowKitEditor({
           block={editingFound.block}
           upstreamVars={editingUpstreamVars}
           isDark={isDark}
+          libraries={libraries}
+          allWorkflows={workflows}
+          vaultSecrets={vaultSecrets}
+          validationIssues={validationMap[editingFound.block.id] || []}
           onClose={() => setEditingId(null)}
           onSave={handleSaveEditedBlock}
           onDelete={handleDeleteFromInspector}
@@ -1782,8 +2358,11 @@ export function FlowKitEditor({
           onCreateBlank={handleCreateBlankWorkflow}
           onLoadTemplate={handleLoadTemplate}
           onRenameOrTrigger={handleRenameOrTrigger}
+          onUpdateMetadata={handleUpdateMetadata}
           onDelete={handleDeleteWorkflow}
           onExportJson={handleExportJson}
+          onOpenImportJson={() => setImportJsonOpen(true)}
+          onOpenSnapshots={() => setSnapshotsOpen(true)}
           onEditStartTrigger={() => setEditingStart(true)}
           onSwitchClassic={
             onSwitchClassic
@@ -1813,7 +2392,67 @@ export function FlowKitEditor({
         <PreviewRunnerModal
           workflow={previewWorkflowObj}
           isDark={isDark}
+          libraries={libraries}
+          recordsByLibrary={recordsByLibrary}
+          liveCallbacks={liveCallbacks}
+          onActiveBlockChange={setActiveDebugBlockId}
+          onNavigateTarget={onOpenRecord || liveCallbacks?.navigateTo}
           onClose={() => setPreviewOpen(false)}
+        />
+      )}
+
+      {/* Extra feature modals */}
+      {historyOpen && (
+        <RunHistoryModal
+          isDark={isDark}
+          workflows={workflows}
+          initialWorkflowId={activeId}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
+      {snapshotsOpen && (
+        <SnapshotsModal
+          isDark={isDark}
+          workflow={previewWorkflowObj}
+          onRestore={handleRestoreSnapshot}
+          onClose={() => setSnapshotsOpen(false)}
+        />
+      )}
+      {vaultOpen && (
+        <AuthVaultModal
+          isDark={isDark}
+          onChange={setVaultSecrets}
+          onClose={() => setVaultOpen(false)}
+        />
+      )}
+      {quietOpen && (
+        <QuietHoursModal
+          isDark={isDark}
+          onClose={() => setQuietOpen(false)}
+        />
+      )}
+      {importJsonOpen && (
+        <ImportJsonModal
+          isDark={isDark}
+          onImport={handleImportWorkflows}
+          onClose={() => setImportJsonOpen(false)}
+        />
+      )}
+      {classicImportOpen && (
+        <ClassicImportModal
+          isDark={isDark}
+          classicAutomations={classicAutomations}
+          libraries={libraries}
+          onImportWorkflow={(wf) => handleImportWorkflows([wf])}
+          onClose={() => setClassicImportOpen(false)}
+        />
+      )}
+      {wrapOpen && (
+        <WrapBlockModal
+          isDark={isDark}
+          selectedCount={wrapCount}
+          onSelect={handleWrapSelection}
+          onClose={() => setWrapOpen(false)}
         />
       )}
     </div>

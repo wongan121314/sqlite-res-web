@@ -39,14 +39,18 @@ export type PendingPrompt = PendingInputPrompt | PendingConfirmPrompt;
 export interface FiredNotification {
   title: string;
   message: string;
+  targetLibraryId?: string;
+  targetRecordId?: string;
+  targetScreen?: string;
 }
 
 export interface RunResult {
-  status: 'done' | 'paused_input' | 'paused_confirm' | 'stopped';
+  status: 'done' | 'paused_input' | 'paused_confirm' | 'stopped' | 'stepped';
   vars: Record<string, string>;
   outputs: string[];
   notifications: FiredNotification[];
   trace: TraceEntry[];
+  activeBlockId?: string | null;
   pendingInput?: PendingInputPrompt;
   pendingConfirm?: PendingConfirmPrompt;
 }
@@ -412,8 +416,20 @@ export function createRunner(
 
 const MAX_STEPS = 250;
 
-export function runUntilPauseOrEnd(state: RunnerState): RunResult {
+export function runUntilPauseOrEnd(state: RunnerState, maxStepsThisCall = MAX_STEPS): RunResult {
+  let executedThisCall = 0;
+  let lastBlockId: string | null = null;
   while (state.stack.length > 0 && !state.stopped) {
+    if (executedThisCall >= maxStepsThisCall) {
+      return {
+        status: 'stepped',
+        vars: { ...state.vars },
+        outputs: [...state.outputs],
+        notifications: [...state.notifications],
+        trace: [...state.trace],
+        activeBlockId: lastBlockId,
+      };
+    }
     if (state.stepCount >= MAX_STEPS) {
       state.trace.push({
         step: ++state.stepCount,
@@ -463,6 +479,8 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
 
     const block = frame.list[frame.index];
     frame.index += 1;
+    lastBlockId = block.id;
+    executedThisCall += 1;
 
     if (block.muted) {
       state.trace.push({
@@ -993,7 +1011,13 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
       case 'notification': {
         const title = interpolateVars(c.title || 'Notification', state.vars);
         const msg = interpolateVars(c.message || '', state.vars);
-        state.notifications.push({ title, message: msg });
+        state.notifications.push({
+          title,
+          message: msg,
+          targetLibraryId: interpolateVars(c.targetLibraryId || '', state.vars) || undefined,
+          targetRecordId: interpolateVars(c.targetRecordId || '', state.vars) || undefined,
+          targetScreen: interpolateVars(c.targetScreen || '', state.vars) || undefined,
+        });
         state.outputs.push(`🔔 ${title}: ${msg}`);
         state.trace.push({
           step: ++state.stepCount,
@@ -1048,6 +1072,89 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
           type: block.type,
           status: 'ok',
           detail: `${name}${payload ? ` → ${payload}` : ''}`,
+        });
+        break;
+      }
+
+      case 'db_create_record': {
+        const lib = c.libraryName || c.libraryId || 'library';
+        const vals = interpolateVars(c.fieldValues || '{}', state.vars);
+        const k = (c.saveAs || 'createdId').trim();
+        const mockId = `dry_${Math.floor(1000 + Math.random() * 9000)}`;
+        state.vars[k] = mockId;
+        state.outputs.push(`[Dry Run] Create record in ${lib}: ${vals}`);
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `${lib} → ${k}="${mockId}"`,
+        });
+        break;
+      }
+
+      case 'db_update_record': {
+        const lib = c.libraryName || c.libraryId || 'library';
+        const recId = interpolateVars(c.recordId || '{{event.recordId}}', state.vars);
+        const field = c.fieldLabel || c.fieldKey || 'field';
+        const val = interpolateVars(c.value ?? '', state.vars);
+        state.outputs.push(`[Dry Run] Update ${lib} [${recId || 'record'}].${field} = "${val}"`);
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `${field} = "${val}"`,
+        });
+        break;
+      }
+
+      case 'db_delete_record': {
+        const lib = c.libraryName || c.libraryId || 'library';
+        const recId = interpolateVars(c.recordId || '{{event.recordId}}', state.vars);
+        state.outputs.push(`[Dry Run] Move ${lib} [${recId || 'record'}] to Recycle Bin`);
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `Trash ${recId || 'record'}`,
+        });
+        break;
+      }
+
+      case 'db_find_records': {
+        const lib = c.libraryName || c.libraryId || 'library';
+        const countVar = (c.saveAs || 'foundCount').trim();
+        const idVar = (c.firstIdVar || 'foundId').trim();
+        state.vars[countVar] = '0';
+        state.vars[idVar] = '';
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `Dry-run query on ${lib} → ${countVar}`,
+        });
+        break;
+      }
+
+      case 'call_workflow': {
+        const targetName = c.targetWorkflowName || c.targetWorkflowId || 'workflow';
+        const saveAs = (c.saveAs || 'subResult').trim();
+        state.vars[saveAs] = `simulated:${targetName}`;
+        state.outputs.push(`↪ Called sub-flow "${targetName}"`);
+        state.trace.push({
+          step: ++state.stepCount,
+          blockId: block.id,
+          label: block.label,
+          type: block.type,
+          status: 'ok',
+          detail: `Sub-flow "${targetName}" → ${saveAs}`,
         });
         break;
       }
@@ -1243,7 +1350,12 @@ export function runUntilPauseOrEnd(state: RunnerState): RunResult {
     outputs: [...state.outputs],
     notifications: [...state.notifications],
     trace: [...state.trace],
+    activeBlockId: null,
   };
+}
+
+export function stepRunnerOnce(state: RunnerState): RunResult {
+  return runUntilPauseOrEnd(state, 1);
 }
 
 export function submitRunnerInput(

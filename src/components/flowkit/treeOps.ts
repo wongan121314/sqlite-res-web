@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { FlowBlock, FlowBranch, fkUid } from './types';
+import { FlowBlock, FlowBlockType, FlowBranch, createBlock, fkUid } from './types';
 
 export interface InsertSlot {
   parentBranchId: string | null; // null = root list under Start
@@ -256,6 +256,7 @@ export function collectUpstreamVariables(
     }
     if (b.type === 'try_catch' && c.errorVar) vars.add(c.errorVar.trim());
     if (b.type === 'return_value' && c.resultName) vars.add(c.resultName.trim());
+    if (b.type === 'db_find_records' && c.firstIdVar) vars.add(c.firstIdVar.trim());
     if (c.saveAs) vars.add(c.saveAs.trim());
   };
 
@@ -310,3 +311,77 @@ export function findBranchById(blocks: FlowBlock[], branchId: string): FlowBranc
   }
   return null;
 }
+
+export function wrapBlocksInContainer(
+  blocks: FlowBlock[],
+  targetIds: string[],
+  containerType: Extract<FlowBlockType, 'if_else' | 'try_catch' | 'repeat_loop' | 'for_each'>
+): { next: FlowBlock[]; wrappedId: string | null } {
+  const unique = Array.from(new Set(targetIds)).filter(Boolean);
+  if (unique.length === 0) return { next: blocks, wrappedId: null };
+  const firstFound = findBlock(blocks, unique[0]);
+  if (!firstFound) return { next: blocks, wrappedId: null };
+
+  // Keep only selected blocks in the same sibling list, ordered by appearance
+  const siblingIds = new Set(unique);
+  const picked: FlowBlock[] = [];
+  let insertIdx = -1;
+  for (let i = 0; i < firstFound.list.length; i += 1) {
+    const item = firstFound.list[i];
+    if (siblingIds.has(item.id)) {
+      if (insertIdx === -1) insertIdx = i;
+      picked.push(item);
+    }
+  }
+  if (picked.length === 0) return { next: blocks, wrappedId: null };
+
+  const wrapper = createBlock(containerType);
+  if (wrapper.branches && wrapper.branches.length > 0) {
+    wrapper.branches = wrapper.branches.map((br, idx) =>
+      idx === 0 ? { ...br, children: picked } : br
+    );
+  }
+
+  const next = mapBranchList(blocks, firstFound.parentBranchId, (list) => {
+    const out: FlowBlock[] = [];
+    let inserted = false;
+    for (const item of list) {
+      if (siblingIds.has(item.id)) {
+        if (!inserted) {
+          out.push(wrapper);
+          inserted = true;
+        }
+        continue;
+      }
+      out.push(item);
+    }
+    return out;
+  });
+
+  return { next, wrappedId: wrapper.id };
+}
+
+export function searchBlockIds(blocks: FlowBlock[], query: string): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const hits: string[] = [];
+  const walk = (list: FlowBlock[]) => {
+    for (const b of list) {
+      const hay = [
+        b.label,
+        b.type,
+        b.note || '',
+        ...Object.values(b.config || {}),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (hay.includes(q)) hits.push(b.id);
+      if (b.branches) {
+        for (const br of b.branches) walk(br.children);
+      }
+    }
+  };
+  walk(blocks);
+  return hits;
+}
+

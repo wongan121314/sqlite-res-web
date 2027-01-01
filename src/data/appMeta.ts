@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '4.0';
+export const APP_VERSION = '5.0';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -14,6 +14,11 @@ export interface WhatsNewItem {
 }
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
+  {
+    title: 'Fieldbase v5.0: Live Visual Workflows, Cloud Sync, Debugger & Database Blocks',
+    description:
+      'Visual workflows now run automatically in the background on live workspace events and schedules, include Create/Update/Delete/Find Record and Sub-Flow blocks, sync to the cloud with Execution History and Version Snapshots, convert Classic Rules in one click, add Quick-Run buttons inside record forms, support JSON Import, Auth Vault API tokens, HTTP retries, Dry-Run & Step-by-Step Debugger, block validation badges, Wrap-in-If/Loop, colored sticky notes, folders/tags/favorites, canvas search & zoom, clickable notifications, Quiet Hours, action toasts, and an unsaved-changes guard.',
+  },
   {
     title: 'Fieldbase v4.0: Cross-Filtering, KPI Gauges, Saved Views, History, Conflicts & Excel Pro',
     description:

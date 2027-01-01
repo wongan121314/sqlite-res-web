@@ -155,6 +155,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserWorkflow(data, userId, workflowId) {
+      return data.keys().hasAll(['workflowId', 'ownerUid', 'name', 'trigger', 'blocksJson', 'updatedAt'])
+        && data.keys().hasOnly([
+          'workflowId', 'ownerUid', 'name', 'trigger', 'description',
+          'folder', 'tags', 'favorite', 'enabled', 'triggerConfigJson',
+          'blocksJson', 'updatedAt'
+        ])
+        && isValidId(data.workflowId)
+        && data.workflowId == workflowId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.trigger is string && data.trigger.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('folder' in data) || (data.folder is string && data.folder.size() <= 60))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 12 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!('favorite' in data) || data.favorite is bool)
+        && (!('enabled' in data) || data.enabled is bool)
+        && (!('triggerConfigJson' in data) || (data.triggerConfigJson is string && data.triggerConfigJson.size() <= 16000))
+        && data.blocksJson is string && data.blocksJson.size() <= 250000
+        && data.updatedAt is timestamp;
+    }
+
     function isValidSharedLibrary(data, libraryId) {
       return data.keys().hasAll([
           'libraryId', 'ownerUid', 'ownerEmail', 'ownerName',
@@ -392,6 +416,39 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if false;
+
+      // Subcollection: /users/{userId}/workflows/{workflowId} (Owner-Only Cloud Sync)
+      match /workflows/{workflowId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(workflowId)
+          && request.auth.uid == userId;
+        allow list: if isVerifiedUser()
+          && request.auth.uid == userId
+          && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(workflowId)
+          && request.auth.uid == userId
+          && isValidUserWorkflow(incoming(), userId, workflowId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(workflowId)
+          && request.auth.uid == userId
+          && isValidUserWorkflow(incoming(), userId, workflowId)
+          && incoming().workflowId == existing().workflowId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'trigger', 'description', 'folder', 'tags',
+            'favorite', 'enabled', 'triggerConfigJson', 'blocksJson', 'updatedAt'
+          ])
+          && incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(workflowId)
+          && request.auth.uid == userId;
+      }
     }
 
     // -----------------------------------------------------------------------

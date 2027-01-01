@@ -44,7 +44,9 @@ import { InfoTooltip } from './InfoTooltip';
 import { SqlConsolePanel } from './SqlConsolePanel';
 import { SchemaMapPanel } from './SchemaMapPanel';
 import { AutomationsPanel } from './AutomationsPanel';
+import type { User } from 'firebase/auth';
 import { FlowKitEditor } from './flowkit/FlowKitEditor';
+import type { LiveFlowCallbacks, NotificationTarget } from './flowkit/liveRuntime';
 import type { SyncedFileEntry } from '../services/googleDriveSync';
 
 export interface WorkspaceBackup {
@@ -113,6 +115,9 @@ interface WorkspaceSettingsProps {
   onClearAutomationLogs?: () => void;
   onSendToSharedChat?: (libraryId: string, payload: string) => void;
   onSendToAiAssistant?: (libraryId: string, payload: string) => void;
+  fbUser?: User | null;
+  liveFlowCallbacks?: LiveFlowCallbacks;
+  onOpenRecord?: (target: NotificationTarget) => void;
 }
 
 export type SettingsTab = 'libraries' | 'automations' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
@@ -260,6 +265,9 @@ export function WorkspaceSettings({
   onClearAutomationLogs,
   onSendToSharedChat,
   onSendToAiAssistant,
+  fbUser = null,
+  liveFlowCallbacks,
+  onOpenRecord,
 }: WorkspaceSettingsProps) {
   const syncedFilesCount = driveFileManifest ? Object.keys(driveFileManifest).length : 0;
   const [tab, setTab] = useState<SettingsTab>(initialTab || 'libraries');
@@ -1109,6 +1117,11 @@ export function WorkspaceSettings({
           automationEditorMode === 'flowkit' ? (
             <FlowKitEditor
               libraries={libraries}
+              recordsByLibrary={records}
+              classicAutomations={automations}
+              fbUser={fbUser}
+              liveCallbacks={liveFlowCallbacks}
+              onOpenRecord={onOpenRecord}
               onSwitchClassic={() => setAutomationEditorMode('classic')}
             />
           ) : (

@@ -12,16 +12,21 @@ import {
   CheckCircle2,
   Download,
   FileCode2,
+  FileJson,
   FolderOpen,
   Play,
   Plus,
   RotateCcw,
   Search,
+  Star,
+  StepForward,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import type { LibraryDef, RecordRow } from '../../types/database';
+import { summarizeRecordTitle } from '../../types/database';
 import {
   BLOCK_CATALOG,
   BLOCK_META_MAP,
@@ -30,6 +35,7 @@ import {
   FlowBlock,
   FlowBlockType,
   FlowCategory,
+  FlowNoteColor,
   FlowWorkflow,
   buildStarterTemplates,
   fkUid,
@@ -44,6 +50,7 @@ import {
   createRunner,
   evalCondition,
   runUntilPauseOrEnd,
+  stepRunnerOnce,
   submitRunnerConfirm,
   submitRunnerInput,
 } from './evaluator';
@@ -53,6 +60,14 @@ import {
   getNotificationPermission,
   requestBrowserNotificationPermission,
 } from './notifications';
+import type { BlockValidationIssue } from './validation';
+import { VaultSecret, appendRunLog } from './storage';
+import {
+  LiveFlowCallbacks,
+  NotificationTarget,
+  buildVarsFromRecord,
+  executeFlowWorkflowLive,
+} from './liveRuntime';
 
 /* -------------------------------------------------------------------------- */
 /* QuickInsertSheet — Bottom sheet on mobile, centered modal on sm+           */
@@ -325,12 +340,41 @@ const CONFIG_LABELS: Record<string, string> = {
   max: 'Max',
   encodeMode: 'Encode / Decode mode',
   validateKind: 'Validation rule',
+  libraryId: 'Target library',
+  libraryName: 'Library name (auto)',
+  recordId: 'Record ID (blank = trigger record)',
+  fieldKey: 'Field key',
+  fieldLabel: 'Field label (auto)',
+  fieldValues: 'Field values (JSON or key=value lines)',
+  firstIdVar: 'Save first matching record ID as',
+  targetWorkflowId: 'Sub-workflow to call',
+  targetWorkflowName: 'Sub-workflow name (auto)',
+  passInput: 'Input value passed as {{input}}',
+  headers: 'Headers (JSON or Key=Value lines)',
+  timeoutSec: 'Timeout (seconds)',
+  retries: 'Retries on 5xx / network error (0–3)',
+  authSecret: 'Auth Vault Bearer token (optional)',
+  targetLibraryId: 'Open library on click (optional)',
+  targetRecordId: 'Open record ID on click (optional)',
+  targetScreen: 'Open screen on click (optional)',
 };
+
+const NOTE_COLOR_SWATCHES: { id: FlowNoteColor; cls: string; label: string }[] = [
+  { id: 'amber', cls: 'bg-amber-400', label: 'Amber' },
+  { id: 'blue', cls: 'bg-blue-500', label: 'Blue' },
+  { id: 'emerald', cls: 'bg-emerald-500', label: 'Green' },
+  { id: 'rose', cls: 'bg-rose-500', label: 'Rose' },
+  { id: 'violet', cls: 'bg-violet-500', label: 'Violet' },
+];
 
 export function NodeInspectorSheet({
   block,
   upstreamVars,
   isDark,
+  libraries = [],
+  allWorkflows = [],
+  vaultSecrets = [],
+  validationIssues = [],
   onClose,
   onSave,
   onDelete,
@@ -338,6 +382,10 @@ export function NodeInspectorSheet({
   block: FlowBlock;
   upstreamVars: string[];
   isDark: boolean;
+  libraries?: LibraryDef[];
+  allWorkflows?: FlowWorkflow[];
+  vaultSecrets?: VaultSecret[];
+  validationIssues?: BlockValidationIssue[];
   onClose: () => void;
   onSave: (updated: FlowBlock) => void;
   onDelete: (id: string) => void;
@@ -347,6 +395,7 @@ export function NodeInspectorSheet({
   const [label, setLabel] = useState(block.label);
   const [muted, setMuted] = useState(Boolean(block.muted));
   const [note, setNote] = useState(block.note || '');
+  const [noteColor, setNoteColor] = useState<FlowNoteColor>(block.noteColor || 'amber');
   const [config, setConfig] = useState<Record<string, string>>({ ...meta.defaultConfig, ...block.config });
   const [branches, setBranches] = useState(block.branches ? block.branches.map((b) => ({ ...b })) : []);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -429,6 +478,29 @@ export function NodeInspectorSheet({
 
         {/* Fields */}
         <div className="p-4 overflow-y-auto space-y-4 flex-1">
+          {/* Validation warnings callout */}
+          {validationIssues.length > 0 && (
+            <div className="space-y-1.5">
+              {validationIssues.map((iss, idx) => (
+                <div
+                  key={idx}
+                  className={`px-3 py-2 rounded-xl border text-[12px] flex items-start gap-2 ${
+                    iss.severity === 'error'
+                      ? isDark
+                        ? 'bg-red-950/40 border-red-800 text-red-200'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                      : isDark
+                        ? 'bg-amber-950/40 border-amber-700 text-amber-200'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{iss.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Block Label + Mute toggle */}
           <div className="flex items-end gap-2">
             <div className="flex-1 min-w-0">
@@ -468,7 +540,7 @@ export function NodeInspectorSheet({
             const labelText = CONFIG_LABELS[key] || key;
             const isOp =
               (key === 'op' &&
-                ['if_else', 'compare', 'while_loop', 'multi_condition'].includes(block.type)) ||
+                ['if_else', 'compare', 'while_loop', 'multi_condition', 'db_find_records'].includes(block.type)) ||
               (key === 'op2' && block.type === 'multi_condition');
             const isLogicOp = key === 'logicOp' && block.type === 'multi_condition';
             const isLoopAction = key === 'loopAction' && block.type === 'break_continue';
@@ -484,6 +556,13 @@ export function NodeInspectorSheet({
             const isFormat = key === 'format' && block.type === 'timestamp';
             const isMode = key === 'mode' && block.type === 'format_text';
             const isInputType = key === 'inputType' && block.type === 'user_input';
+            const isLibraryPicker =
+              (key === 'libraryId' || key === 'targetLibraryId') && libraries.length > 0;
+            const selectedLib = libraries.find((l) => l.id === (config.libraryId || config.targetLibraryId));
+            const isFieldPicker =
+              key === 'fieldKey' && selectedLib && selectedLib.fields.length > 0;
+            const isWorkflowPicker = key === 'targetWorkflowId' && block.type === 'call_workflow';
+            const isAuthSecretPicker = key === 'authSecret' && block.type === 'http_request';
             const isSelect =
               isOp ||
               isLogicOp ||
@@ -499,11 +578,15 @@ export function NodeInspectorSheet({
               isUnit ||
               isFormat ||
               isMode ||
-              isInputType;
+              isInputType ||
+              isLibraryPicker ||
+              isFieldPicker ||
+              isWorkflowPicker ||
+              isAuthSecretPicker;
             const showVarChips =
               upstreamVars.length > 0 &&
               !isSelect &&
-              !['varName', 'saveAs', 'indexVar', 'itemVar', 'errorVar', 'resultName'].includes(key);
+              !['varName', 'saveAs', 'indexVar', 'itemVar', 'errorVar', 'resultName', 'firstIdVar', 'libraryName', 'fieldLabel', 'targetWorkflowName'].includes(key);
 
             return (
               <div key={key} className="space-y-1.5">
@@ -528,7 +611,79 @@ export function NodeInspectorSheet({
                     ))}
                   </div>
                 )}
-                {isOp ? (
+                {isLibraryPicker ? (
+                  <select
+                    value={val}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const lib = libraries.find((l) => l.id === nextId);
+                      setConfig((prev) => ({
+                        ...prev,
+                        [key]: nextId,
+                        ...(key === 'libraryId' ? { libraryName: lib?.name || '' } : {}),
+                      }));
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">— Select library —</option>
+                    {libraries.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : isFieldPicker && selectedLib ? (
+                  <select
+                    value={val}
+                    onChange={(e) => {
+                      const fk = e.target.value;
+                      const field = selectedLib.fields.find((f) => f.key === fk);
+                      setConfig((prev) => ({
+                        ...prev,
+                        fieldKey: fk,
+                        fieldLabel: field?.label || fk,
+                      }));
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">— Select field —</option>
+                    {selectedLib.fields.map((f) => (
+                      <option key={f.key} value={f.key}>
+                        {f.label} ({f.key})
+                      </option>
+                    ))}
+                  </select>
+                ) : isWorkflowPicker ? (
+                  <select
+                    value={val}
+                    onChange={(e) => {
+                      const wid = e.target.value;
+                      const wf = allWorkflows.find((w) => w.id === wid);
+                      setConfig((prev) => ({
+                        ...prev,
+                        targetWorkflowId: wid,
+                        targetWorkflowName: wf?.name || '',
+                      }));
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">— Choose workflow —</option>
+                    {allWorkflows.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : isAuthSecretPicker ? (
+                  <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
+                    <option value="">— None —</option>
+                    {vaultSecrets.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name} (Bearer token)
+                      </option>
+                    ))}
+                  </select>
+                ) : isOp ? (
                   <select value={val} onChange={(e) => setField(key, e.target.value)} className={inputCls}>
                     {OP_OPTIONS.map(([v, txt]) => (
                       <option key={v} value={v}>
@@ -713,16 +868,31 @@ export function NodeInspectorSheet({
             </div>
           )}
 
-          {/* Optional note */}
-          <div>
-            <label className={`block text-[11.5px] font-semibold mb-1 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-              Optional note
-            </label>
+          {/* Optional sticky note + color */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className={`text-[11.5px] font-semibold ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                Sticky note &amp; color
+              </label>
+              <div className="flex items-center gap-1.5">
+                {NOTE_COLOR_SWATCHES.map((sw) => (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    aria-label={`Note color ${sw.label}`}
+                    onClick={() => setNoteColor(sw.id)}
+                    className={`w-5 h-5 rounded-full ${sw.cls} cursor-pointer transition-transform ${
+                      noteColor === sw.id ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
             <textarea
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Document what this step does (also shown when muted)..."
+              placeholder="Pin a short comment right beneath this block on the canvas..."
               className={`w-full p-3 rounded-xl border text-[12.5px] outline-none focus:ring-2 focus:ring-blue-500/40 resize-none ${
                 isDark
                   ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-500'
@@ -780,6 +950,7 @@ export function NodeInspectorSheet({
                   label: label.trim() || meta.label,
                   muted,
                   note,
+                  noteColor,
                   config,
                   branches: meta.branching ? branches : undefined,
                 })
@@ -807,8 +978,11 @@ export function WorkflowsManagerModal({
   onCreateBlank,
   onLoadTemplate,
   onRenameOrTrigger,
+  onUpdateMetadata,
   onDelete,
   onExportJson,
+  onOpenImportJson,
+  onOpenSnapshots,
   onEditStartTrigger,
   onSwitchClassic,
 }: {
@@ -820,8 +994,14 @@ export function WorkflowsManagerModal({
   onCreateBlank: (name: string) => void;
   onLoadTemplate: (tpl: FlowWorkflow) => void;
   onRenameOrTrigger: (id: string, name: string, trigger: string) => void;
+  onUpdateMetadata?: (
+    id: string,
+    meta: { name: string; trigger: string; folder?: string; tags?: string[]; favorite?: boolean }
+  ) => void;
   onDelete: (id: string) => void;
   onExportJson: () => void;
+  onOpenImportJson?: () => void;
+  onOpenSnapshots?: () => void;
   onEditStartTrigger?: () => void;
   onSwitchClassic?: () => void;
 }) {
@@ -830,11 +1010,17 @@ export function WorkflowsManagerModal({
   const [newName, setNewName] = useState('');
   const [editName, setEditName] = useState(active?.name || '');
   const [editTrigger, setEditTrigger] = useState(active?.trigger || '');
+  const [editFolder, setEditFolder] = useState(active?.folder || '');
+  const [editTags, setEditTags] = useState((active?.tags || []).join(', '));
+  const [editFavorite, setEditFavorite] = useState(Boolean(active?.favorite));
 
   useEffect(() => {
     setEditName(active?.name || '');
     setEditTrigger(active?.trigger || '');
-  }, [active?.id, active?.name, active?.trigger]);
+    setEditFolder(active?.folder || '');
+    setEditTags((active?.tags || []).join(', '));
+    setEditFavorite(Boolean(active?.favorite));
+  }, [active?.id, active?.name, active?.trigger, active?.folder, active?.tags, active?.favorite]);
 
   return (
     <div
@@ -898,8 +1084,45 @@ export function WorkflowsManagerModal({
                   }`}
                 />
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={editFolder}
+                  onChange={(e) => setEditFolder(e.target.value)}
+                  placeholder="Folder (e.g. Sales, Inventory)"
+                  className={`h-10 px-3 rounded-lg border text-[13px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={editTags}
+                    onChange={(e) => setEditTags(e.target.value)}
+                    placeholder="Tags (comma-separated)"
+                    className={`flex-1 min-w-0 h-10 px-3 rounded-lg border text-[13px] outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                      isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEditFavorite((f) => !f)}
+                    aria-label="Toggle favorite"
+                    title="Pin as favorite"
+                    className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer ${
+                      editFavorite
+                        ? 'border-amber-400 bg-amber-500/15 text-amber-500'
+                        : isDark
+                          ? 'border-slate-700 bg-slate-900 text-slate-400'
+                          : 'border-slate-200 bg-white text-slate-400'
+                    }`}
+                  >
+                    <Star className={`w-4 h-4 ${editFavorite ? 'fill-current' : ''}`} />
+                  </button>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={onExportJson}
@@ -907,8 +1130,36 @@ export function WorkflowsManagerModal({
                       isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-700' : 'border-slate-300 text-slate-700 hover:bg-white'
                     }`}
                   >
-                    <Download className="w-3.5 h-3.5" /> Export JSON
+                    <Download className="w-3.5 h-3.5" /> Export
                   </button>
+                  {onOpenImportJson && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenImportJson();
+                      }}
+                      className={`h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                        isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-700' : 'border-slate-300 text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      <FileJson className="w-3.5 h-3.5" /> Import
+                    </button>
+                  )}
+                  {onOpenSnapshots && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenSnapshots();
+                      }}
+                      className={`h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                        isDark ? 'border-slate-600 text-slate-200 hover:bg-slate-700' : 'border-slate-300 text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Versions
+                    </button>
+                  )}
                   {onEditStartTrigger && (
                     <button
                       type="button"
@@ -920,13 +1171,31 @@ export function WorkflowsManagerModal({
                         isDark ? 'border-amber-600/70 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50' : 'border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100'
                       }`}
                     >
-                      Edit Start Trigger
+                      Start Trigger
                     </button>
                   )}
                 </div>
                 <button
                   type="button"
-                  onClick={() => onRenameOrTrigger(active.id, editName.trim() || active.name, editTrigger.trim() || 'Manual Run')}
+                  onClick={() => {
+                    const nextName = editName.trim() || active.name;
+                    const nextTrigger = editTrigger.trim() || 'Manual Run';
+                    if (onUpdateMetadata) {
+                      onUpdateMetadata(active.id, {
+                        name: nextName,
+                        trigger: nextTrigger,
+                        folder: editFolder.trim() || undefined,
+                        tags: editTags
+                          .split(',')
+                          .map((t) => t.trim())
+                          .filter(Boolean)
+                          .slice(0, 12),
+                        favorite: editFavorite,
+                      });
+                    } else {
+                      onRenameOrTrigger(active.id, nextName, nextTrigger);
+                    }
+                  }}
                   className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold cursor-pointer"
                 >
                   Update Details
@@ -1057,13 +1326,24 @@ export function WorkflowsManagerModal({
 export function PreviewRunnerModal({
   workflow,
   isDark,
+  libraries = [],
+  recordsByLibrary = {},
+  liveCallbacks,
+  onActiveBlockChange,
+  onNavigateTarget,
   onClose,
 }: {
   workflow: FlowWorkflow;
   isDark: boolean;
+  libraries?: LibraryDef[];
+  recordsByLibrary?: Record<string, RecordRow[]>;
+  liveCallbacks?: LiveFlowCallbacks;
+  onActiveBlockChange?: (blockId: string | null) => void;
+  onNavigateTarget?: (target: NotificationTarget) => void;
   onClose: () => void;
 }) {
   const runnerRef = useRef<RunnerState | null>(null);
+  const startedAtRef = useRef<number>(Date.now());
   const triggerVars = useMemo(
     () => getTriggerPayloadVars(workflow.triggerConfig),
     [workflow.triggerConfig]
@@ -1089,11 +1369,52 @@ export function PreviewRunnerModal({
     return init;
   });
   const [showSeed, setShowSeed] = useState(workflow.triggerConfig?.mode === 'auto');
+  const [dryRun, setDryRun] = useState(true);
+  const [sampleLibId, setSampleLibId] = useState<string>(
+    workflow.triggerConfig?.libraryId || libraries[0]?.id || ''
+  );
+  const [sampleRecId, setSampleRecId] = useState<string>('');
   const [result, setResult] = useState<RunResult | null>(null);
   const [inputVal, setInputVal] = useState('');
   const [filterSkipped, setFilterSkipped] = useState(false);
   const [notifPerm, setNotifPerm] = useState<NotifPermissionState>(() => getNotificationPermission());
   const dispatchedCountRef = useRef(0);
+
+  const sampleRecords = useMemo(
+    () => (sampleLibId ? recordsByLibrary[sampleLibId] || [] : []),
+    [recordsByLibrary, sampleLibId]
+  );
+
+  const applySampleRecord = (libId: string, recId: string) => {
+    setSampleRecId(recId);
+    const lib = libraries.find((l) => l.id === libId);
+    const rec = (recordsByLibrary[libId] || []).find((r) => r.__id === recId);
+    if (!rec) return;
+    const mapped = buildVarsFromRecord(rec, {
+      eventType: workflow.triggerConfig?.eventType || 'record_updated',
+      libraryId: libId,
+    });
+    if (lib) mapped['event.library'] = lib.name;
+    setSeedVars((prev) => ({ ...prev, ...mapped }));
+  };
+
+  const logFinishedRun = (res: RunResult, isDry: boolean) => {
+    if (res.status === 'done' || res.status === 'stopped') {
+      appendRunLog({
+        id: fkUid('run'),
+        workflowId: workflow.id,
+        workflowName: workflow.name,
+        startedAt: new Date(startedAtRef.current).toISOString(),
+        durationMs: Math.max(1, Date.now() - startedAtRef.current),
+        triggerSource: isDry ? 'preview_dry_run' : 'preview_live',
+        dryRun: isDry,
+        status: res.status === 'stopped' ? 'stopped' : 'ok',
+        outputs: res.outputs,
+        trace: res.trace,
+        vars: res.vars,
+      });
+    }
+  };
 
   const flushNewNotifications = (res: RunResult) => {
     const startIdx = dispatchedCountRef.current;
@@ -1118,13 +1439,15 @@ export function PreviewRunnerModal({
     }
   };
 
-  const startRun = (customSeed?: Record<string, string>) => {
+  const startRun = async (customSeed?: Record<string, string>) => {
     dispatchedCountRef.current = 0;
+    startedAtRef.current = Date.now();
     const seeds = customSeed ?? seedVars;
     const cfg = workflow.triggerConfig;
     // Simulate trigger enabled/filter check
     if (cfg && cfg.mode === 'auto' && cfg.enabled === false) {
       setFilterSkipped(true);
+      onActiveBlockChange?.(null);
       setResult({
         status: 'stopped',
         vars: { ...seeds },
@@ -1147,6 +1470,7 @@ export function PreviewRunnerModal({
       const ok = evalCondition(seeds['event.value'] ?? '', cfg.filterOp, cfg.filterValue ?? '', seeds);
       if (!ok) {
         setFilterSkipped(true);
+        onActiveBlockChange?.(null);
         setResult({
           status: 'stopped',
           vars: { ...seeds },
@@ -1167,16 +1491,56 @@ export function PreviewRunnerModal({
       }
     }
     setFilterSkipped(false);
+
+    if (!dryRun && liveCallbacks) {
+      const log = await executeFlowWorkflowLive(workflow, liveCallbacks, {
+        triggerSource: 'preview_live',
+        initialVars: seeds,
+        dryRun: false,
+        recordLog: true,
+      });
+      onActiveBlockChange?.(null);
+      setResult({
+        status: log.status === 'stopped' ? 'stopped' : 'done',
+        vars: log.vars,
+        outputs: log.outputs,
+        notifications: [],
+        trace: log.trace,
+        activeBlockId: null,
+      });
+      return;
+    }
+
     const st = createRunner(workflow.blocks, seeds);
     runnerRef.current = st;
     const res = runUntilPauseOrEnd(st);
     setResult(res);
+    onActiveBlockChange?.(res.activeBlockId || null);
     setInputVal(res.pendingInput?.defaultValue || '');
     flushNewNotifications(res);
+    logFinishedRun(res, dryRun);
+  };
+
+  const handleStep = () => {
+    setFilterSkipped(false);
+    if (!runnerRef.current || !result || result.status === 'done' || result.status === 'stopped') {
+      dispatchedCountRef.current = 0;
+      startedAtRef.current = Date.now();
+      runnerRef.current = createRunner(workflow.blocks, seedVars);
+    }
+    const res = stepRunnerOnce(runnerRef.current);
+    setResult(res);
+    onActiveBlockChange?.(res.activeBlockId || null);
+    setInputVal(res.pendingInput?.defaultValue || '');
+    flushNewNotifications(res);
+    logFinishedRun(res, true);
   };
 
   useEffect(() => {
-    startRun();
+    void startRun();
+    return () => {
+      onActiveBlockChange?.(null);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1184,16 +1548,20 @@ export function PreviewRunnerModal({
     if (!runnerRef.current) return;
     const res = submitRunnerInput(runnerRef.current, prompt, inputVal);
     setResult(res);
+    onActiveBlockChange?.(res.activeBlockId || null);
     setInputVal(res.pendingInput?.defaultValue || '');
     flushNewNotifications(res);
+    logFinishedRun(res, dryRun);
   };
 
   const handleConfirm = (prompt: PendingConfirmPrompt, ok: boolean) => {
     if (!runnerRef.current) return;
     const res = submitRunnerConfirm(runnerRef.current, prompt, ok);
     setResult(res);
+    onActiveBlockChange?.(res.activeBlockId || null);
     setInputVal(res.pendingInput?.defaultValue || '');
     flushNewNotifications(res);
+    logFinishedRun(res, dryRun);
   };
 
   return (
@@ -1220,22 +1588,34 @@ export function PreviewRunnerModal({
             <div className="min-w-0">
               <div className="text-[14px] font-bold truncate">Preview: {workflow.name}</div>
               <div className={`text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                {result?.status === 'paused_input'
-                  ? 'Waiting for input…'
-                  : result?.status === 'paused_confirm'
-                    ? 'Waiting for confirmation…'
-                    : filterSkipped
-                      ? 'Skipped by trigger rule'
-                      : result?.status === 'stopped'
-                        ? 'Stopped / Returned'
-                        : 'Finished'}
+                {result?.status === 'stepped'
+                  ? 'Stepping through blocks…'
+                  : result?.status === 'paused_input'
+                    ? 'Waiting for input…'
+                    : result?.status === 'paused_confirm'
+                      ? 'Waiting for confirmation…'
+                      : filterSkipped
+                        ? 'Skipped by trigger rule'
+                        : result?.status === 'stopped'
+                          ? 'Stopped / Returned'
+                          : 'Finished'}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => startRun()}
+              onClick={handleStep}
+              title="Run next single block (Step debugger)"
+              className={`h-9 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <StepForward className="w-3.5 h-3.5" /> Step
+            </button>
+            <button
+              type="button"
+              onClick={() => void startRun()}
               className={`h-9 px-2.5 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
                 isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
               }`}
@@ -1255,6 +1635,81 @@ export function PreviewRunnerModal({
         </div>
 
         <div className="p-4 overflow-y-auto space-y-4 flex-1">
+          {/* Dry-Run toggle + Live warning */}
+          <div
+            className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-[12px] ${
+              dryRun
+                ? isDark
+                  ? 'bg-emerald-950/30 border-emerald-800 text-emerald-200'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : isDark
+                  ? 'bg-amber-950/40 border-amber-700 text-amber-200'
+                  : 'bg-amber-50 border-amber-300 text-amber-900'
+            }`}
+          >
+            <span className="font-semibold">
+              {dryRun
+                ? 'Dry-Run Mode ON — safe simulation (no data changed)'
+                : 'Live Mode — DB & HTTP actions will execute for real!'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDryRun((d) => !d)}
+              className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold shrink-0 cursor-pointer ${
+                dryRun
+                  ? 'border-emerald-500 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-600 bg-amber-500 text-slate-950'
+              }`}
+            >
+              {dryRun ? 'Switch Live' : 'Use Dry-Run'}
+            </button>
+          </div>
+
+          {/* Test with a real record picker */}
+          {libraries.length > 0 && (
+            <div className={`p-3 rounded-xl border space-y-2 ${isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-slate-50'}`}>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Test with Real Record
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <select
+                  value={sampleLibId}
+                  onChange={(e) => {
+                    setSampleLibId(e.target.value);
+                    setSampleRecId('');
+                  }}
+                  className={`h-9 px-2.5 rounded-lg border text-[12px] outline-none ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                >
+                  {libraries.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={sampleRecId}
+                  onChange={(e) => applySampleRecord(sampleLibId, e.target.value)}
+                  className={`h-9 px-2.5 rounded-lg border text-[12px] outline-none ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                >
+                  <option value="">— Pick a record —</option>
+                  {sampleRecords.slice(0, 60).map((rec) => {
+                    const lib = libraries.find((l) => l.id === sampleLibId);
+                    const title = lib ? summarizeRecordTitle(lib, rec) : rec.__id;
+                    return (
+                      <option key={rec.__id} value={rec.__id}>
+                        {title}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            </div>
+          )}
+
           {/* Simulated Start trigger payload editor */}
           {triggerVars.length > 0 && (
             <div className={`rounded-xl border overflow-hidden ${isDark ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-slate-50'}`}>
@@ -1291,7 +1746,7 @@ export function PreviewRunnerModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() => startRun(seedVars)}
+                    onClick={() => void startRun(seedVars)}
                     className="h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11.5px] font-bold cursor-pointer"
                   >
                     Re-run with this trigger data
@@ -1406,27 +1861,50 @@ export function PreviewRunnerModal({
                   </span>
                 </div>
               )}
-              {result.notifications.map((n, i) => (
-                <div
-                  key={i}
-                  role="alert"
-                  className={`p-3 rounded-xl border-2 flex items-start gap-2.5 shadow-sm ${
-                    isDark
-                      ? 'bg-slate-800 border-blue-500 text-slate-100'
-                      : 'bg-white border-blue-500 text-slate-900'
-                  }`}
-                >
-                  <span className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-                    <Bell className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-bold">{n.title}</div>
-                    <div className={`text-[12px] mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      {n.message}
+              {result.notifications.map((n, i) => {
+                const hasTarget = Boolean(
+                  (n.targetLibraryId || n.targetRecordId || n.targetScreen) && onNavigateTarget
+                );
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    role="alert"
+                    onClick={() => {
+                      if (hasTarget && onNavigateTarget) {
+                        onNavigateTarget({
+                          libraryId: n.targetLibraryId,
+                          recordId: n.targetRecordId,
+                          screen: n.targetScreen,
+                        });
+                        onClose();
+                      }
+                    }}
+                    className={`w-full text-left p-3 rounded-xl border-2 flex items-start gap-2.5 shadow-sm ${
+                      hasTarget ? 'cursor-pointer hover:bg-blue-50/40 dark:hover:bg-slate-700/70' : 'cursor-default'
+                    } ${
+                      isDark
+                        ? 'bg-slate-800 border-blue-500 text-slate-100'
+                        : 'bg-white border-blue-500 text-slate-900'
+                    }`}
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                      <Bell className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12.5px] font-bold">{n.title}</div>
+                      <div className={`text-[12px] mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        {n.message}
+                      </div>
+                      {hasTarget && (
+                        <div className="text-[11px] font-semibold text-blue-500 mt-1">
+                          Tap to open target →
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </div>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           )}
 

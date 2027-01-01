@@ -17,6 +17,11 @@ export type FlowBlockType =
   | 'confirm_dialog'
   | 'copy_clipboard'
   | 'emit_event'
+  | 'db_create_record'
+  | 'db_update_record'
+  | 'db_delete_record'
+  | 'db_find_records'
+  | 'call_workflow'
   // Logic (Amber)
   | 'if_else'
   | 'choice_branch'
@@ -136,12 +141,15 @@ export interface FlowBranch {
   children: FlowBlock[];
 }
 
+export type FlowNoteColor = 'amber' | 'blue' | 'emerald' | 'rose' | 'violet';
+
 export interface FlowBlock {
   id: string;
   type: FlowBlockType;
   label: string;
   muted?: boolean;
   note?: string;
+  noteColor?: FlowNoteColor;
   config: Record<string, string>;
   branches?: FlowBranch[];
 }
@@ -152,6 +160,9 @@ export interface FlowWorkflow {
   trigger: string;
   triggerConfig?: StartTriggerConfig;
   description?: string;
+  folder?: string;
+  tags?: string[];
+  favorite?: boolean;
   updatedAt: string;
   blocks: FlowBlock[];
 }
@@ -538,7 +549,13 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     label: 'Notification',
     category: 'actions',
     description: 'Send a toast or push alert to the user',
-    defaultConfig: { title: 'Notice', message: 'Workflow update completed' },
+    defaultConfig: {
+      title: 'Notice',
+      message: 'Workflow update completed',
+      targetLibraryId: '',
+      targetRecordId: '',
+      targetScreen: '',
+    },
   },
   {
     type: 'show_message',
@@ -558,8 +575,17 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     type: 'http_request',
     label: 'HTTP Request',
     category: 'actions',
-    description: 'Log or simulate a REST API request',
-    defaultConfig: { method: 'GET', url: 'https://api.example.com/status', body: '', saveAs: 'response' },
+    description: 'Call a REST API with optional retries, timeout & Auth Vault key',
+    defaultConfig: {
+      method: 'GET',
+      url: 'https://api.example.com/status',
+      headers: '',
+      body: '',
+      timeoutSec: '10',
+      retries: '0',
+      authSecret: '',
+      saveAs: 'response',
+    },
   },
   {
     type: 'share',
@@ -607,6 +633,71 @@ export const BLOCK_CATALOG: FlowBlockMeta[] = [
     category: 'actions',
     description: 'Fire a custom event to trigger other flows',
     defaultConfig: { eventName: 'order_ready', payload: '{{orderId}}' },
+  },
+  {
+    type: 'db_create_record',
+    label: 'Create Record',
+    category: 'actions',
+    description: 'Add a new record into a chosen library',
+    defaultConfig: {
+      libraryId: '',
+      libraryName: '',
+      fieldValues: '{"Title":"{{name}}"}',
+      saveAs: 'createdId',
+    },
+  },
+  {
+    type: 'db_update_record',
+    label: 'Update Record',
+    category: 'actions',
+    description: 'Update a field on a record by ID',
+    defaultConfig: {
+      libraryId: '',
+      libraryName: '',
+      recordId: '{{event.recordId}}',
+      fieldKey: '',
+      fieldLabel: '',
+      value: '',
+    },
+  },
+  {
+    type: 'db_delete_record',
+    label: 'Delete Record',
+    category: 'actions',
+    description: 'Move a record into the Recycle Bin',
+    defaultConfig: {
+      libraryId: '',
+      libraryName: '',
+      recordId: '{{event.recordId}}',
+    },
+  },
+  {
+    type: 'db_find_records',
+    label: 'Find Records',
+    category: 'data',
+    description: 'Query library records matching a field condition',
+    defaultConfig: {
+      libraryId: '',
+      libraryName: '',
+      fieldKey: '',
+      fieldLabel: '',
+      op: '==',
+      value: '',
+      saveAs: 'foundCount',
+      firstIdVar: 'foundId',
+    },
+  },
+  {
+    type: 'call_workflow',
+    label: 'Call Workflow',
+    category: 'actions',
+    description: 'Run another saved workflow as a reusable sub-flow',
+    defaultConfig: {
+      targetWorkflowId: '',
+      targetWorkflowName: '',
+      passInput: '',
+      saveAs: 'subResult',
+    },
   },
 
   // Logic (Amber)
@@ -862,6 +953,7 @@ export function createBlock(type: FlowBlockType, overrides?: Partial<FlowBlock>)
     label: overrides?.label ?? meta.label,
     muted: overrides?.muted ?? false,
     note: overrides?.note ?? '',
+    noteColor: overrides?.noteColor,
     config: { ...meta.defaultConfig, ...(overrides?.config || {}) },
     branches: meta.branching
       ? overrides?.branches ?? (meta.createDefaultBranches ? meta.createDefaultBranches() : [])
@@ -892,6 +984,16 @@ export function getBlockSummary(block: FlowBlock): string {
       return `Copy "${c.text || ''}"`;
     case 'emit_event':
       return `Emit ${c.eventName || 'event'}${c.payload ? ` (${c.payload})` : ''}`;
+    case 'db_create_record':
+      return `Add to ${c.libraryName || 'library'} → ${c.saveAs || 'createdId'}`;
+    case 'db_update_record':
+      return `${c.libraryName || 'library'}.${c.fieldLabel || c.fieldKey || 'field'} = ${c.value ?? ''}`;
+    case 'db_delete_record':
+      return `Trash ${c.libraryName || 'library'} [${c.recordId || 'id'}]`;
+    case 'db_find_records':
+      return `Find ${c.libraryName || 'library'} (${c.fieldLabel || c.fieldKey || '*'} ${c.op || '=='} ${c.value || ''})`;
+    case 'call_workflow':
+      return `Run "${c.targetWorkflowName || 'Select flow'}" → ${c.saveAs || 'subResult'}`;
     case 'if_else':
       return `${c.left || '?'} ${c.op || '=='} ${c.right ?? ''}`.trim();
     case 'choice_branch':

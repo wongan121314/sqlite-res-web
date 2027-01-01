@@ -7,9 +7,15 @@ import React, { useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
+  Cloud,
   Copy,
   FileCode2,
+  FileJson,
+  Folder,
   Hand,
+  History,
+  KeyRound,
+  Loader2,
   Moon,
   PauseCircle,
   Pencil,
@@ -18,11 +24,14 @@ import {
   Plus,
   Search,
   Sparkles,
+  Star,
   Sun,
   Trash2,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   FlowWorkflow,
   buildStarterTemplates,
@@ -49,6 +58,10 @@ function formatRelativeTime(iso: string): string {
 export function WorkflowsHomeList({
   workflows,
   isDark,
+  fbUser,
+  syncStatus = 'idle',
+  syncMessage,
+  classicCount = 0,
   onToggleTheme,
   onEdit,
   onCreateNew,
@@ -56,11 +69,22 @@ export function WorkflowsHomeList({
   onDuplicate,
   onDelete,
   onToggleEnabled,
+  onToggleFavorite,
   onPreview,
   onSwitchClassic,
+  onCloudSync,
+  onOpenHistory,
+  onOpenVault,
+  onOpenQuietHours,
+  onOpenImportJson,
+  onOpenImportClassic,
 }: {
   workflows: FlowWorkflow[];
   isDark: boolean;
+  fbUser?: User | null;
+  syncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
+  syncMessage?: string | null;
+  classicCount?: number;
   onToggleTheme: () => void;
   onEdit: (wf: FlowWorkflow) => void;
   onCreateNew: (name?: string) => void;
@@ -68,15 +92,31 @@ export function WorkflowsHomeList({
   onDuplicate: (wf: FlowWorkflow) => void;
   onDelete: (id: string) => void;
   onToggleEnabled: (id: string) => void;
+  onToggleFavorite?: (id: string) => void;
   onPreview: (wf: FlowWorkflow) => void;
   onSwitchClassic?: () => void;
+  onCloudSync?: () => void;
+  onOpenHistory?: () => void;
+  onOpenVault?: () => void;
+  onOpenQuietHours?: () => void;
+  onOpenImportJson?: () => void;
+  onOpenImportClassic?: () => void;
 }) {
   const templates = useMemo(() => buildStarterTemplates(), []);
   const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'manual' | 'auto' | 'paused'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'favorites' | 'auto' | 'manual' | 'paused'>('all');
+  const [folderFilter, setFolderFilter] = useState<string>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [notifPerm, setNotifPerm] = useState<NotifPermissionState>(() => getNotificationPermission());
   const [notifTip, setNotifTip] = useState<string | null>(null);
+
+  const folders = useMemo(() => {
+    const set = new Set<string>();
+    workflows.forEach((w) => {
+      if (w.folder?.trim()) set.add(w.folder.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [workflows]);
 
   const handleNotifBellClick = async () => {
     const current = getNotificationPermission();
@@ -108,34 +148,46 @@ export function WorkflowsHomeList({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return workflows.filter((wf) => {
-      const cfg = wf.triggerConfig || getDefaultTriggerConfig(wf.trigger);
-      const isAuto = cfg.mode === 'auto';
-      const isPaused = cfg.enabled === false;
-      if (filterMode === 'manual' && isAuto) return false;
-      if (filterMode === 'auto' && !isAuto) return false;
-      if (filterMode === 'paused' && !isPaused) return false;
-      if (!q) return true;
-      const summary = formatTriggerSummary(cfg, wf.trigger).toLowerCase();
-      return (
-        wf.name.toLowerCase().includes(q) ||
-        summary.includes(q) ||
-        (wf.description || '').toLowerCase().includes(q)
-      );
-    });
-  }, [workflows, search, filterMode]);
+    return workflows
+      .filter((wf) => {
+        const cfg = wf.triggerConfig || getDefaultTriggerConfig(wf.trigger);
+        const isAuto = cfg.mode === 'auto';
+        const isPaused = cfg.enabled === false;
+        if (filterMode === 'favorites' && !wf.favorite) return false;
+        if (filterMode === 'manual' && isAuto) return false;
+        if (filterMode === 'auto' && !isAuto) return false;
+        if (filterMode === 'paused' && !isPaused) return false;
+        if (folderFilter !== 'all' && (wf.folder || '').trim() !== folderFilter) return false;
+        if (!q) return true;
+        const summary = formatTriggerSummary(cfg, wf.trigger).toLowerCase();
+        const tagText = (wf.tags || []).join(' ').toLowerCase();
+        return (
+          wf.name.toLowerCase().includes(q) ||
+          summary.includes(q) ||
+          (wf.folder || '').toLowerCase().includes(q) ||
+          tagText.includes(q) ||
+          (wf.description || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (Boolean(a.favorite) !== Boolean(b.favorite)) return a.favorite ? -1 : 1;
+        return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+      });
+  }, [workflows, search, filterMode, folderFilter]);
 
   const counts = useMemo(() => {
+    let favorites = 0;
     let manual = 0;
     let auto = 0;
     let paused = 0;
     workflows.forEach((wf) => {
+      if (wf.favorite) favorites += 1;
       const cfg = wf.triggerConfig || getDefaultTriggerConfig(wf.trigger);
       if (cfg.mode === 'auto') auto += 1;
       else manual += 1;
       if (cfg.enabled === false) paused += 1;
     });
-    return { all: workflows.length, manual, auto, paused };
+    return { all: workflows.length, favorites, manual, auto, paused };
   }, [workflows]);
 
   return (
@@ -271,6 +323,96 @@ export function WorkflowsHomeList({
         </div>
       )}
 
+      {/* Compact utility tools row (Cloud Sync, History, Vault, Quiet Hours, Import) */}
+      <div
+        className={`px-3 sm:px-6 py-2 border-b flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+          isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white/80 border-slate-200'
+        }`}
+      >
+        {fbUser && onCloudSync && (
+          <button
+            type="button"
+            onClick={onCloudSync}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              syncStatus === 'error'
+                ? 'border-red-500/50 text-red-500 bg-red-500/10'
+                : syncStatus === 'synced'
+                  ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-300 bg-emerald-500/10'
+                  : isDark
+                    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {syncStatus === 'syncing' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Cloud className="w-3.5 h-3.5" />
+            )}
+            <span>{syncStatus === 'syncing' ? 'Syncing…' : syncMessage || 'Cloud Sync'}</span>
+          </button>
+        )}
+        {onOpenHistory && (
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              isDark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <History className="w-3.5 h-3.5 text-blue-500" />
+            <span>History</span>
+          </button>
+        )}
+        {onOpenVault && (
+          <button
+            type="button"
+            onClick={onOpenVault}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              isDark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+            <span>Vault</span>
+          </button>
+        )}
+        {onOpenQuietHours && (
+          <button
+            type="button"
+            onClick={onOpenQuietHours}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              isDark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Moon className="w-3.5 h-3.5 text-indigo-500" />
+            <span>Quiet Hours</span>
+          </button>
+        )}
+        {onOpenImportJson && (
+          <button
+            type="button"
+            onClick={onOpenImportJson}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              isDark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <FileJson className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Import JSON</span>
+          </button>
+        )}
+        {classicCount > 0 && onOpenImportClassic && (
+          <button
+            type="button"
+            onClick={onOpenImportClassic}
+            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              isDark ? 'border-purple-700/70 bg-purple-950/40 text-purple-200' : 'border-purple-300 bg-purple-50 text-purple-800'
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Import Classic ({classicCount})</span>
+          </button>
+        )}
+      </div>
+
       {/* Body */}
       <div className="p-3 sm:p-6 space-y-4 sm:space-y-6 flex-1 overflow-y-auto">
         {/* Search & filter bar */}
@@ -297,6 +439,7 @@ export function WorkflowsHomeList({
           <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {([
               ['all', `All (${counts.all})`],
+              ...(counts.favorites > 0 ? [['favorites', `★ (${counts.favorites})`] as const] : []),
               ['auto', `Auto (${counts.auto})`],
               ['manual', `Manual (${counts.manual})`],
               ['paused', `Paused (${counts.paused})`],
@@ -318,6 +461,41 @@ export function WorkflowsHomeList({
             ))}
           </div>
         </div>
+
+        {/* Folder filter chips */}
+        {folders.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <button
+              type="button"
+              onClick={() => setFolderFilter('all')}
+              className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                folderFilter === 'all'
+                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950'
+                  : isDark
+                    ? 'border-slate-700 bg-slate-900 text-slate-300'
+                    : 'border-slate-200 bg-white text-slate-600'
+              }`}
+            >
+              <Folder className="w-3 h-3" /> All folders
+            </button>
+            {folders.map((folder) => (
+              <button
+                key={folder}
+                type="button"
+                onClick={() => setFolderFilter(folderFilter === folder ? 'all' : folder)}
+                className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                  folderFilter === folder
+                    ? 'bg-amber-500 text-slate-950 border-amber-500'
+                    : isDark
+                      ? 'border-slate-700 bg-slate-900 text-slate-300'
+                      : 'border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                {folder}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Workflows list */}
         {workflows.length === 0 ? (
@@ -427,36 +605,68 @@ export function WorkflowsHomeList({
                         >
                           {summary}
                         </span>
+                        {wf.folder && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {wf.folder}
+                          </span>
+                        )}
+                        {(wf.tags || []).slice(0, 2).map((tag) => (
+                          <span
+                            key={tag}
+                            className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-300"
+                          >
+                            #{tag}
+                          </span>
+                        ))}
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onToggleEnabled(wf.id)}
-                      title={isPaused ? 'Enable workflow' : 'Pause workflow'}
-                      aria-label={isPaused ? `Enable ${wf.name}` : `Pause ${wf.name}`}
-                      className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
-                        isPaused
-                          ? isDark
-                            ? 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
-                            : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
-                          : isDark
-                            ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
-                            : 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                      }`}
-                    >
-                      {isPaused ? (
-                        <>
-                          <PauseCircle className="w-3.5 h-3.5" />
-                          <span className="hidden xs:inline">Off</span>
-                        </>
-                      ) : (
-                        <>
-                          <PlayCircle className="w-3.5 h-3.5" />
-                          <span className="hidden xs:inline">On</span>
-                        </>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onToggleFavorite && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite(wf.id)}
+                          aria-label={wf.favorite ? 'Unpin favorite' : 'Pin as favorite'}
+                          title={wf.favorite ? 'Unpin favorite' : 'Pin as favorite'}
+                          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
+                            wf.favorite
+                              ? 'border-amber-400 bg-amber-500/15 text-amber-500'
+                              : isDark
+                                ? 'border-slate-700 bg-slate-800 text-slate-400 hover:text-amber-400'
+                                : 'border-slate-200 bg-white text-slate-400 hover:text-amber-500'
+                          }`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${wf.favorite ? 'fill-current' : ''}`} />
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleEnabled(wf.id)}
+                        title={isPaused ? 'Enable workflow' : 'Pause workflow'}
+                        aria-label={isPaused ? `Enable ${wf.name}` : `Pause ${wf.name}`}
+                        className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                          isPaused
+                            ? isDark
+                              ? 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                            : isDark
+                              ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {isPaused ? (
+                          <>
+                            <PauseCircle className="w-3.5 h-3.5" />
+                            <span className="hidden xs:inline">Off</span>
+                          </>
+                        ) : (
+                          <>
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            <span className="hidden xs:inline">On</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Metadata */}

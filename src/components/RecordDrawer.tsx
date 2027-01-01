@@ -47,7 +47,11 @@ import {
   Upload,
   UserPlus,
   X,
+  Zap,
 } from 'lucide-react';
+import { FLOWKIT_CHANGED_EVENT, loadStoredWorkflows } from './flowkit/storage';
+import { FlowWorkflow, getDefaultTriggerConfig } from './flowkit/types';
+import { LiveFlowCallbacks, buildVarsFromRecord, executeFlowWorkflowLive } from './flowkit/liveRuntime';
 import {
   CHOICE_DOT_COLORS,
   CellValue,
@@ -158,6 +162,7 @@ interface RecordDrawerProps {
   ) => void;
   revisions?: RecordRevisionEntry[];
   onRollbackRevision?: (entry: RecordRevisionEntry) => void;
+  liveFlowCallbacks?: LiveFlowCallbacks;
 }
 
 const INPUT_BASE =
@@ -859,6 +864,7 @@ export function RecordDrawer({
   onOpenDirectChild,
   revisions = [],
   onRollbackRevision,
+  liveFlowCallbacks,
 }: RecordDrawerProps) {
   const existingRows = allRecords[library.id] || [];
   const presetKey = initialPreset ? JSON.stringify(initialPreset) : '';
@@ -874,6 +880,29 @@ export function RecordDrawer({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [wfMenuOpen, setWfMenuOpen] = useState(false);
+  const [manualWorkflows, setManualWorkflows] = useState<FlowWorkflow[]>(() => {
+    try {
+      return loadStoredWorkflows().filter((wf) => {
+        const cfg = wf.triggerConfig || getDefaultTriggerConfig(wf.trigger);
+        return cfg.mode === 'manual' && cfg.enabled !== false;
+      });
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    const refresh = () => {
+      setManualWorkflows(
+        loadStoredWorkflows().filter((wf) => {
+          const cfg = wf.triggerConfig || getDefaultTriggerConfig(wf.trigger);
+          return cfg.mode === 'manual' && cfg.enabled !== false;
+        })
+      );
+    };
+    window.addEventListener(FLOWKIT_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(FLOWKIT_CHANGED_EVENT, refresh);
+  }, []);
   const [calcFieldKey, setCalcFieldKey] = useState<string | null>(null);
   const [collapsedState, setCollapsedState] = useState<Record<string, boolean>>({});
   const [activePageByGroup, setActivePageByGroup] = useState<Record<string, string>>({});
@@ -1237,6 +1266,59 @@ export function RecordDrawer({
                 >
                   <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-amber-500' : ''}`} />
                 </button>
+              )}
+              {liveFlowCallbacks && manualWorkflows.length > 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setWfMenuOpen((o) => !o)}
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                      wfMenuOpen
+                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                        : 'hover:bg-[var(--bg-hover)] text-amber-500'
+                    }`}
+                    title="Run manual workflow on this record"
+                    aria-label="Run workflow"
+                  >
+                    <Zap className="w-3.5 h-3.5 fill-current" />
+                  </button>
+                  {wfMenuOpen && (
+                    <div className="absolute right-0 top-9 z-50 w-56 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] shadow-xl p-1.5 space-y-0.5">
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-faint)]">
+                        Run Workflow
+                      </div>
+                      {manualWorkflows.map((wf) => (
+                        <button
+                          key={wf.id}
+                          type="button"
+                          onClick={() => {
+                            setWfMenuOpen(false);
+                            const vars = buildVarsFromRecord(record, {
+                              eventType: 'button_clicked',
+                              libraryId: library.id,
+                            });
+                            vars['event.library'] = library.name;
+                            void executeFlowWorkflowLive(wf, liveFlowCallbacks, {
+                              triggerSource: `manual:${library.name}`,
+                              initialVars: vars,
+                              dryRun: false,
+                            }).then((log) => {
+                              liveFlowCallbacks.showToast(
+                                log.status === 'error'
+                                  ? `Workflow failed: ${log.errorMessage || wf.name}`
+                                  : `Ran "${wf.name}"`
+                              );
+                            });
+                          }}
+                          className="w-full text-left px-2.5 py-2 rounded-lg text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+                        >
+                          <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span className="truncate">{wf.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
               <button
                 type="button"
