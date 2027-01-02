@@ -14,6 +14,7 @@ import {
 } from '../services/publicSharing';
 import { generateQrDataUrl } from '../utils/qrCode';
 import { escapeHtmlBasic } from '../utils/studioStorage';
+import { auth } from '../firebase/config';
 
 export type SharePublicMode = 'form' | 'report' | 'portal';
 
@@ -70,9 +71,21 @@ export function SharePublicModal({
     setBusy(true);
     setError(null);
     try {
-      let url = '';
+      const prefix = mode === 'form' ? 'pf' : mode === 'portal' ? 'pt' : 'pr';
+      const randBytes = new Uint8Array(8);
+      const docId =
+        typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+          ? `${prefix}_${Array.from(crypto.getRandomValues(randBytes), (b) => b.toString(16).padStart(2, '0')).join('')}`
+          : `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      const param = mode === 'form' ? 'publicForm' : mode === 'portal' ? 'portal' : 'publicReport';
+      const url = buildPublicUrl(param, docId);
+
+      // Generate QR in parallel with the Firestore write to cut perceived latency
+      const qrPromise = generateQrDataUrl(url, 220).catch(() => null);
+
+      let truncatedRows = 0;
       if (mode === 'form') {
-        const res = await publishPublicForm({
+        await publishPublicForm({
           library,
           title,
           description,
@@ -80,39 +93,45 @@ export function SharePublicModal({
           onePerDevice,
           openAt: openAt || undefined,
           closeAt: closeAt || undefined,
+          existingId: docId,
         });
-        url = buildPublicUrl('publicForm', res.id);
       } else if (mode === 'report') {
+        const exportFields = library.fields.filter(
+          (f) => !isLayoutFieldType(f.type) && f.type !== 'password'
+        );
         const headers =
           reportHeaders && reportHeaders.length > 0
             ? reportHeaders
-            : library.fields.filter((f) => !isLayoutFieldType(f.type) && f.type !== 'password').map((f) => f.label);
+            : exportFields.map((f) => f.label);
         const rows =
           reportRows && reportRows.length > 0
             ? reportRows
-            : records.map((r) =>
-                library.fields
-                  .filter((f) => !isLayoutFieldType(f.type) && f.type !== 'password')
-                  .map((f) => formatCellText(r[f.key], f))
-              );
+            : records.map((r) => exportFields.map((f) => formatCellText(r[f.key], f)));
         const res = await publishPublicReport({
           libraryId: library.id,
           title,
           subtitle: description,
           headers,
           rows,
+          existingId: docId,
         });
-        url = buildPublicUrl('publicReport', res.id);
+        truncatedRows = res.truncatedRowCount || 0;
       } else {
-        const res = await publishPortfolioPortal({
+        await publishPortfolioPortal({
           library,
           title,
           description,
           records,
+          existingId: docId,
           getRecordTitle: (rec) => summarizeRecordTitle(library, rec),
           renderRecordHtml: (rec) => {
             const rowsHtml = library.fields
-              .filter((f) => !isLayoutFieldType(f.type) && f.key !== library.portfolioPasswordFieldKey && f.type !== 'password')
+              .filter(
+                (f) =>
+                  !isLayoutFieldType(f.type) &&
+                  f.key !== library.portfolioPasswordFieldKey &&
+                  f.type !== 'password'
+              )
               .map((f) => {
                 const val = formatCellText(rec[f.key], f);
                 return `<tr><td style="padding:8px 12px;font-weight:600;color:#475467;border-bottom:1px solid #e4e7ec;">${escapeHtmlBasic(f.label)}</td><td style="padding:8px 12px;border-bottom:1px solid #e4e7ec;">${escapeHtmlBasic(val)}</td></tr>`;
@@ -121,12 +140,16 @@ export function SharePublicModal({
             return `<table style="width:100%;border-collapse:collapse;">${rowsHtml}</table>`;
           },
         });
-        url = buildPublicUrl('portal', res.id);
       }
+
+      const qr = await qrPromise;
       setShareUrl(url);
-      const qr = await generateQrDataUrl(url, 220);
-      setQrUrl(qr);
-      onNotify?.('Public link & QR code generated.');
+      if (qr) setQrUrl(qr);
+      onNotify?.(
+        truncatedRows > 0
+          ? `Published! (${truncatedRows} extra row(s) omitted to fit size limit.)`
+          : 'Public link & QR code generated.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Publishing failed.');
     } finally {
@@ -167,6 +190,12 @@ export function SharePublicModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {!auth.currentUser && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 p-3 text-[12.5px] text-amber-800 dark:text-amber-200">
+            Please sign in with Google in <strong>Settings / Account</strong> before publishing.
+          </div>
+        )}
 
         {(mode === 'form' || mode === 'portal') && !isPortfolioAllowed && (
           <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 p-3.5 text-[12.5px] text-amber-800 dark:text-amber-200">

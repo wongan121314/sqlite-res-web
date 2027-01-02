@@ -12,6 +12,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { LibraryDef, RecordRow, isLayoutFieldType } from '../types/database';
@@ -109,6 +110,38 @@ export function getOrCreateDeviceToken(): string {
   }
 }
 
+const PUBLISH_TIMEOUT_MS = 12000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function assertOnlineForPublish(): void {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You appear to be offline. Reconnect to the internet and try publishing again.');
+  }
+}
+
+function friendlyPublishError(err: unknown): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/permission-denied|insufficient permissions/i.test(raw)) {
+    return new Error('Permission denied while publishing. Sign out and sign back in with a verified Google account, then retry.');
+  }
+  return err instanceof Error ? err : new Error(raw || 'Publishing failed.');
+}
+
 export async function publishPublicForm(params: {
   library: LibraryDef;
   title: string;
@@ -119,6 +152,7 @@ export async function publishPublicForm(params: {
   closeAt?: string;
   existingId?: string;
 }): Promise<PublicFormDef> {
+  assertOnlineForPublish();
   const user = auth.currentUser;
   if (!user) throw new Error('Sign in with Google first to publish a public form.');
   if (!params.library.isPortfolio) {
@@ -129,14 +163,18 @@ export async function publishPublicForm(params: {
   const safeFields = params.library.fields.filter(
     (f) => f.type !== 'password' && !isLayoutFieldType(f.type)
   );
+  const fieldsJson = JSON.stringify(safeFields);
+  if (fieldsJson.length > 195000) {
+    throw new Error('This form definition is too large to publish. Remove unused field options and try again.');
+  }
   const payload = {
     id,
     ownerUid: user.uid,
     libraryId: params.library.id,
-    libraryName: params.library.name,
-    title: params.title.trim() || params.library.name,
-    description: params.description.trim(),
-    fieldsJson: JSON.stringify(safeFields),
+    libraryName: params.library.name.slice(0, 120),
+    title: (params.title.trim() || params.library.name).slice(0, 200),
+    description: params.description.trim().slice(0, 1000),
+    fieldsJson,
     requireApproval: Boolean(params.requireApproval),
     onePerDevice: Boolean(params.onePerDevice),
     openAt: params.openAt || '',
@@ -145,7 +183,15 @@ export async function publishPublicForm(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  await setDoc(doc(db, 'publicForms', id), payload, { merge: true });
+  try {
+    await withTimeout(
+      setDoc(doc(db, 'publicForms', id), payload, { merge: true }),
+      PUBLISH_TIMEOUT_MS,
+      'Publishing timed out. Check your connection and try again.'
+    );
+  } catch (err) {
+    throw friendlyPublishError(err);
+  }
   return { ...payload };
 }
 
@@ -194,24 +240,59 @@ export async function publishPublicReport(params: {
   headers: string[];
   rows: string[][];
   existingId?: string;
-}): Promise<PublicReportDef> {
+}): Promise<PublicReportDef & { truncatedRowCount?: number }> {
+  assertOnlineForPublish();
   const user = auth.currentUser;
   if (!user) throw new Error('Sign in with Google first to publish a public report.');
   const id = params.existingId || makePublicId('pr');
+
+  // Keep rowsJson strictly under Firestore rule size cap (500 KB) so publish is fast and accepted
+  const MAX_ROWS_BYTES = 460000;
+  let rowsToSend = params.rows;
+  let rowsJson = JSON.stringify(rowsToSend);
+  let truncatedRowCount = 0;
+
+  if (rowsJson.length > MAX_ROWS_BYTES) {
+    let lo = 1;
+    let hi = rowsToSend.length;
+    let best = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const len = JSON.stringify(rowsToSend.slice(0, mid)).length;
+      if (len <= MAX_ROWS_BYTES) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    truncatedRowCount = Math.max(0, rowsToSend.length - best);
+    rowsToSend = rowsToSend.slice(0, best);
+    rowsJson = JSON.stringify(rowsToSend);
+  }
+
   const payload = {
     id,
     ownerUid: user.uid,
     libraryId: params.libraryId,
-    title: params.title.trim() || 'Public Report',
-    subtitle: params.subtitle.trim(),
+    title: (params.title.trim() || 'Public Report').slice(0, 200),
+    subtitle: params.subtitle.trim().slice(0, 1000),
     headers: params.headers,
-    rowsJson: JSON.stringify(params.rows),
+    rowsJson,
     active: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  await setDoc(doc(db, 'publicReports', id), payload, { merge: true });
-  return { ...payload };
+  try {
+    await withTimeout(
+      setDoc(doc(db, 'publicReports', id), payload, { merge: true }),
+      PUBLISH_TIMEOUT_MS,
+      'Publishing report timed out. Check your internet connection and try again.'
+    );
+  } catch (err) {
+    throw friendlyPublishError(err);
+  }
+  return { ...payload, truncatedRowCount };
 }
 
 export async function fetchPublicReport(reportId: string): Promise<PublicReportDef | null> {
@@ -229,6 +310,7 @@ export async function publishPortfolioPortal(params: {
   getRecordTitle: (record: RecordRow) => string;
   existingId?: string;
 }): Promise<PublicPortalDef> {
+  assertOnlineForPublish();
   const user = auth.currentUser;
   if (!user) throw new Error('Sign in with Google first to publish a portfolio portal.');
   if (!params.library.isPortfolio) {
@@ -245,30 +327,59 @@ export async function publishPortfolioPortal(params: {
     id: portalId,
     ownerUid: user.uid,
     libraryId: params.library.id,
-    title: params.title.trim() || `${params.library.name} Portal`,
-    description: params.description.trim(),
+    title: (params.title.trim() || `${params.library.name} Portal`).slice(0, 200),
+    description: params.description.trim().slice(0, 1000),
     requireAuth: true,
     entryCount: params.records.length,
     active: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  await setDoc(doc(db, 'publicPortals', portalId), portalDoc, { merge: true });
 
-  // Hash each password using SHA-256 before writing; plaintext password is NEVER stored.
-  for (const rec of params.records) {
-    const rawUser = String(rec[userKey] ?? '').trim();
-    const rawPass = String(rec[passKey] ?? '').trim();
-    if (!rawUser || !rawPass) continue;
-    const passwordHash = await sha256Hex(rawPass);
-    const entry: PublicPortalEntry = {
-      id: rec.__id,
-      username: rawUser.toLowerCase(),
-      passwordHash,
-      title: params.getRecordTitle(rec),
-      renderedHtml: params.renderRecordHtml(rec),
-    };
-    await setDoc(doc(db, 'publicPortals', portalId, 'entries', rec.__id), entry);
+  try {
+    await withTimeout(
+      setDoc(doc(db, 'publicPortals', portalId), portalDoc, { merge: true }),
+      PUBLISH_TIMEOUT_MS,
+      'Publishing portal timed out. Check your connection and try again.'
+    );
+
+    // Hash passwords in parallel, then write entries in fast Firestore batches instead of sequential awaits
+    const eligible = params.records.filter((rec) => {
+      const rawUser = String(rec[userKey] ?? '').trim();
+      const rawPass = String(rec[passKey] ?? '').trim();
+      return Boolean(rawUser && rawPass);
+    });
+
+    const entries: PublicPortalEntry[] = await Promise.all(
+      eligible.map(async (rec) => {
+        const rawUser = String(rec[userKey] ?? '').trim();
+        const rawPass = String(rec[passKey] ?? '').trim();
+        const passwordHash = await sha256Hex(rawPass);
+        return {
+          id: rec.__id,
+          username: rawUser.toLowerCase(),
+          passwordHash,
+          title: params.getRecordTitle(rec),
+          renderedHtml: params.renderRecordHtml(rec),
+        };
+      })
+    );
+
+    const BATCH_SIZE = 150;
+    for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+      const slice = entries.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      for (const entry of slice) {
+        batch.set(doc(db, 'publicPortals', portalId, 'entries', entry.id), entry);
+      }
+      await withTimeout(
+        batch.commit(),
+        PUBLISH_TIMEOUT_MS,
+        'Uploading portal records timed out. Check your connection and try again.'
+      );
+    }
+  } catch (err) {
+    throw friendlyPublishError(err);
   }
   return portalDoc;
 }
