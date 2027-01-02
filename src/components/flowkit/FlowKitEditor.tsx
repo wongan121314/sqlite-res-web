@@ -1593,6 +1593,7 @@ export function FlowKitEditor({
       <SnippetCanvasEditor
         workflow={activeSnippetWorkflow}
         workflows={workflows}
+        libraries={libraries}
         isDark={isDark}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         onBack={() => setViewMode('list')}

@@ -256,64 +256,134 @@ export const CONTROL_TEMPLATES: Array<{
   { keyword: 'function', label: 'function name( ) { }', desc: 'Declare reusable function block', hasCond: true },
 ];
 
+export type SdkScope = 'global' | 'library' | 'field' | 'schedule' | 'app' | 'sdk';
+export type SdkArgKind = 'library' | 'field' | 'value' | 'schedule';
+
 export interface SdkCatalogItem {
   sdkObj: string;
   member: string;
   memberKind: SdkMemberKind;
   desc: string;
   arity?: number;
+  scope?: SdkScope;
+  argKinds?: SdkArgKind[];
 }
 
 export const SDK_CATALOG: SdkCatalogItem[] = [
-  // Global, library & field events
-  { sdkObj: 'event', member: 'onRecordCreated', memberKind: 'event', desc: 'Library · when record is created', arity: 0 },
-  { sdkObj: 'event', member: 'onRecordUpdated', memberKind: 'event', desc: 'Library · when record is updated', arity: 0 },
-  { sdkObj: 'event', member: 'onRecordDeleted', memberKind: 'event', desc: 'Library · when record is deleted', arity: 0 },
-  { sdkObj: 'event', member: 'onRecordRestored', memberKind: 'event', desc: 'Library · when record is restored', arity: 0 },
-  { sdkObj: 'event', member: 'onFieldChanged', memberKind: 'event', desc: 'Field · when field value changes', arity: 1 },
-  { sdkObj: 'event', member: 'onFieldFilled', memberKind: 'event', desc: 'Field · when empty field gets a value', arity: 1 },
-  { sdkObj: 'event', member: 'onFieldCleared', memberKind: 'event', desc: 'Field · when field is cleared', arity: 1 },
-  { sdkObj: 'event', member: 'onStatusChanged', memberKind: 'event', desc: 'Field · when status updates', arity: 1 },
-  { sdkObj: 'event', member: 'onBackOnline', memberKind: 'event', desc: 'Global · when connection restores', arity: 0 },
-  { sdkObj: 'event', member: 'onBackOffline', memberKind: 'event', desc: 'Global · when device goes offline', arity: 0 },
-  { sdkObj: 'event', member: 'onFormSubmitted', memberKind: 'event', desc: 'App · when form is submitted', arity: 0 },
-  { sdkObj: 'event', member: 'onFormCancelled', memberKind: 'event', desc: 'App · when form is cancelled', arity: 0 },
-  { sdkObj: 'event', member: 'onChatMessage', memberKind: 'event', desc: 'Global · when new chat message arrives', arity: 0 },
-  { sdkObj: 'event', member: 'onSyncCompleted', memberKind: 'event', desc: 'Global · when Drive sync finishes', arity: 0 },
-  { sdkObj: 'event', member: 'onSyncFailed', memberKind: 'event', desc: 'Global · when Drive sync fails', arity: 0 },
-  { sdkObj: 'event', member: 'onDailySchedule', memberKind: 'event', desc: 'Schedule · daily timer trigger', arity: 1 },
-  { sdkObj: 'event', member: 'emit', memberKind: 'method', desc: 'Emit custom workspace event', arity: 1 },
+  // Library-specific events (accept Library dropdown)
+  { sdkObj: 'event', member: 'onRecordCreated', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record is created', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordUpdated', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record is updated', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordDeleted', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record is deleted', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordRestored', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a deleted record is restored', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordDuplicated', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record is duplicated', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordOpened', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record is opened', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordArchived', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record is archived', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordImported', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when records are imported', arity: 1 },
+  { sdkObj: 'event', member: 'onRecordExported', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when records are exported', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryCreated', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a library is created', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryUpdated', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when library design changes', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryDeleted', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a library is deleted', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryLocked', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a library is locked', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryUnlocked', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a library is unlocked', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryShared', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a library is shared', arity: 1 },
+  { sdkObj: 'event', member: 'onLibraryUnshared', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when library sharing stops', arity: 1 },
+  { sdkObj: 'event', member: 'onFormSubmitted', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record form is submitted', arity: 1 },
+  { sdkObj: 'event', member: 'onFormCancelled', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a record form is cancelled', arity: 1 },
+  { sdkObj: 'event', member: 'onPublicFormSubmitted', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a public form receives an entry', arity: 1 },
+  { sdkObj: 'event', member: 'onPublicReportViewed', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a public report is opened', arity: 1 },
+  { sdkObj: 'event', member: 'onChatMessage', memberKind: 'event', scope: 'library', argKinds: ['library'], desc: 'Library · when a chat message arrives', arity: 1 },
+
+  // Library + Field events (accept Library & Field dropdowns)
+  { sdkObj: 'event', member: 'onFieldChanged', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when field value changes', arity: 2 },
+  { sdkObj: 'event', member: 'onFieldFilled', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when empty field gets a value', arity: 2 },
+  { sdkObj: 'event', member: 'onFieldCleared', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when field value is cleared', arity: 2 },
+  { sdkObj: 'event', member: 'onFieldFocused', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when user focuses field', arity: 2 },
+  { sdkObj: 'event', member: 'onFieldBlurred', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when user leaves field', arity: 2 },
+  { sdkObj: 'event', member: 'onStatusChanged', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when status updates', arity: 2 },
+  { sdkObj: 'event', member: 'onCheckboxChecked', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when checkbox is checked', arity: 2 },
+  { sdkObj: 'event', member: 'onCheckboxUnchecked', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when checkbox is unchecked', arity: 2 },
+  { sdkObj: 'event', member: 'onNumberIncreased', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when number goes up', arity: 2 },
+  { sdkObj: 'event', member: 'onNumberDecreased', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when number goes down', arity: 2 },
+  { sdkObj: 'event', member: 'onDateReached', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when date/deadline arrives', arity: 2 },
+  { sdkObj: 'event', member: 'onDatePassed', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when date/deadline is overdue', arity: 2 },
+  { sdkObj: 'event', member: 'onFileAttached', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when file/photo is attached', arity: 2 },
+  { sdkObj: 'event', member: 'onFileRemoved', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when file/photo is removed', arity: 2 },
+  { sdkObj: 'event', member: 'onRelationLinked', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when linked record is added', arity: 2 },
+  { sdkObj: 'event', member: 'onRelationUnlinked', memberKind: 'event', scope: 'field', argKinds: ['library', 'field'], desc: 'Field · when linked record is removed', arity: 2 },
+
+  // Global / App / System events (with opposites)
+  { sdkObj: 'event', member: 'onAppOpened', memberKind: 'event', scope: 'global', desc: 'Global · when app starts', arity: 0 },
+  { sdkObj: 'event', member: 'onAppResumed', memberKind: 'event', scope: 'global', desc: 'Global · when tab returns to foreground', arity: 0 },
+  { sdkObj: 'event', member: 'onAppBackgrounded', memberKind: 'event', scope: 'global', desc: 'Global · when tab goes to background', arity: 0 },
+  { sdkObj: 'event', member: 'onBackOnline', memberKind: 'event', scope: 'global', desc: 'Global · when connection restores', arity: 0 },
+  { sdkObj: 'event', member: 'onBackOffline', memberKind: 'event', scope: 'global', desc: 'Global · when device goes offline', arity: 0 },
+  { sdkObj: 'event', member: 'onSyncStarted', memberKind: 'event', scope: 'global', desc: 'Global · when Drive sync starts', arity: 0 },
+  { sdkObj: 'event', member: 'onSyncCompleted', memberKind: 'event', scope: 'global', desc: 'Global · when Drive sync finishes', arity: 0 },
+  { sdkObj: 'event', member: 'onSyncFailed', memberKind: 'event', scope: 'global', desc: 'Global · when Drive sync fails', arity: 0 },
+  { sdkObj: 'event', member: 'onBackupCreated', memberKind: 'event', scope: 'global', desc: 'Global · when backup snapshot is saved', arity: 0 },
+  { sdkObj: 'event', member: 'onBackupRestored', memberKind: 'event', scope: 'global', desc: 'Global · when backup snapshot is restored', arity: 0 },
+  { sdkObj: 'event', member: 'onUserSignedIn', memberKind: 'event', scope: 'global', desc: 'Global · when user signs in', arity: 0 },
+  { sdkObj: 'event', member: 'onUserSignedOut', memberKind: 'event', scope: 'global', desc: 'Global · when user signs out', arity: 0 },
+  { sdkObj: 'event', member: 'onMentionReceived', memberKind: 'event', scope: 'global', desc: 'Global · when @mentioned in chat/doc', arity: 0 },
+  { sdkObj: 'event', member: 'onDarkModeEnabled', memberKind: 'event', scope: 'global', desc: 'Global · when dark mode turns on', arity: 0 },
+  { sdkObj: 'event', member: 'onLightModeEnabled', memberKind: 'event', scope: 'global', desc: 'Global · when light mode turns on', arity: 0 },
+  { sdkObj: 'event', member: 'onNotificationAllowed', memberKind: 'event', scope: 'global', desc: 'Global · when notifications are allowed', arity: 0 },
+  { sdkObj: 'event', member: 'onNotificationBlocked', memberKind: 'event', scope: 'global', desc: 'Global · when notifications are blocked', arity: 0 },
+  { sdkObj: 'event', member: 'onErrorOccurred', memberKind: 'event', scope: 'global', desc: 'Global · when an app error occurs', arity: 0 },
+  { sdkObj: 'event', member: 'onThresholdReached', memberKind: 'event', scope: 'global', argKinds: ['value'], desc: 'Global · when metric hits threshold', arity: 1 },
+
+  // Schedule events
+  { sdkObj: 'event', member: 'onDailySchedule', memberKind: 'event', scope: 'schedule', argKinds: ['schedule'], desc: 'Schedule · daily timer (e.g. "09:00")', arity: 1 },
+  { sdkObj: 'event', member: 'onWeeklySchedule', memberKind: 'event', scope: 'schedule', argKinds: ['schedule'], desc: 'Schedule · weekly timer (e.g. "Mon 09:00")', arity: 1 },
+  { sdkObj: 'event', member: 'onMonthlySchedule', memberKind: 'event', scope: 'schedule', argKinds: ['schedule'], desc: 'Schedule · monthly timer (e.g. "1 09:00")', arity: 1 },
+  { sdkObj: 'event', member: 'onInterval', memberKind: 'event', scope: 'schedule', argKinds: ['schedule'], desc: 'Schedule · repeat every N minutes', arity: 1 },
+  { sdkObj: 'event', member: 'emit', memberKind: 'method', scope: 'global', argKinds: ['value'], desc: 'Emit custom workspace event', arity: 1 },
+
   // Math SDK
-  { sdkObj: 'Math', member: 'PI', memberKind: 'prop', desc: '3.141592653589793' },
-  { sdkObj: 'Math', member: 'round', memberKind: 'method', desc: 'Round number', arity: 1 },
-  { sdkObj: 'Math', member: 'floor', memberKind: 'method', desc: 'Round down', arity: 1 },
-  { sdkObj: 'Math', member: 'ceil', memberKind: 'method', desc: 'Round up', arity: 1 },
-  { sdkObj: 'Math', member: 'abs', memberKind: 'method', desc: 'Absolute value', arity: 1 },
-  { sdkObj: 'Math', member: 'max', memberKind: 'method', desc: 'Largest of two numbers', arity: 2 },
-  { sdkObj: 'Math', member: 'min', memberKind: 'method', desc: 'Smallest of two numbers', arity: 2 },
-  { sdkObj: 'Math', member: 'pow', memberKind: 'method', desc: 'Power (base, exp)', arity: 2 },
-  { sdkObj: 'Math', member: 'sqrt', memberKind: 'method', desc: 'Square root', arity: 1 },
-  { sdkObj: 'Math', member: 'random', memberKind: 'method', desc: 'Random 0..1', arity: 0 },
+  { sdkObj: 'Math', member: 'PI', memberKind: 'prop', scope: 'sdk', desc: '3.141592653589793' },
+  { sdkObj: 'Math', member: 'round', memberKind: 'method', scope: 'sdk', desc: 'Round number', arity: 1 },
+  { sdkObj: 'Math', member: 'floor', memberKind: 'method', scope: 'sdk', desc: 'Round down', arity: 1 },
+  { sdkObj: 'Math', member: 'ceil', memberKind: 'method', scope: 'sdk', desc: 'Round up', arity: 1 },
+  { sdkObj: 'Math', member: 'abs', memberKind: 'method', scope: 'sdk', desc: 'Absolute value', arity: 1 },
+  { sdkObj: 'Math', member: 'max', memberKind: 'method', scope: 'sdk', desc: 'Largest of two numbers', arity: 2 },
+  { sdkObj: 'Math', member: 'min', memberKind: 'method', scope: 'sdk', desc: 'Smallest of two numbers', arity: 2 },
+  { sdkObj: 'Math', member: 'pow', memberKind: 'method', scope: 'sdk', desc: 'Power (base, exp)', arity: 2 },
+  { sdkObj: 'Math', member: 'sqrt', memberKind: 'method', scope: 'sdk', desc: 'Square root', arity: 1 },
+  { sdkObj: 'Math', member: 'random', memberKind: 'method', scope: 'sdk', desc: 'Random 0..1', arity: 0 },
+
   // Record SDK
-  { sdkObj: 'record', member: 'id', memberKind: 'prop', desc: 'Active record ID' },
-  { sdkObj: 'record', member: 'title', memberKind: 'prop', desc: 'Active record title' },
-  { sdkObj: 'record', member: 'get', memberKind: 'method', desc: 'Read field value', arity: 1 },
-  { sdkObj: 'record', member: 'set', memberKind: 'method', desc: 'Set field value', arity: 2 },
-  { sdkObj: 'record', member: 'save', memberKind: 'method', desc: 'Save record changes', arity: 0 },
+  { sdkObj: 'record', member: 'id', memberKind: 'prop', scope: 'sdk', desc: 'Active record ID' },
+  { sdkObj: 'record', member: 'title', memberKind: 'prop', scope: 'sdk', desc: 'Active record title' },
+  { sdkObj: 'record', member: 'get', memberKind: 'method', scope: 'sdk', argKinds: ['field'], desc: 'Read field value', arity: 1 },
+  { sdkObj: 'record', member: 'set', memberKind: 'method', scope: 'sdk', argKinds: ['field', 'value'], desc: 'Set field value', arity: 2 },
+  { sdkObj: 'record', member: 'save', memberKind: 'method', scope: 'sdk', desc: 'Save record changes', arity: 0 },
+
   // App SDK
-  { sdkObj: 'app', member: 'notify', memberKind: 'method', desc: 'Send notification', arity: 1 },
-  { sdkObj: 'app', member: 'toast', memberKind: 'method', desc: 'Show toast alert', arity: 1 },
-  { sdkObj: 'app', member: 'openScreen', memberKind: 'method', desc: 'Navigate to screen', arity: 1 },
-  { sdkObj: 'app', member: 'copy', memberKind: 'method', desc: 'Copy text to clipboard', arity: 1 },
-  { sdkObj: 'app', member: 'now', memberKind: 'method', desc: 'Current ISO timestamp', arity: 0 },
-  { sdkObj: 'app', member: 'log', memberKind: 'method', desc: 'Log message to console', arity: 1 },
+  { sdkObj: 'app', member: 'notify', memberKind: 'method', scope: 'app', desc: 'Send notification', arity: 1 },
+  { sdkObj: 'app', member: 'toast', memberKind: 'method', scope: 'app', desc: 'Show toast alert', arity: 1 },
+  { sdkObj: 'app', member: 'openScreen', memberKind: 'method', scope: 'app', desc: 'Navigate to screen', arity: 1 },
+  { sdkObj: 'app', member: 'copy', memberKind: 'method', scope: 'app', desc: 'Copy text to clipboard', arity: 1 },
+  { sdkObj: 'app', member: 'now', memberKind: 'method', scope: 'app', desc: 'Current ISO timestamp', arity: 0 },
+  { sdkObj: 'app', member: 'log', memberKind: 'method', scope: 'app', desc: 'Log message to console', arity: 1 },
 ];
+
+export function findSdkCatalogItem(sdkObj?: string, member?: string): SdkCatalogItem | undefined {
+  if (!member) return undefined;
+  return SDK_CATALOG.find(
+    (s) => s.member === member && (!sdkObj || s.sdkObj === sdkObj)
+  );
+}
+
+export function getSdkArgKinds(sdkObj?: string, member?: string): SdkArgKind[] {
+  return findSdkCatalogItem(sdkObj, member)?.argKinds || [];
+}
 
 export interface PickerCatalogItem {
   id: string;
   group: SnippetGroup;
   label: string;
   desc: string;
+  scope?: SdkScope;
   /** Applicable when opening in line mode vs token mode */
   forLine?: boolean;
   forToken?: boolean;
@@ -631,13 +701,22 @@ export function buildBasePickerItems(): PickerCatalogItem[] {
   // F — SDK & Events
   for (const s of SDK_CATALOG) {
     const arity = s.arity ?? 0;
+    const argHint =
+      s.argKinds && s.argKinds.length > 0
+        ? s.argKinds.join(', ')
+        : arity === 2
+          ? ' , '
+          : arity === 1
+            ? ' '
+            : '';
     const label =
       s.memberKind === 'prop'
         ? `${s.sdkObj}.${s.member}`
-        : `${s.sdkObj}.${s.member}(${arity === 2 ? ' , ' : ''})`;
+        : `${s.sdkObj}.${s.member}(${argHint})`;
     items.push({
       id: `f_${s.sdkObj}_${s.member}`,
       group: 'F',
+      scope: s.scope,
       label,
       desc: s.desc,
       forLine: true,

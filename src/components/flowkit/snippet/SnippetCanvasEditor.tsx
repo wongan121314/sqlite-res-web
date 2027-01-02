@@ -30,14 +30,18 @@ import {
   Undo2,
   VolumeX,
 } from 'lucide-react';
+import type { LibraryDef } from '../../../types/database';
 import type { FlowWorkflow } from '../types';
 import {
   GROUP_META,
   NestedSlotStep,
+  SdkArgKind,
   SnippetLine,
   SnippetTemplate,
   SnippetToken,
   TokenSlotRef,
+  getSdkArgKinds,
+  makeToken,
 } from './snippetTypes';
 import {
   cloneLine,
@@ -55,6 +59,7 @@ import {
   outdentLine,
   serializeSnippetToCode,
   setAllCollapsed,
+  setTokenListAtRef,
   updateLineById,
   updateTokenAtRef,
 } from './snippetTree';
@@ -81,6 +86,7 @@ function sameTokenRef(a: TokenSlotRef | null, b: TokenSlotRef | null): boolean {
 export function SnippetCanvasEditor({
   workflow,
   workflows,
+  libraries = [],
   isDark,
   onToggleTheme,
   onBack,
@@ -90,6 +96,7 @@ export function SnippetCanvasEditor({
 }: {
   workflow: FlowWorkflow;
   workflows: FlowWorkflow[];
+  libraries?: LibraryDef[];
   isDark: boolean;
   onToggleTheme: () => void;
   onBack: () => void;
@@ -133,6 +140,26 @@ export function SnippetCanvasEditor({
   const [clipboardLine, setClipboardLine] = useState<SnippetLine | null>(null);
   const [blankConfirm, setBlankConfirm] = useState(false);
   const blankTimerRef = useRef<number | null>(null);
+  const [slotContext, setSlotContext] = useState<{ argKind?: SdkArgKind; libraryHint?: string } | null>(null);
+  const [dropdownSlot, setDropdownSlot] = useState<{
+    lineId: string;
+    argIndex: number;
+    nested: NestedSlotStep[];
+    argKind: 'library' | 'field';
+    libraryHint?: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Close inline dropdown on Escape
+  useEffect(() => {
+    if (!dropdownSlot) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDropdownSlot(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dropdownSlot]);
 
   // Reset editor when switching active workflow
   useEffect(() => {
@@ -142,6 +169,8 @@ export function SnippetCanvasEditor({
     setSelectedLineId(null);
     setSelectedTokenRef(null);
     setTokenSlotRef(null);
+    setSlotContext(null);
+    setDropdownSlot(null);
     setPickerOpen(false);
     setLineEditOpen(false);
     setBlankConfirm(false);
@@ -216,16 +245,80 @@ export function SnippetCanvasEditor({
   const openAddLinePicker = (parentId: string | null, index: number) => {
     setLineInsertTarget({ parentId, index });
     setTokenSlotRef(null);
+    setSlotContext(null);
+    setDropdownSlot(null);
     setPickerMode('line');
     setPickerOpen(true);
   };
 
-  const openTokenSlotPicker = (ref: TokenSlotRef) => {
+  const openTokenSlotPicker = (
+    ref: TokenSlotRef,
+    ctx?: { argKind?: SdkArgKind; libraryHint?: string }
+  ) => {
     setSelectedLineId(ref.lineId);
     setSelectedTokenRef(null);
     setTokenSlotRef(ref);
+    setSlotContext(ctx || null);
+    setDropdownSlot(null);
     setPickerMode('token');
     setPickerOpen(true);
+  };
+
+  const unquoteTokenText = (slot?: SnippetToken[]): string => {
+    if (!slot || slot.length === 0) return '';
+    const first = slot[0];
+    if (!first) return '';
+    if (first.kind === 'string') {
+      try {
+        const parsed = JSON.parse(first.text);
+        if (typeof parsed === 'string') return parsed.trim();
+      } catch {
+        return first.text.replace(/^["'`]|["'`]$/g, '').trim();
+      }
+    }
+    return first.text.trim();
+  };
+
+  const findLibraryMatch = (hint?: string): LibraryDef | undefined => {
+    if (!hint) return undefined;
+    const h = hint.trim().toLowerCase();
+    return libraries.find((l) => l.name.toLowerCase() === h || l.id.toLowerCase() === h);
+  };
+
+  const openInlineDropdown = (
+    e: React.MouseEvent,
+    payload: {
+      lineId: string;
+      argIndex: number;
+      nested: NestedSlotStep[];
+      argKind: 'library' | 'field';
+      libraryHint?: string;
+    }
+  ) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const maxW = 248;
+    const x = Math.max(8, Math.min(rect.left, window.innerWidth - maxW - 8));
+    const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 280));
+    setSelectedLineId(payload.lineId);
+    setSelectedTokenRef(null);
+    setDropdownSlot({ ...payload, x, y });
+  };
+
+  const applyInlineDropdownValue = (value: string) => {
+    if (!dropdownSlot) return;
+    commitLines(
+      setTokenListAtRef(
+        lines,
+        {
+          lineId: dropdownSlot.lineId,
+          argIndex: dropdownSlot.argIndex,
+          nested: dropdownSlot.nested,
+        },
+        () => [makeToken('A', 'string', JSON.stringify(value))]
+      )
+    );
+    setDropdownSlot(null);
   };
 
   const handleOpenEdit = () => {
@@ -307,10 +400,15 @@ export function SnippetCanvasEditor({
     argIndex: number,
     nested: NestedSlotStep[],
     tokens: SnippetToken[],
-    options?: { insideNestedOp?: boolean; placeholder?: string }
+    options?: {
+      insideNestedOp?: boolean;
+      placeholder?: string;
+      slotContext?: { argKind?: SdkArgKind; libraryHint?: string };
+    }
   ): React.ReactNode => {
     const insideNestedOp = Boolean(options?.insideNestedOp);
     const placeholder = options?.placeholder || '__';
+    const ctx = options?.slotContext;
 
     if (!tokens || tokens.length === 0) {
       if (previewMode) return <span className={isDark ? 'text-slate-600' : 'text-slate-400'}>{placeholder}</span>;
@@ -319,7 +417,7 @@ export function SnippetCanvasEditor({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            openTokenSlotPicker({ lineId, argIndex, nested, insertIndex: 0 });
+            openTokenSlotPicker({ lineId, argIndex, nested, insertIndex: 0 }, ctx);
           }}
           className={`px-1.5 py-0.5 rounded border border-dashed font-mono text-[11.5px] leading-none cursor-pointer ${
             isDark
@@ -491,6 +589,7 @@ export function SnippetCanvasEditor({
 
           if (tok.kind === 'sdk') {
             const sdkArgs = tok.args || [];
+            const argKinds = getSdkArgKinds(tok.sdkObj, tok.text);
             return (
               <span
                 key={tok.id}
@@ -503,18 +602,51 @@ export function SnippetCanvasEditor({
                 {tok.memberKind !== 'prop' && (
                   <>
                     <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>(</span>
-                    {sdkArgs.map((argTokens, aIdx) => (
-                      <React.Fragment key={aIdx}>
-                        {aIdx > 0 && <span className={isDark ? 'text-slate-400 mr-0.5' : 'text-slate-500 mr-0.5'}>,</span>}
-                        {renderTokenSlot(
-                          lineId,
-                          argIndex,
-                          [...nested, { tokenId: tok.id, argIndex: aIdx }],
-                          argTokens,
-                          { insideNestedOp: false, placeholder: 'value' }
-                        )}
-                      </React.Fragment>
-                    ))}
+                    {sdkArgs.map((argTokens, aIdx) => {
+                      const argKind = argKinds[aIdx];
+                      const libHint =
+                        argKind === 'field' && argKinds[0] === 'library'
+                          ? unquoteTokenText(sdkArgs[0])
+                          : undefined;
+                      const slotNested = [...nested, { tokenId: tok.id, argIndex: aIdx }];
+                      const showPickerChevron =
+                        !previewMode && (argKind === 'library' || argKind === 'field');
+                      return (
+                        <React.Fragment key={aIdx}>
+                          {aIdx > 0 && <span className={isDark ? 'text-slate-400 mr-0.5' : 'text-slate-500 mr-0.5'}>,</span>}
+                          <span className="inline-flex items-center gap-0.5">
+                            {renderTokenSlot(lineId, argIndex, slotNested, argTokens, {
+                              insideNestedOp: false,
+                              placeholder: argKind || 'value',
+                              slotContext: argKind ? { argKind, libraryHint: libHint } : undefined,
+                            })}
+                            {showPickerChevron && (
+                              <button
+                                type="button"
+                                title={argKind === 'library' ? 'Select library' : 'Select field'}
+                                aria-label={argKind === 'library' ? 'Select library' : 'Select field'}
+                                onClick={(e) =>
+                                  openInlineDropdown(e, {
+                                    lineId,
+                                    argIndex,
+                                    nested: slotNested,
+                                    argKind,
+                                    libraryHint: libHint,
+                                  })
+                                }
+                                className={`w-4 h-4 rounded inline-flex items-center justify-center border shrink-0 cursor-pointer ${
+                                  isDark
+                                    ? 'bg-slate-800 border-cyan-700 text-cyan-300 hover:bg-cyan-950'
+                                    : 'bg-cyan-50 border-cyan-300 text-cyan-700 hover:bg-cyan-100'
+                                }`}
+                              >
+                                <ChevronDown className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </span>
+                        </React.Fragment>
+                      );
+                    })}
                     <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>)</span>
                   </>
                 )}
@@ -547,7 +679,7 @@ export function SnippetCanvasEditor({
             title="Append token"
             onClick={(e) => {
               e.stopPropagation();
-              openTokenSlotPicker({ lineId, argIndex, nested, insertIndex: tokens.length });
+              openTokenSlotPicker({ lineId, argIndex, nested, insertIndex: tokens.length }, ctx);
             }}
             className={`w-4 h-4 rounded-full border inline-flex items-center justify-center ml-0.5 shrink-0 cursor-pointer ${
               isDark
@@ -694,6 +826,7 @@ export function SnippetCanvasEditor({
     if (ln.kind === 'sdk') {
       const fullName = ln.sdkObj ? `${ln.sdkObj}.${ln.sdkMember || 'prop'}` : ln.sdkMember || 'prop';
       const sdkArgs = ln.args || [];
+      const argKinds = getSdkArgKinds(ln.sdkObj, ln.sdkMember);
       return (
         <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
           <span className={isDark ? 'text-cyan-400 font-semibold' : 'text-cyan-700 font-semibold'}>
@@ -702,12 +835,49 @@ export function SnippetCanvasEditor({
           {ln.memberKind !== 'prop' && (
             <>
               <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>(</span>
-              {sdkArgs.map((slot, aIdx) => (
-                <React.Fragment key={aIdx}>
-                  {aIdx > 0 && <span className={isDark ? 'text-slate-400 mr-1' : 'text-slate-500 mr-1'}>,</span>}
-                  {renderTokenSlot(ln.id, aIdx, [], slot, { placeholder: 'arg' })}
-                </React.Fragment>
-              ))}
+              {sdkArgs.map((slot, aIdx) => {
+                const argKind = argKinds[aIdx];
+                const libHint =
+                  argKind === 'field' && argKinds[0] === 'library'
+                    ? unquoteTokenText(sdkArgs[0])
+                    : undefined;
+                const showPickerChevron =
+                  !previewMode && (argKind === 'library' || argKind === 'field');
+                return (
+                  <React.Fragment key={aIdx}>
+                    {aIdx > 0 && <span className={isDark ? 'text-slate-400 mr-1' : 'text-slate-500 mr-1'}>,</span>}
+                    <span className="inline-flex items-center gap-0.5">
+                      {renderTokenSlot(ln.id, aIdx, [], slot, {
+                        placeholder: argKind || 'arg',
+                        slotContext: argKind ? { argKind, libraryHint: libHint } : undefined,
+                      })}
+                      {showPickerChevron && (
+                        <button
+                          type="button"
+                          title={argKind === 'library' ? 'Select library' : 'Select field'}
+                          aria-label={argKind === 'library' ? 'Select library' : 'Select field'}
+                          onClick={(e) =>
+                            openInlineDropdown(e, {
+                              lineId: ln.id,
+                              argIndex: aIdx,
+                              nested: [],
+                              argKind,
+                              libraryHint: libHint,
+                            })
+                          }
+                          className={`w-4 h-4 rounded inline-flex items-center justify-center border shrink-0 cursor-pointer ${
+                            isDark
+                              ? 'bg-slate-800 border-cyan-700 text-cyan-300 hover:bg-cyan-950'
+                              : 'bg-cyan-50 border-cyan-300 text-cyan-700 hover:bg-cyan-100'
+                          }`}
+                        >
+                          <ChevronDown className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </span>
+                  </React.Fragment>
+                );
+              })}
               <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>);</span>
               {trailingPlusBtn}
             </>
@@ -1164,6 +1334,7 @@ export function SnippetCanvasEditor({
         onClick={() => {
           setSelectedLineId(null);
           setSelectedTokenRef(null);
+          setDropdownSlot(null);
         }}
       >
         <div className="min-w-max pb-24">
@@ -1178,12 +1349,112 @@ export function SnippetCanvasEditor({
         </div>
       </div>
 
+      {/* Inline Canvas Dropdown for Library / Field Selection */}
+      {dropdownSlot && (() => {
+        const matchedLib = dropdownSlot.argKind === 'field' ? findLibraryMatch(dropdownSlot.libraryHint) : undefined;
+        const fieldItems = matchedLib
+          ? matchedLib.fields.map((f) => ({
+              key: `${matchedLib.id}_${f.id}`,
+              label: f.label,
+              sub: `${f.key} · ${f.type}`,
+              value: f.key,
+            }))
+          : libraries.flatMap((lib) =>
+              lib.fields.map((f) => ({
+                key: `${lib.id}_${f.id}`,
+                label: f.label,
+                sub: `${lib.name} · ${f.key}`,
+                value: f.key,
+              }))
+            );
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setDropdownSlot(null)}
+            />
+            <div
+              role="listbox"
+              aria-label={dropdownSlot.argKind === 'library' ? 'Workspace libraries' : 'Library fields'}
+              style={{ left: dropdownSlot.x, top: dropdownSlot.y, width: 248 }}
+              className={`fixed z-50 rounded-xl border shadow-xl overflow-hidden ${
+                isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+              }`}
+            >
+              <div
+                className={`px-3 py-2 border-b text-[11px] font-bold uppercase tracking-wider flex items-center justify-between ${
+                  isDark ? 'bg-slate-800 border-slate-700 text-cyan-300' : 'bg-cyan-50 border-slate-200 text-cyan-800'
+                }`}
+              >
+                <span>
+                  {dropdownSlot.argKind === 'library'
+                    ? 'Select Library'
+                    : matchedLib
+                      ? `Fields · ${matchedLib.name}`
+                      : 'Select Field'}
+                </span>
+                <span className="text-[10px] font-mono opacity-75">
+                  {dropdownSlot.argKind === 'library' ? libraries.length : fieldItems.length}
+                </span>
+              </div>
+              <div className="max-h-60 overflow-y-auto p-1">
+                {dropdownSlot.argKind === 'library' ? (
+                  libraries.length === 0 ? (
+                    <div className={`px-3 py-4 text-center text-[12px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      No libraries created yet.
+                    </div>
+                  ) : (
+                    libraries.map((lib) => (
+                      <button
+                        key={lib.id}
+                        type="button"
+                        onClick={() => applyInlineDropdownValue(lib.name)}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-[12.5px] cursor-pointer ${
+                          isDark ? 'hover:bg-slate-800 text-slate-100' : 'hover:bg-cyan-50 text-slate-900'
+                        }`}
+                      >
+                        <span className="font-semibold truncate">{lib.name}</span>
+                        <span className={`text-[10.5px] font-mono shrink-0 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          {lib.fields.length}f
+                        </span>
+                      </button>
+                    ))
+                  )
+                ) : fieldItems.length === 0 ? (
+                  <div className={`px-3 py-4 text-center text-[12px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    No fields found.
+                  </div>
+                ) : (
+                  fieldItems.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => applyInlineDropdownValue(item.value)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-[12px] cursor-pointer ${
+                        isDark ? 'hover:bg-slate-800 text-slate-100' : 'hover:bg-cyan-50 text-slate-900'
+                      }`}
+                    >
+                      <span className="font-semibold truncate">{item.label}</span>
+                      <span className={`text-[10px] font-mono truncate max-w-[110px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        {item.sub}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </>
+        );
+      })()}
+
       {/* Sheets & Modals */}
       <SnippetPickerSheet
         open={pickerOpen}
         mode={pickerMode}
         isDark={isDark}
         lines={lines}
+        libraries={libraries}
+        slotContext={slotContext}
         editingToken={editingToken}
         onClose={() => setPickerOpen(false)}
         onPickLine={(newLine) => {
@@ -1215,6 +1486,7 @@ export function SnippetCanvasEditor({
         open={lineEditOpen}
         line={selectedLine}
         allLines={lines}
+        libraries={libraries}
         isDark={isDark}
         onClose={() => setLineEditOpen(false)}
         onSave={(patch) => {

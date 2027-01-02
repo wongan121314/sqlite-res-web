@@ -17,13 +17,16 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import type { LibraryDef } from '../../../types/database';
 import type { FlowWorkflow } from '../types';
 import {
   BINARY_OPS,
   CONTROL_TEMPLATES,
   GROUP_META,
   SNIPPET_TEMPLATES,
+  SdkArgKind,
   SdkMemberKind,
+  SdkScope,
   SnippetGroup,
   SnippetLine,
   SnippetTemplate,
@@ -31,6 +34,7 @@ import {
   UNARY_OPS,
   buildBasePickerItems,
   discoverDeclaredVars,
+  getSdkArgKinds,
   makeEmptyArgs,
   makeToken,
   snUid,
@@ -46,6 +50,8 @@ export function SnippetPickerSheet({
   mode,
   isDark,
   lines,
+  libraries = [],
+  slotContext,
   editingToken,
   onClose,
   onPickLine,
@@ -58,6 +64,8 @@ export function SnippetPickerSheet({
   mode: 'line' | 'token' | 'edit_token';
   isDark: boolean;
   lines: SnippetLine[];
+  libraries?: LibraryDef[];
+  slotContext?: { argKind?: SdkArgKind; libraryHint?: string } | null;
   editingToken?: SnippetToken | null;
   onClose: () => void;
   onPickLine: (line: SnippetLine) => void;
@@ -68,6 +76,7 @@ export function SnippetPickerSheet({
 }) {
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<'ALL' | SnippetGroup>('ALL');
+  const [scopeFilter, setScopeFilter] = useState<'ALL' | SdkScope>('ALL');
   const [customText, setCustomText] = useState('');
   const [customSdkObj, setCustomSdkObj] = useState('app');
   const [customSdkMember, setCustomSdkMember] = useState('');
@@ -84,6 +93,7 @@ export function SnippetPickerSheet({
     if (open) {
       setSearch('');
       setGroupFilter('ALL');
+      setScopeFilter('ALL');
       setCustomText('');
       setConfirmDelTok(false);
       if (editingToken) {
@@ -104,20 +114,59 @@ export function SnippetPickerSheet({
       if (isLine && !item.forLine) return false;
       if (!isLine && !item.forToken) return false;
       if (groupFilter !== 'ALL' && item.group !== groupFilter) return false;
+      if (groupFilter === 'F' && scopeFilter !== 'ALL' && item.scope !== scopeFilter) return false;
       if (!q) return true;
       return (
         item.label.toLowerCase().includes(q) ||
         item.desc.toLowerCase().includes(q) ||
-        item.group.toLowerCase() === q
+        item.group.toLowerCase() === q ||
+        (item.scope && item.scope.toLowerCase().includes(q))
       );
     });
-  }, [baseItems, groupFilter, mode, search]);
+  }, [baseItems, groupFilter, mode, scopeFilter, search]);
 
   const filteredVars = useMemo(() => {
     if (groupFilter !== 'ALL' && groupFilter !== 'V') return [];
     const q = search.trim().toLowerCase();
     return declaredVars.filter((v) => !q || v.toLowerCase().includes(q));
   }, [declaredVars, groupFilter, search]);
+
+  const suggestedLibraries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return libraries.filter((lib) => !q || lib.name.toLowerCase().includes(q));
+  }, [libraries, search]);
+
+  const matchedHintLib = useMemo(() => {
+    const hint = (slotContext?.libraryHint || '').trim().toLowerCase();
+    if (!hint) return null;
+    return libraries.find(
+      (l) => l.name.toLowerCase() === hint || l.id.toLowerCase() === hint
+    ) || null;
+  }, [libraries, slotContext?.libraryHint]);
+
+  const suggestedFields = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const sourceLibs = matchedHintLib ? [matchedHintLib] : libraries;
+    const out: Array<{ key: string; label: string; libName: string }> = [];
+    const seen = new Set<string>();
+    for (const lib of sourceLibs) {
+      for (const f of lib.fields || []) {
+        if (f.type.startsWith('layout_')) continue;
+        const k = `${lib.id}:${f.key}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (
+          !q ||
+          f.key.toLowerCase().includes(q) ||
+          f.label.toLowerCase().includes(q) ||
+          lib.name.toLowerCase().includes(q)
+        ) {
+          out.push({ key: f.key, label: f.label, libName: lib.name });
+        }
+      }
+    }
+    return out;
+  }, [libraries, matchedHintLib, search]);
 
   if (!open) return null;
 
@@ -437,7 +486,10 @@ export function SnippetPickerSheet({
                     <button
                       key={g}
                       type="button"
-                      onClick={() => setGroupFilter(g)}
+                      onClick={() => {
+                        setGroupFilter(g);
+                        setScopeFilter('ALL');
+                      }}
                       className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-bold shrink-0 cursor-pointer ${
                         active
                           ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
@@ -460,6 +512,38 @@ export function SnippetPickerSheet({
                   );
                 })}
               </div>
+
+              {groupFilter === 'F' && (
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {([
+                    ['ALL', 'All F'],
+                    ['library', 'Library'],
+                    ['field', 'Field'],
+                    ['global', 'Global'],
+                    ['schedule', 'Schedule'],
+                    ['app', 'App'],
+                    ['sdk', 'SDK'],
+                  ] as Array<['ALL' | SdkScope, string]>).map(([sc, lbl]) => {
+                    const active = scopeFilter === sc;
+                    return (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => setScopeFilter(sc)}
+                        className={`h-7 px-2.5 rounded-md border text-[11px] font-semibold shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-cyan-600 text-white border-cyan-600'
+                            : isDark
+                              ? 'bg-slate-800 border-slate-700 text-slate-300'
+                              : 'bg-white border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Quick custom entry (wraps cleanly below 420px) */}
               <div className="flex flex-col min-[420px]:flex-row gap-1.5">
@@ -503,6 +587,68 @@ export function SnippetPickerSheet({
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {/* Contextual Library Suggestions */}
+              {mode === 'token' && slotContext?.argKind === 'library' && suggestedLibraries.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className={`text-[10.5px] font-bold uppercase tracking-wider ${mutedText}`}>
+                    Workspace Libraries
+                  </div>
+                  <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {suggestedLibraries.map((lib) => (
+                      <button
+                        key={lib.id}
+                        type="button"
+                        onClick={() => {
+                          onPickToken(makeToken('A', 'string', JSON.stringify(lib.name)));
+                          onClose();
+                        }}
+                        className={`text-left px-2.5 py-2 rounded-lg border font-mono text-[12px] font-semibold cursor-pointer ${
+                          isDark
+                            ? 'bg-cyan-950 border-cyan-800 text-cyan-200 hover:bg-cyan-900'
+                            : 'bg-cyan-50 border-cyan-200 text-cyan-900 hover:bg-cyan-100'
+                        }`}
+                      >
+                        <div className="truncate">{lib.name}</div>
+                        <div className={`text-[10px] font-sans font-normal ${mutedText}`}>
+                          {(lib.fields || []).filter((f) => !f.type.startsWith('layout_')).length} fields
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Contextual Field Suggestions */}
+              {mode === 'token' && slotContext?.argKind === 'field' && suggestedFields.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className={`text-[10.5px] font-bold uppercase tracking-wider ${mutedText}`}>
+                    {matchedHintLib ? `Fields in ${matchedHintLib.name}` : 'Workspace Fields'}
+                  </div>
+                  <div className="grid grid-cols-1 min-[340px]:grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {suggestedFields.slice(0, 36).map((fld) => (
+                      <button
+                        key={`${fld.libName}_${fld.key}`}
+                        type="button"
+                        onClick={() => {
+                          onPickToken(makeToken('A', 'string', JSON.stringify(fld.key)));
+                          onClose();
+                        }}
+                        className={`text-left px-2.5 py-2 rounded-lg border font-mono text-[12px] font-semibold cursor-pointer ${
+                          isDark
+                            ? 'bg-cyan-950 border-cyan-800 text-cyan-200 hover:bg-cyan-900'
+                            : 'bg-cyan-50 border-cyan-200 text-cyan-900 hover:bg-cyan-100'
+                        }`}
+                      >
+                        <div className="truncate">{fld.label}</div>
+                        <div className={`text-[10px] font-mono font-normal truncate ${mutedText}`}>
+                          {fld.key}{matchedHintLib ? '' : ` · ${fld.libName}`}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Auto-discovered declared variables */}
               {filteredVars.length > 0 && (
                 <div className="space-y-1.5">
@@ -654,6 +800,7 @@ export function LineEditSheet({
   open,
   line,
   allLines,
+  libraries = [],
   isDark,
   onClose,
   onSave,
@@ -662,6 +809,7 @@ export function LineEditSheet({
   open: boolean;
   line: SnippetLine | null;
   allLines: SnippetLine[];
+  libraries?: LibraryDef[];
   isDark: boolean;
   onClose: () => void;
   onSave: (patch: Partial<SnippetLine>) => void;
@@ -676,11 +824,21 @@ export function LineEditSheet({
   const [sdkObj, setSdkObj] = useState('app');
   const [sdkMember, setSdkMember] = useState('');
   const [memberKind, setMemberKind] = useState<SdkMemberKind>('method');
+  const [sdkLibArg, setSdkLibArg] = useState('');
+  const [sdkFieldArg, setSdkFieldArg] = useState('');
   const [muted, setMuted] = useState(false);
   const [note, setNote] = useState('');
   const [confirmDel, setConfirmDel] = useState(false);
 
   const declaredVars = useMemo(() => discoverDeclaredVars(allLines), [allLines]);
+
+  const unquoteArg = (slot?: SnippetToken[]) => {
+    const raw = slot?.[0]?.text || '';
+    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+      return raw.slice(1, -1);
+    }
+    return raw;
+  };
 
   React.useEffect(() => {
     if (open && line) {
@@ -693,6 +851,11 @@ export function LineEditSheet({
       setSdkObj(line.sdkObj || 'app');
       setSdkMember(line.sdkMember || '');
       setMemberKind(line.memberKind || 'method');
+      const kinds = getSdkArgKinds(line.sdkObj, line.sdkMember);
+      const libIdx = kinds.indexOf('library');
+      const fieldIdx = kinds.indexOf('field');
+      setSdkLibArg(libIdx >= 0 ? unquoteArg(line.args?.[libIdx]) : '');
+      setSdkFieldArg(fieldIdx >= 0 ? unquoteArg(line.args?.[fieldIdx]) : '');
       setMuted(Boolean(line.muted));
       setNote(line.note || '');
       setConfirmDel(false);
@@ -722,13 +885,26 @@ export function LineEditSheet({
     } else if (line.kind === 'comment' || line.kind === 'literal' || line.kind === 'raw') {
       patch.text = text;
     } else if (line.kind === 'sdk') {
-      patch.sdkObj = sdkObj.trim() || 'app';
-      patch.sdkMember = sdkMember.trim() || 'member';
+      const nextObj = sdkObj.trim() || 'app';
+      const nextMember = sdkMember.trim() || 'member';
+      patch.sdkObj = nextObj;
+      patch.sdkMember = nextMember;
       patch.memberKind = memberKind;
       if (memberKind === 'prop') {
         patch.args = [];
-      } else if (!line.args || line.args.length === 0) {
-        patch.args = [[]];
+      } else {
+        const kinds = getSdkArgKinds(nextObj, nextMember);
+        const nextArgs = (line.args || []).map((a) => [...a]);
+        while (nextArgs.length < Math.max(1, kinds.length)) nextArgs.push([]);
+        const libIdx = kinds.indexOf('library');
+        if (libIdx >= 0 && sdkLibArg.trim()) {
+          nextArgs[libIdx] = [makeToken('A', 'string', JSON.stringify(sdkLibArg.trim()))];
+        }
+        const fieldIdx = kinds.indexOf('field');
+        if (fieldIdx >= 0 && sdkFieldArg.trim()) {
+          nextArgs[fieldIdx] = [makeToken('A', 'string', JSON.stringify(sdkFieldArg.trim()))];
+        }
+        patch.args = nextArgs;
       }
     } else if (line.kind === 'control') {
       patch.keyword = keyword;
@@ -908,6 +1084,65 @@ export function LineEditSheet({
                   </button>
                 ))}
               </div>
+              {(() => {
+                const kinds = getSdkArgKinds(sdkObj.trim(), sdkMember.trim());
+                const needsLib = kinds.includes('library');
+                const needsField = kinds.includes('field');
+                if (!needsLib && !needsField) return null;
+                const matchedLib = libraries.find(
+                  (l) => l.name.toLowerCase() === sdkLibArg.trim().toLowerCase()
+                );
+                const fieldOpts = matchedLib
+                  ? (matchedLib.fields || []).filter((f) => !f.type.startsWith('layout_'))
+                  : libraries.flatMap((l) =>
+                      (l.fields || [])
+                        .filter((f) => !f.type.startsWith('layout_'))
+                        .map((f) => ({ ...f, label: `${f.label} (${l.name})` }))
+                    );
+                return (
+                  <div className="space-y-2 pt-1">
+                    {needsLib && (
+                      <div className="space-y-1">
+                        <label className={`text-[11px] font-semibold ${mutedText}`}>Target Library</label>
+                        <select
+                          value={sdkLibArg}
+                          onChange={(e) => {
+                            setSdkLibArg(e.target.value);
+                            setSdkFieldArg('');
+                          }}
+                          className={`w-full h-9 px-2.5 rounded-lg border text-[12.5px] ${inputCls}`}
+                        >
+                          <option value="">Choose library…</option>
+                          {libraries.map((lib) => (
+                            <option key={lib.id} value={lib.name}>
+                              {lib.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {needsField && (
+                      <div className="space-y-1">
+                        <label className={`text-[11px] font-semibold ${mutedText}`}>
+                          Target Field{matchedLib ? ` (${matchedLib.name})` : ''}
+                        </label>
+                        <select
+                          value={sdkFieldArg}
+                          onChange={(e) => setSdkFieldArg(e.target.value)}
+                          className={`w-full h-9 px-2.5 rounded-lg border text-[12.5px] ${inputCls}`}
+                        >
+                          <option value="">Choose field…</option>
+                          {fieldOpts.map((f, idx) => (
+                            <option key={`${f.key}_${idx}`} value={f.key}>
+                              {f.label} ({f.key})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 

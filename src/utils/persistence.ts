@@ -52,6 +52,7 @@ export const STORAGE_KEYS = {
   aiActiveChatId: 'fb_v2_ai_active_chat_id',
   automations: 'fb_v2_automations',
   automationLogs: 'fb_v2_automation_logs',
+  localUpdatedAt: 'fb_v2_local_updated_at',
 } as const;
 
 const IDB_NAME = 'fieldbase_persistent_db';
@@ -658,6 +659,10 @@ export async function migrateLegacyRecordsAttachments<
 /* Workspace Snapshot Load / Save                                             */
 /* -------------------------------------------------------------------------- */
 
+// FIFO write queue guarantees overlapping snapshot saves never commit out of order
+// and overwrite a newer workspace state with a stale one.
+let snapshotWriteQueue: Promise<IdbWriteResult> = Promise.resolve({ ok: true });
+
 export async function saveSnapshotToIdbDetailed<TLib, TRec, TChart, TBackup, TAct>(
   snapshot: Omit<
     PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>,
@@ -668,12 +673,194 @@ export async function saveSnapshotToIdbDetailed<TLib, TRec, TChart, TBackup, TAc
     snapshot.recordsByLibrary as unknown as Record<string, Array<Record<string, unknown>>>
   ) as unknown as TRec;
 
-  return idbSetDetailed<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>(SNAPSHOT_KEY, {
+  const payload: PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct> = {
     schemaVersion: STORAGE_SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
     ...snapshot,
     recordsByLibrary: cleanRecords,
-  });
+  };
+
+  const nextWrite = snapshotWriteQueue
+    .catch(() => ({ ok: false }))
+    .then(() => idbSetDetailed<PersistedSnapshot<TLib, TRec, TChart, TBackup, TAct>>(SNAPSHOT_KEY, payload));
+  snapshotWriteQueue = nextWrite;
+  return nextWrite;
+}
+
+function parseIsoMs(val: string | undefined | null): number {
+  if (!val) return 0;
+  const ms = Date.parse(val);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Recovers any newly created or unsynced libraries, records, or charts that were
+ * written to localStorage synchronously right before a hard reload / app update
+ * before the asynchronous IndexedDB write could finish.
+ */
+export function recoverLocalOverIdbSnapshot<
+  TLib extends { id: string; updatedAt?: string; createdAt?: string },
+  TRow extends { __id: string; __updatedAt?: string; __createdAt?: string },
+  TChart extends { id: string; updatedAt?: string; createdAt?: string },
+>(params: {
+  snapLibraries: TLib[];
+  snapRecordsByLibrary: Record<string, TRow[]>;
+  snapSavedCharts: TChart[];
+  snapUpdatedAt?: string;
+  localLibraries: TLib[];
+  localRecordsByLibrary: Record<string, TRow[]>;
+  localSavedCharts: TChart[];
+  localUpdatedAt?: string | null;
+  deletedLibraryTombstones?: Record<string, string>;
+  deletedRecordTombstones?: Record<string, string>;
+}): {
+  libraries: TLib[];
+  recordsByLibrary: Record<string, TRow[]>;
+  savedCharts: TChart[];
+  recovered: boolean;
+} {
+  const {
+    snapLibraries,
+    snapRecordsByLibrary,
+    snapSavedCharts,
+    snapUpdatedAt,
+    localLibraries,
+    localRecordsByLibrary,
+    localSavedCharts,
+    localUpdatedAt,
+    deletedLibraryTombstones = {},
+    deletedRecordTombstones = {},
+  } = params;
+
+  const snapMs = parseIsoMs(snapUpdatedAt);
+  const localMs = parseIsoMs(localUpdatedAt);
+  const localIsNewer = localMs > snapMs;
+  let recovered = false;
+
+  // 1. Merge libraries
+  const libMap = new Map<string, TLib>();
+  const libOrder: string[] = [];
+  for (const lib of snapLibraries) {
+    if (!lib || !lib.id) continue;
+    libMap.set(lib.id, lib);
+    libOrder.push(lib.id);
+  }
+
+  for (const localLib of localLibraries) {
+    if (!localLib || !localLib.id) continue;
+    const localLibMs = Math.max(parseIsoMs(localLib.updatedAt), parseIsoMs(localLib.createdAt));
+    const tombMs = parseIsoMs(deletedLibraryTombstones[localLib.id]);
+    if (tombMs > 0 && tombMs >= localLibMs) continue;
+
+    const existing = libMap.get(localLib.id);
+    if (!existing) {
+      if (snapLibraries.length === 0 || localIsNewer || localLibMs >= snapMs) {
+        libMap.set(localLib.id, localLib);
+        libOrder.push(localLib.id);
+        recovered = true;
+      }
+    } else {
+      const snapLibMs = Math.max(parseIsoMs(existing.updatedAt), parseIsoMs(existing.createdAt));
+      if (localLibMs > snapLibMs) {
+        libMap.set(localLib.id, localLib);
+        recovered = true;
+      }
+    }
+  }
+
+  const mergedLibraries = libOrder.map((id) => libMap.get(id)!).filter(Boolean);
+
+  // 2. Merge records per library
+  const mergedRecords: Record<string, TRow[]> = {};
+  const allLibIds = new Set<string>([
+    ...Object.keys(snapRecordsByLibrary || {}),
+    ...mergedLibraries.map((l) => l.id),
+  ]);
+
+  for (const libId of allLibIds) {
+    const hasSnapBucket = Object.prototype.hasOwnProperty.call(snapRecordsByLibrary || {}, libId);
+    const snapRows = hasSnapBucket && Array.isArray(snapRecordsByLibrary[libId]) ? snapRecordsByLibrary[libId] : [];
+    const localRows = Array.isArray(localRecordsByLibrary?.[libId]) ? localRecordsByLibrary[libId] : [];
+
+    if (!hasSnapBucket && localRows.length > 0) {
+      const filtered = localRows.filter((row) => {
+        if (!row || !row.__id) return false;
+        const rowMs = Math.max(parseIsoMs(row.__updatedAt), parseIsoMs(row.__createdAt));
+        const tombMs = parseIsoMs(deletedRecordTombstones[`${libId}::${row.__id}`]);
+        return !(tombMs > 0 && tombMs >= rowMs);
+      });
+      mergedRecords[libId] = filtered;
+      if (filtered.length > 0) recovered = true;
+      continue;
+    }
+
+    const rowMap = new Map<string, TRow>();
+    const rowOrder: string[] = [];
+    for (const row of snapRows) {
+      if (!row || !row.__id) continue;
+      rowMap.set(row.__id, row);
+      rowOrder.push(row.__id);
+    }
+
+    for (const localRow of localRows) {
+      if (!localRow || !localRow.__id) continue;
+      const localRowMs = Math.max(parseIsoMs(localRow.__updatedAt), parseIsoMs(localRow.__createdAt));
+      const tombMs = parseIsoMs(deletedRecordTombstones[`${libId}::${localRow.__id}`]);
+      if (tombMs > 0 && tombMs >= localRowMs) continue;
+
+      const existing = rowMap.get(localRow.__id);
+      if (!existing) {
+        if (localIsNewer || localRowMs >= snapMs) {
+          rowMap.set(localRow.__id, localRow);
+          rowOrder.unshift(localRow.__id);
+          recovered = true;
+        }
+      } else {
+        const snapRowMs = Math.max(parseIsoMs(existing.__updatedAt), parseIsoMs(existing.__createdAt));
+        if (localRowMs > snapRowMs) {
+          rowMap.set(localRow.__id, localRow);
+          recovered = true;
+        }
+      }
+    }
+
+    mergedRecords[libId] = rowOrder.map((id) => rowMap.get(id)!).filter(Boolean);
+  }
+
+  // 3. Merge saved charts
+  const chartMap = new Map<string, TChart>();
+  const chartOrder: string[] = [];
+  for (const ch of snapSavedCharts || []) {
+    if (!ch || !ch.id) continue;
+    chartMap.set(ch.id, ch);
+    chartOrder.push(ch.id);
+  }
+  for (const localCh of localSavedCharts || []) {
+    if (!localCh || !localCh.id) continue;
+    const localChMs = Math.max(parseIsoMs(localCh.updatedAt), parseIsoMs(localCh.createdAt));
+    const existing = chartMap.get(localCh.id);
+    if (!existing) {
+      if (localIsNewer || localChMs >= snapMs) {
+        chartMap.set(localCh.id, localCh);
+        chartOrder.push(localCh.id);
+        recovered = true;
+      }
+    } else {
+      const snapChMs = Math.max(parseIsoMs(existing.updatedAt), parseIsoMs(existing.createdAt));
+      if (localChMs > snapChMs) {
+        chartMap.set(localCh.id, localCh);
+        recovered = true;
+      }
+    }
+  }
+  const mergedCharts = chartOrder.map((id) => chartMap.get(id)!).filter(Boolean);
+
+  return {
+    libraries: mergedLibraries,
+    recordsByLibrary: mergedRecords,
+    savedCharts: mergedCharts,
+    recovered,
+  };
 }
 
 export async function saveSnapshotToIdb<TLib, TRec, TChart, TBackup, TAct>(

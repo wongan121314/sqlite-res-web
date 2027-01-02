@@ -187,6 +187,7 @@ import {
   loadSnapshotFromIdbDetailed,
   migrateLegacyRecordsAttachments,
   persistRecordAttachments,
+  recoverLocalOverIdbSnapshot,
   requestPersistentStorage,
   saveLocalJson,
   saveSnapshotToIdbDetailed,
@@ -548,6 +549,7 @@ export default function App() {
   const [persistenceError, setPersistenceError] = useState<string | null>(null);
   const idbHydratedRef = useRef(false);
   const idbLoadFailedRef = useRef(false);
+  const snapshotDirtyRef = useRef(false);
 
   const librariesRef = useRef(libraries);
   const recordsByLibraryRef = useRef(recordsByLibrary);
@@ -666,41 +668,67 @@ export default function App() {
 
       if (res.status === 'ok') {
         const snap = res.snapshot;
-        if (
-          snap &&
-          Array.isArray(snap.libraries) &&
-          snap.libraries.length > 0 &&
-          snap.recordsByLibrary
-        ) {
+        const localLibs = loadLocalJson<LibraryDef[]>(STORAGE_KEYS.libraries, []);
+        const localRecs = loadLocalJson<Record<string, RecordRow[]>>(STORAGE_KEYS.records, {});
+        const localCharts = loadLocalJson<SavedChartDef[]>(STORAGE_KEYS.charts, []);
+        const localUpdatedAt = (() => {
+          try {
+            return localStorage.getItem(STORAGE_KEYS.localUpdatedAt);
+          } catch {
+            return null;
+          }
+        })();
+        const tombstones = normalizeTombstones(
+          loadLocalJson<SyncTombstones>(STORAGE_KEYS.driveTombstones, EMPTY_TOMBSTONES)
+        );
+
+        const snapLibs = snap && Array.isArray(snap.libraries) ? snap.libraries : [];
+        const snapRecs = snap && snap.recordsByLibrary ? snap.recordsByLibrary : {};
+        const snapCharts = snap && Array.isArray(snap.savedCharts) ? snap.savedCharts : [];
+
+        if (snap && (snapLibs.length > 0 || localLibs.length > 0)) {
+          const recoveredResult = recoverLocalOverIdbSnapshot({
+            snapLibraries: snapLibs,
+            snapRecordsByLibrary: snapRecs,
+            snapSavedCharts: snapCharts,
+            snapUpdatedAt: snap.updatedAt,
+            localLibraries: Array.isArray(localLibs) ? localLibs : [],
+            localRecordsByLibrary: localRecs && typeof localRecs === 'object' ? localRecs : {},
+            localSavedCharts: Array.isArray(localCharts) ? localCharts : [],
+            localUpdatedAt,
+            deletedLibraryTombstones: tombstones.libraries,
+            deletedRecordTombstones: tombstones.records,
+          });
+
           const { recordsByLibrary: migratedRecords, migrated } =
-            await migrateLegacyRecordsAttachments(snap.recordsByLibrary);
+            await migrateLegacyRecordsAttachments(recoveredResult.recordsByLibrary);
           if (!active) return;
 
-          setLibraries(snap.libraries);
+          setLibraries(recoveredResult.libraries);
           setRecordsByLibrary(migratedRecords);
-          setSavedCharts(snap.savedCharts || []);
+          setSavedCharts(recoveredResult.savedCharts);
           setBackups(snap.backups || []);
           setActivity(snap.activity || []);
-          librariesRef.current = snap.libraries;
+          librariesRef.current = recoveredResult.libraries;
           recordsByLibraryRef.current = migratedRecords;
-          savedChartsRef.current = snap.savedCharts || [];
+          savedChartsRef.current = recoveredResult.savedCharts;
           backupsRef.current = snap.backups || [];
           activityRef.current = snap.activity || [];
 
-          // Refresh lightweight localStorage cache with stripped records
-          saveLocalJson(STORAGE_KEYS.libraries, snap.libraries);
+          // Refresh lightweight localStorage cache with merged, stripped records
+          saveLocalJson(STORAGE_KEYS.libraries, recoveredResult.libraries);
           saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(migratedRecords));
-
-          if (migrated) {
+          saveLocalJson(STORAGE_KEYS.charts, recoveredResult.savedCharts);
+          if (recoveredResult.recovered || migrated) {
             const writeRes = await saveSnapshotToIdbDetailed({
-              libraries: snap.libraries,
+              libraries: recoveredResult.libraries,
               recordsByLibrary: migratedRecords,
-              savedCharts: snap.savedCharts || [],
+              savedCharts: recoveredResult.savedCharts,
               backups: snap.backups || [],
               activity: snap.activity || [],
             });
             if (!writeRes.ok && active) {
-              setPersistenceError(writeRes.error || 'Could not save migrated attachments to IndexedDB.');
+              setPersistenceError(writeRes.error || 'Could not save recovered workspace data to IndexedDB.');
             }
           }
         }
@@ -799,10 +827,62 @@ export default function App() {
     saveLocalJson(STORAGE_KEYS.automationLogs, automationLogs.slice(0, 120));
   }, [automationLogs]);
 
-  // Persist full snapshot to IndexedDB on any non-record state change (libraries, charts, backups, inline edits)
+  const stampLocalCacheNow = useCallback((opts?: { libs?: LibraryDef[]; recs?: Record<string, RecordRow[]>; charts?: SavedChartDef[] }) => {
+    if (!idbHydratedRef.current) return;
+    try {
+      if (opts?.libs) saveLocalJson(STORAGE_KEYS.libraries, opts.libs);
+      if (opts?.recs) saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(opts.recs));
+      if (opts?.charts) saveLocalJson(STORAGE_KEYS.charts, opts.charts);
+      localStorage.setItem(STORAGE_KEYS.localUpdatedAt, new Date().toISOString());
+    } catch {
+      // ignore quota errors; IDB remains primary
+    }
+  }, []);
+
+  const flushSnapshotNow = useCallback(async () => {
+    if (!idbHydratedRef.current || idbLoadFailedRef.current) return;
+    const libs = librariesRef.current;
+    const recs = recordsByLibraryRef.current;
+    const charts = savedChartsRef.current;
+    stampLocalCacheNow({ libs, recs, charts });
+    snapshotDirtyRef.current = false;
+    const res = await saveSnapshotToIdbDetailed({
+      libraries: libs,
+      recordsByLibrary: recs,
+      savedCharts: charts,
+      backups: backupsRef.current,
+      activity: activityRef.current,
+    });
+    if (!res.ok) {
+      setPersistenceError(res.error || 'Could not save workspace changes to IndexedDB.');
+    }
+  }, [stampLocalCacheNow]);
+
+  // Flush any pending unsaved snapshot right before page reload / tab close / update
+  useEffect(() => {
+    const flushIfDirty = () => {
+      if (!snapshotDirtyRef.current || !idbHydratedRef.current || idbLoadFailedRef.current) return;
+      void flushSnapshotNow();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushIfDirty();
+    };
+    window.addEventListener('pagehide', flushIfDirty);
+    window.addEventListener('beforeunload', flushIfDirty);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushIfDirty);
+      window.removeEventListener('beforeunload', flushIfDirty);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [flushSnapshotNow]);
+
+  // Persist full snapshot to IndexedDB on any state change (libraries, charts, backups, inline edits)
   useEffect(() => {
     if (!isIdbHydrated || !idbHydratedRef.current || idbLoadFailedRef.current) return;
+    snapshotDirtyRef.current = true;
     const timer = window.setTimeout(() => {
+      snapshotDirtyRef.current = false;
       void saveSnapshotToIdbDetailed({
         libraries,
         recordsByLibrary,
@@ -814,7 +894,7 @@ export default function App() {
           setPersistenceError(res.error || 'Could not save workspace changes to IndexedDB.');
         }
       });
-    }, 150);
+    }, 50);
     return () => window.clearTimeout(timer);
   }, [isIdbHydrated, libraries, recordsByLibrary, savedCharts, backups, activity]);
 
@@ -2492,7 +2572,8 @@ export default function App() {
     // 4. Both attachment blobs and record metadata are safely persisted!
     recordsByLibraryRef.current = nextRecordsByLibrary;
     setRecordsByLibrary(nextRecordsByLibrary);
-    saveLocalJson(STORAGE_KEYS.records, stripTransientFromRecords(nextRecordsByLibrary));
+    stampLocalCacheNow({ recs: nextRecordsByLibrary });
+    snapshotDirtyRef.current = false;
     if (!isNew && existingId && prevRow) {
       recordRevisionEntry(libraryId, existingId, prevRow, savedRow, 'update');
     }
@@ -2584,12 +2665,17 @@ export default function App() {
       const nextRow: RecordRow | null = existingRow
         ? { ...existingRow, [fieldKey]: val, __updatedAt: now }
         : null;
-      setRecordsByLibrary((prev) => ({
-        ...prev,
-        [libraryId]: (prev[libraryId] || []).map((r) =>
+      const nextRecs: Record<string, RecordRow[]> = {
+        ...recordsByLibraryRef.current,
+        [libraryId]: (recordsByLibraryRef.current[libraryId] || []).map((r) =>
           r.__id === rowId ? { ...r, [fieldKey]: val, __updatedAt: now } : r
         ),
-      }));
+      };
+      recordsByLibraryRef.current = nextRecs;
+      setRecordsByLibrary(nextRecs);
+      snapshotDirtyRef.current = true;
+      stampLocalCacheNow({ recs: nextRecs });
+      void flushSnapshotNow();
       if (nextRow && existingRow) {
         recordRevisionEntry(libraryId, rowId, existingRow, nextRow, 'update');
       }
@@ -2645,12 +2731,17 @@ export default function App() {
       const existingRows = (recordsByLibraryRef.current[libraryId] || []).filter((r) =>
         idSet.has(r.__id)
       );
-      setRecordsByLibrary((prev) => ({
-        ...prev,
-        [libraryId]: (prev[libraryId] || []).map((r) =>
+      const nextRecs: Record<string, RecordRow[]> = {
+        ...recordsByLibraryRef.current,
+        [libraryId]: (recordsByLibraryRef.current[libraryId] || []).map((r) =>
           idSet.has(r.__id) ? { ...r, [fieldKey]: value, __updatedAt: now } : r
         ),
-      }));
+      };
+      recordsByLibraryRef.current = nextRecs;
+      setRecordsByLibrary(nextRecs);
+      snapshotDirtyRef.current = true;
+      stampLocalCacheNow({ recs: nextRecs });
+      void flushSnapshotNow();
       if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
         existingRows.forEach((row) => {
           void updateSharedRecord(fbUser, libraryId, {
@@ -2661,7 +2752,7 @@ export default function App() {
         });
       }
     },
-    [activeSharedEntry, fbUser, sharedLibRecords, ownedSharedIds, showToast]
+    [activeSharedEntry, fbUser, sharedLibRecords, ownedSharedIds, showToast, stampLocalCacheNow, flushSnapshotNow]
   );
 
   useEffect(() => {
@@ -2786,37 +2877,39 @@ export default function App() {
       });
     }
 
-    setRecordsByLibrary((prev) => {
-      const next: Record<string, RecordRow[]> = {
-        ...prev,
-        [libraryId]: (prev[libraryId] || []).filter((r) => r.__id !== recordId),
-      };
-      Object.entries(deletedChildIdMap).forEach(([childLibId, ids]) => {
-        next[childLibId] = (next[childLibId] || []).filter((r) => !ids.has(r.__id));
-      });
-      // Enforce SET NULL / CASCADE on child relation fields
-      libraries.forEach((otherLib) => {
-        otherLib.fields.forEach((f) => {
-          if (f.type === 'relation' && f.options?.targetLibraryId === libraryId) {
-            const rows = next[otherLib.id] || [];
-            if (f.options.onDelete === 'CASCADE') {
-              rows.forEach((r) => {
-                if (String(r[f.key] ?? '') === recordId) {
-                  nextRecTombstones[makeRecordTombstoneKey(otherLib.id, r.__id)] = now;
-                }
-              });
-              next[otherLib.id] = rows.filter((r) => String(r[f.key] ?? '') !== recordId);
-            } else if (f.options.onDelete === 'SET NULL' || !f.options.onDelete) {
-              next[otherLib.id] = rows.map((r) =>
-                String(r[f.key] ?? '') === recordId ? { ...r, [f.key]: '', __updatedAt: now } : r
-              );
-            }
-          }
-        });
-      });
-      return next;
+    const nextDeletedRecs: Record<string, RecordRow[]> = {
+      ...recordsByLibraryRef.current,
+      [libraryId]: (recordsByLibraryRef.current[libraryId] || []).filter((r) => r.__id !== recordId),
+    };
+    Object.entries(deletedChildIdMap).forEach(([childLibId, ids]) => {
+      nextDeletedRecs[childLibId] = (nextDeletedRecs[childLibId] || []).filter((r) => !ids.has(r.__id));
     });
+    // Enforce SET NULL / CASCADE on child relation fields
+    librariesRef.current.forEach((otherLib) => {
+      otherLib.fields.forEach((f) => {
+        if (f.type === 'relation' && f.options?.targetLibraryId === libraryId) {
+          const rows = nextDeletedRecs[otherLib.id] || [];
+          if (f.options.onDelete === 'CASCADE') {
+            rows.forEach((r) => {
+              if (String(r[f.key] ?? '') === recordId) {
+                nextRecTombstones[makeRecordTombstoneKey(otherLib.id, r.__id)] = now;
+              }
+            });
+            nextDeletedRecs[otherLib.id] = rows.filter((r) => String(r[f.key] ?? '') !== recordId);
+          } else if (f.options.onDelete === 'SET NULL' || !f.options.onDelete) {
+            nextDeletedRecs[otherLib.id] = rows.map((r) =>
+              String(r[f.key] ?? '') === recordId ? { ...r, [f.key]: '', __updatedAt: now } : r
+            );
+          }
+        }
+      });
+    });
+    recordsByLibraryRef.current = nextDeletedRecs;
+    setRecordsByLibrary(nextDeletedRecs);
     persistTombstones({ ...driveTombstones, records: nextRecTombstones });
+    snapshotDirtyRef.current = true;
+    stampLocalCacheNow({ recs: nextDeletedRecs });
+    void flushSnapshotNow();
     if (fbUser && ownedSharedIds.has(toSafeFirestoreId(libraryId))) {
       void deleteSharedRecord(libraryId, recordId).catch(() => {});
     }
@@ -3648,10 +3741,15 @@ export default function App() {
         delete nextLibTombstones[stamped.id];
         persistTombstones({ ...driveTombstonesRef.current, libraries: nextLibTombstones });
       }
-      librariesRef.current = [...librariesRef.current, stamped];
-      recordsByLibraryRef.current = { ...recordsByLibraryRef.current, [stamped.id]: seededRows };
-      setLibraries((prev) => [...prev, stamped]);
-      setRecordsByLibrary((prev) => ({ ...prev, [stamped.id]: seededRows }));
+      const nextLibs = [...librariesRef.current, stamped];
+      const nextRecs = { ...recordsByLibraryRef.current, [stamped.id]: seededRows };
+      librariesRef.current = nextLibs;
+      recordsByLibraryRef.current = nextRecs;
+      setLibraries(nextLibs);
+      setRecordsByLibrary(nextRecs);
+      snapshotDirtyRef.current = true;
+      stampLocalCacheNow({ libs: nextLibs, recs: nextRecs });
+      void flushSnapshotNow();
       const g = (stamped.group || '').trim();
       if (g && g !== 'My Libraries') {
         setCustomGroupNames((prev) => (prev.includes(g) ? prev : [...prev, g]));
@@ -3675,14 +3773,18 @@ export default function App() {
         liveFlowCallbacksRef.current
       );
     },
-    [persistTombstones, logActivity]
+    [persistTombstones, logActivity, stampLocalCacheNow, flushSnapshotNow]
   );
 
   const handleSaveLibraryDesign = useCallback(
     (updated: LibraryDef) => {
       const stamped = { ...updated, updatedAt: new Date().toISOString() };
-      librariesRef.current = librariesRef.current.map((l) => (l.id === stamped.id ? stamped : l));
-      setLibraries((prev) => prev.map((l) => (l.id === stamped.id ? stamped : l)));
+      const nextLibs = librariesRef.current.map((l) => (l.id === stamped.id ? stamped : l));
+      librariesRef.current = nextLibs;
+      setLibraries(nextLibs);
+      snapshotDirtyRef.current = true;
+      stampLocalCacheNow({ libs: nextLibs });
+      void flushSnapshotNow();
       logActivity('library', `Updated design of "${stamped.name}"`);
       if (fbUser && ownedSharedIds.has(toSafeFirestoreId(stamped.id))) {
         void publishLibraryToCloud(fbUser, stamped, recordsByLibraryRef.current[stamped.id] || [], true, {
@@ -3690,7 +3792,7 @@ export default function App() {
         }).catch(() => {});
       }
     },
-    [fbUser, ownedSharedIds, logActivity]
+    [fbUser, ownedSharedIds, logActivity, stampLocalCacheNow, flushSnapshotNow]
   );
 
   const handleAddFieldChoice = useCallback(
@@ -3698,39 +3800,47 @@ export default function App() {
       const clean = newOption.trim();
       if (!clean) return;
       const now = new Date().toISOString();
-      setLibraries((prev) =>
-        prev.map((lib) => {
-          if (lib.id !== libraryId) return lib;
-          return {
-            ...lib,
-            updatedAt: now,
-            fields: lib.fields.map((f) => {
-              if (f.id !== fieldId) return f;
-              const existing = f.options?.choices || [];
-              if (existing.includes(clean)) return f;
-              return {
-                ...f,
-                options: {
-                  ...(f.options || {}),
-                  choices: [...existing, clean],
-                },
-              };
-            }),
-          };
-        })
-      );
+      const nextLibs = librariesRef.current.map((lib) => {
+        if (lib.id !== libraryId) return lib;
+        return {
+          ...lib,
+          updatedAt: now,
+          fields: lib.fields.map((f) => {
+            if (f.id !== fieldId) return f;
+            const existing = f.options?.choices || [];
+            if (existing.includes(clean)) return f;
+            return {
+              ...f,
+              options: {
+                ...(f.options || {}),
+                choices: [...existing, clean],
+              },
+            };
+          }),
+        };
+      });
+      librariesRef.current = nextLibs;
+      setLibraries(nextLibs);
+      snapshotDirtyRef.current = true;
+      stampLocalCacheNow({ libs: nextLibs });
+      void flushSnapshotNow();
       showToast(`Added "${clean}" to field options`);
     },
-    [showToast]
+    [showToast, stampLocalCacheNow, flushSnapshotNow]
   );
 
   const handleToggleLockLibrary = (libraryId: string) => {
     const target = librariesRef.current.find((l) => l.id === libraryId);
     const nextLocked = target ? !target.locked : true;
     const now = new Date().toISOString();
-    setLibraries((prev) =>
-      prev.map((l) => (l.id === libraryId ? { ...l, locked: !l.locked, updatedAt: now } : l))
+    const nextLibs = librariesRef.current.map((l) =>
+      l.id === libraryId ? { ...l, locked: !l.locked, updatedAt: now } : l
     );
+    librariesRef.current = nextLibs;
+    setLibraries(nextLibs);
+    snapshotDirtyRef.current = true;
+    stampLocalCacheNow({ libs: nextLibs });
+    void flushSnapshotNow();
     void runMatchingFlowWorkflows(
       {
         eventType: nextLocked ? 'library_locked' : 'library_unlocked',
@@ -3820,18 +3930,20 @@ export default function App() {
     };
     setRecycleBin((prev) => [binLibItem, ...prev].slice(0, 100));
     setFavorites((prev) => prev.filter((f) => f.libraryId !== libraryId));
-    librariesRef.current = librariesRef.current.filter((l) => l.id !== libraryId);
+    const nextLibs = librariesRef.current.filter((l) => l.id !== libraryId);
     const nextRecs = { ...recordsByLibraryRef.current };
     delete nextRecs[libraryId];
+    const nextCharts = savedChartsRef.current.filter((c) => c.libraryId !== libraryId);
+    librariesRef.current = nextLibs;
     recordsByLibraryRef.current = nextRecs;
-    setLibraries((prev) => prev.filter((l) => l.id !== libraryId));
-    setRecordsByLibrary((prev) => {
-      const next = { ...prev };
-      delete next[libraryId];
-      return next;
-    });
-    setSavedCharts((prev) => prev.filter((c) => c.libraryId !== libraryId));
+    savedChartsRef.current = nextCharts;
+    setLibraries(nextLibs);
+    setRecordsByLibrary(nextRecs);
+    setSavedCharts(nextCharts);
     setDashboardSummaries((prev) => prev.filter((s) => s.libraryId !== libraryId));
+    snapshotDirtyRef.current = true;
+    stampLocalCacheNow({ libs: nextLibs, recs: nextRecs, charts: nextCharts });
+    void flushSnapshotNow();
     setDesignerLibId(null);
     if (activeLibraryId === libraryId) {
       setActiveLibraryId(null);
