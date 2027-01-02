@@ -793,5 +793,122 @@ service cloud.firestore {
         && isValidId(libraryId)
         && (existing().ownerUid == request.auth.uid || memberKey == myEmailKey());
     }
+
+    // -----------------------------------------------------------------------
+    // Collection: /publicForms/{formId} (Airtable-style public forms)
+    // -----------------------------------------------------------------------
+    match /publicForms/{formId} {
+      allow get: if isValidId(formId)
+        && (existing().active == true || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+
+      allow list: if isVerifiedUser()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(formId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().title is string
+        && incoming().title.size() > 0
+        && incoming().title.size() <= 200
+        && incoming().fieldsJson is string
+        && incoming().fieldsJson.size() <= 200000
+        && incoming().active is bool;
+
+      allow update: if isVerifiedUser()
+        && isValidId(formId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(formId)
+        && existing().ownerUid == request.auth.uid;
+
+      match /submissions/{subId} {
+        allow create: if isValidId(formId)
+          && isValidId(subId)
+          && exists(/databases/$(database)/documents/publicForms/$(formId))
+          && get(/databases/$(database)/documents/publicForms/$(formId)).data.active == true
+          && incoming().formId == formId
+          && incoming().valuesJson is string
+          && incoming().valuesJson.size() <= 100000
+          && incoming().deviceId is string
+          && incoming().deviceId.size() <= 128
+          && incoming().status in ['pending', 'approved'];
+
+        allow get, list: if isVerifiedUser()
+          && isValidId(formId)
+          && exists(/databases/$(database)/documents/publicForms/$(formId))
+          && get(/databases/$(database)/documents/publicForms/$(formId)).data.ownerUid == request.auth.uid;
+
+        allow update, delete: if isVerifiedUser()
+          && isValidId(formId)
+          && exists(/databases/$(database)/documents/publicForms/$(formId))
+          && get(/databases/$(database)/documents/publicForms/$(formId)).data.ownerUid == request.auth.uid;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection: /publicReports/{reportId} (Read-only public report snapshots)
+    // -----------------------------------------------------------------------
+    match /publicReports/{reportId} {
+      allow get: if isValidId(reportId)
+        && (existing().active == true || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+
+      allow list: if isVerifiedUser()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().title is string
+        && incoming().title.size() > 0
+        && incoming().title.size() <= 200
+        && incoming().rowsJson is string
+        && incoming().rowsJson.size() <= 500000
+        && incoming().active is bool;
+
+      allow update: if isVerifiedUser()
+        && isValidId(reportId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(reportId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection: /publicPortals/{portalId} (Portfolio portal with SHA-256 auth)
+    // -----------------------------------------------------------------------
+    match /publicPortals/{portalId} {
+      allow get: if isValidId(portalId)
+        && (existing().active == true || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+
+      allow list: if isVerifiedUser()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(portalId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().title is string
+        && incoming().title.size() <= 200
+        && incoming().active is bool;
+
+      allow update, delete: if isVerifiedUser()
+        && isValidId(portalId)
+        && existing().ownerUid == request.auth.uid;
+
+      match /entries/{entryId} {
+        allow get, list: if isValidId(portalId)
+          && exists(/databases/$(database)/documents/publicPortals/$(portalId))
+          && get(/databases/$(database)/documents/publicPortals/$(portalId)).data.active == true;
+
+        allow create, update, delete: if isVerifiedUser()
+          && isValidId(portalId)
+          && isValidId(entryId)
+          && exists(/databases/$(database)/documents/publicPortals/$(portalId))
+          && get(/databases/$(database)/documents/publicPortals/$(portalId)).data.ownerUid == request.auth.uid;
+      }
+    }
   }
 }

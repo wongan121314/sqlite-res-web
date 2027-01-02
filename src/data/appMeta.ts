@@ -4,7 +4,7 @@
  */
 
 export const APP_NAME = 'Fieldbase';
-export const APP_VERSION = '5.0';
+export const APP_VERSION = '6.0';
 export const DEVELOPER_NAME = 'Wongani Wosman';
 export const DEVELOPER_EMAIL = 'wongan121314@gmail.com';
 
@@ -14,6 +14,11 @@ export interface WhatsNewItem {
 }
 
 export const WHATS_NEW_ITEMS: WhatsNewItem[] = [
+  {
+    title: 'Fieldbase v6.0: Docs Hub, @Mentions, Swimlanes, Public Forms/Portals & Gmail Merge',
+    description:
+      'Removed legacy Python files for a pure web PWA. Added Document Workspace and a unified sidebar group for Charts, Excel Workbooks, and Documents with Drive sync and @excel/@chart/@doc mentions across Quick Jump, forms, and chat. Upgraded Kanban with swimlanes and checklist progress bars, Calendar with drag-and-drop rescheduling, Gallery with placeholder images/initials, Split View, Feed/Activity view for shared libraries, and live Slides presentation view. Added auto password/random generators, 1:1/1:N/M:N link relationships, draggable form tile dialogs, full-screen signature/canvas & note previews, Excel Share-to-Doc/Reports, Public Forms & Reports with QR codes, Portfolio Portals, and Gmail report merge sending.',
+  },
   {
     title: 'Fieldbase v5.0: Live Visual Workflows, Cloud Sync, Debugger & Database Blocks',
     description:

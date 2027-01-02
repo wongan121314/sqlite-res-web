@@ -133,7 +133,7 @@ export type LibraryIconName =
   | 'leaf'
   | 'database';
 
-export type ViewMode = 'table' | 'kanban' | 'gallery' | 'calendar' | 'timeline' | 'matrix' | 'reports' | 'charts' | 'excel';
+export type ViewMode = 'table' | 'kanban' | 'gallery' | 'split' | 'calendar' | 'timeline' | 'matrix' | 'feed' | 'slides' | 'reports' | 'charts' | 'excel' | 'doc';
 
 export interface LayoutContainerStyle {
   bgColor?: string;
@@ -325,10 +325,12 @@ export interface FieldOptions {
   maxFileSizeMb?: number;
   storageMode?: 'managed' | 'blob';
   videoFacingMode?: 'default' | 'environment' | 'user';
+  isGalleryPlaceholder?: boolean;
 
-  // Relation (1:N foreign key)
+  // Relation (1:1 / 1:N / M:N foreign key)
   targetLibraryId?: string;
   displayField?: string;
+  relationCardinality?: '1:1' | '1:N' | 'M:N';
   onDelete?: 'SET NULL' | 'RESTRICT' | 'CASCADE';
   openChildDirectly?: boolean;
 
@@ -341,8 +343,16 @@ export interface FieldOptions {
 
   // Validation & automation
   unique?: boolean;
-  autoGenerate?: 'none' | 'random_number' | 'random_string' | 'uuid';
+  autoGenerate?: 'none' | 'random_number' | 'random_string' | 'random_password' | 'uuid';
   autoGenLength?: number;
+  autoGenMinLength?: number;
+  autoGenMaxLength?: number;
+  autoGenMinNum?: number;
+  autoGenMaxNum?: number;
+  autoGenIncludeUpper?: boolean;
+  autoGenIncludeLower?: boolean;
+  autoGenIncludeDigits?: boolean;
+  autoGenIncludeSymbols?: boolean;
   prefix?: string;
   suffix?: string;
   recordPrefixSuffix?: boolean; // when true, prepend/append prefix & suffix into saved record value
@@ -370,6 +380,8 @@ export interface FieldOptions {
   enableHelpTile?: boolean;
   enableCaseConvertTile?: boolean;
   enableClearTile?: boolean;
+  enablePasswordGenTile?: boolean;
+  enableFullscreenCanvasTile?: boolean;
   helpExample?: string;
   tilePosition?: 'top' | 'bottom' | 'left' | 'right';
 
@@ -513,6 +525,11 @@ export interface LibraryDef {
   timelineStartFieldKey?: string;
   timelineEndFieldKey?: string;
   timelineGroupFieldKey?: string;
+  splitLeftFieldKey?: string;
+  splitRightFieldKey?: string;
+  isPortfolio?: boolean;
+  portfolioUsernameFieldKey?: string;
+  portfolioPasswordFieldKey?: string;
   fields: FieldDef[];
   formCss?: string; // deprecated; kept optional for backward compatibility
   formStyle?: FieldVisualStyle;
@@ -888,6 +905,25 @@ export function summarizeRecordTitle(lib: LibraryDef, row: RecordRow): string {
     }
   }
   return `${lib.singularName} ${row.__id.slice(-5)}`;
+}
+
+export function formatCellText(value: CellValue | undefined, field?: FieldDef): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (isMediaAsset(value)) return value.name || 'Attachment';
+  if (typeof value === 'object') {
+    if ('__blob__' in value) return '[Binary]';
+    return JSON.stringify(value);
+  }
+  if (field && (field.type === 'integer' || field.type === 'real' || field.type === 'range' || field.type === 'rating')) {
+    return formatNumberDisplay(value, field.options);
+  }
+  if (field?.type === 'checkbox') {
+    return value === 1 || value === '1' || value === 'true' ? 'Yes' : 'No';
+  }
+  if (field?.type === 'password') {
+    return '••••••';
+  }
+  return String(value);
 }
 
 export function applyPrefixSuffix(text: string, opts?: FieldOptions): string {

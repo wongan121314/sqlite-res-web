@@ -15,8 +15,11 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  Globe,
   Image as ImageIcon,
   Layers,
+  Lock,
+  Mail,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -69,6 +72,9 @@ import {
 } from '../utils/reportTemplateEngine';
 import { stripListItemPrefix } from './ListCheckboxRadioEditors';
 import { parseSubformEntries } from './WorkflowSubformEditors';
+import { SharePublicModal, SharePublicMode } from './SharePublicModal';
+import { GmailMergeModal } from './GmailMergeModal';
+import type { ExcelTablePayload } from './ExcelWorkspaceView';
 
 export type ReportLayoutMode = 'tabular' | 'columnar' | 'cards';
 export type ReportAggFn = 'none' | 'sum' | 'avg' | 'min' | 'max' | 'count';
@@ -149,6 +155,9 @@ interface ReportsViewProps {
   commentCount?: number;
   onSendToSharedChat?: (payload: string, title?: string) => void;
   onSendToAiAssistant?: (payload: string, title?: string) => void;
+  incomingExcelTable?: ExcelTablePayload | null;
+  onClearIncomingExcelTable?: () => void;
+  onNotify?: (message: string) => void;
 }
 
 const ALLOWED_IMAGE_MIMES = new Set([
@@ -450,9 +459,14 @@ export function ReportsView({
   commentCount,
   onSendToSharedChat,
   onSendToAiAssistant,
+  incomingExcelTable,
+  onClearIncomingExcelTable,
+  onNotify,
 }: ReportsViewProps) {
   const [shareMenuPos, setShareMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [shareCopiedNote, setShareCopiedNote] = useState(false);
+  const [publicModalMode, setPublicModalMode] = useState<SharePublicMode | null>(null);
+  const [gmailMergeOpen, setGmailMergeOpen] = useState(false);
 
   useEffect(() => {
     if (!shareMenuPos) return;
@@ -1959,6 +1973,35 @@ ${renderPlacementImgsHtml('footer')}
           </button>
           <button
             type="button"
+            onClick={() => setPublicModalMode('report')}
+            className="h-8 px-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-[12px] font-medium text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            title="Publish read-only public report with shareable link & QR code"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Public Report</span>
+          </button>
+          {library.isPortfolio && (
+            <button
+              type="button"
+              onClick={() => setPublicModalMode('portal')}
+              className="h-8 px-2.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-[12px] font-medium text-violet-700 dark:text-violet-300 inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              title="Publish credential-gated portfolio portal"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Portal</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setGmailMergeOpen(true)}
+            className="h-8 px-2.5 rounded-lg border border-blue-500/40 bg-blue-500/10 hover:bg-blue-500/20 text-[12px] font-medium text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            title="Send template-populated merge emails via your Gmail account"
+          >
+            <Mail className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Gmail Merge</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportHtml}
             className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             title="Export self-contained HTML report with clickable links and embedded images"
@@ -2848,6 +2891,65 @@ ${renderPlacementImgsHtml('footer')}
           </div>,
           document.body
         )}
+
+      {/* Share Public Report / Portfolio Portal Modal */}
+      {publicModalMode && (
+        <SharePublicModal
+          open={Boolean(publicModalMode)}
+          mode={publicModalMode}
+          library={library}
+          records={selectedRecordIds && selectedRecordIds.length > 0 ? records.filter((r) => selectedRecordIds.includes(r.__id)) : records}
+          reportTitle={incomingExcelTable?.title || activeReport.title || library.name}
+          reportHeaders={publicModalMode === 'report' ? incomingExcelTable?.headers : undefined}
+          reportRows={publicModalMode === 'report' ? incomingExcelTable?.rows : undefined}
+          onClose={() => setPublicModalMode(null)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Gmail Merge Email Sender */}
+      <GmailMergeModal
+        open={gmailMergeOpen}
+        library={library}
+        records={selectedRecordIds && selectedRecordIds.length > 0 ? records.filter((r) => selectedRecordIds.includes(r.__id)) : records}
+        allLibraries={allLibraries}
+        allRecords={allRecords}
+        onClose={() => setGmailMergeOpen(false)}
+        onNotify={onNotify}
+      />
+
+      {/* Incoming Excel Table Preview Banner */}
+      {incomingExcelTable && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[90] w-[min(94vw,680px)] rounded-xl border border-emerald-500/40 bg-[var(--bg-surface)] shadow-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+          <div className="min-w-0">
+            <div className="font-semibold text-emerald-700 dark:text-emerald-300 truncate">
+              Excel table loaded: {incomingExcelTable.title}
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              {incomingExcelTable.rows.length} rows × {incomingExcelTable.headers.length} columns ready to publish
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPublicModalMode('report')}
+              className="px-2.5 py-1 rounded-lg bg-[#059669] text-white text-[11.5px] font-medium cursor-pointer"
+            >
+              Share Publicly
+            </button>
+            {onClearIncomingExcelTable && (
+              <button
+                type="button"
+                onClick={onClearIncomingExcelTable}
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
+                aria-label="Dismiss Excel table banner"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

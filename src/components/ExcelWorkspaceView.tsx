@@ -48,6 +48,7 @@ import {
   Redo2,
   RotateCcw,
   Rows3,
+  Save,
   Scissors,
   Search,
   Share2,
@@ -74,6 +75,20 @@ import {
   isLayoutFieldType,
   uid,
 } from '../types/database';
+import {
+  SavedDocument,
+  SavedWorkbook,
+  rowsToHtmlTable,
+  studioUid,
+  upsertSavedDoc,
+  upsertSavedWorkbook,
+} from '../utils/studioStorage';
+
+export interface ExcelTablePayload {
+  title: string;
+  headers: string[];
+  rows: string[][];
+}
 
 interface ExcelWorkspaceViewProps {
   library: LibraryDef;
@@ -83,9 +98,13 @@ interface ExcelWorkspaceViewProps {
     columns: string[];
     rows: Array<Record<string, string>>;
   };
+  savedWorkbook?: SavedWorkbook | null;
+  onSavedWorkbook?: (wb: SavedWorkbook) => void;
   onNotify?: (message: string) => void;
   onSendToSharedChat?: (payload: string, title?: string) => void;
   onSendToAiAssistant?: (payload: string, title?: string) => void;
+  onSendToReports?: (table: ExcelTablePayload) => void;
+  onAddToDoc?: (doc: SavedDocument) => void;
 }
 
 type CellBorder = 'none' | 'all' | 'outer' | 'bottom' | 'top' | 'left' | 'right';
@@ -1274,17 +1293,35 @@ export function ExcelWorkspaceView({
   library,
   records,
   initialData,
+  savedWorkbook,
+  onSavedWorkbook,
   onNotify,
   onSendToSharedChat,
   onSendToAiAssistant,
+  onSendToReports,
+  onAddToDoc,
 }: ExcelWorkspaceViewProps) {
-  const [sheets, setSheets] = useState<SheetState[]>(() => [
-    buildInitialSheet(library, records, initialData),
-  ]);
+  const [sheets, setSheets] = useState<SheetState[]>(() => {
+    if (savedWorkbook?.sheetsJson) {
+      try {
+        const parsed = JSON.parse(savedWorkbook.sheetsJson);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed as SheetState[];
+      } catch {
+        // fallback to fresh sheet
+      }
+    }
+    return [buildInitialSheet(library, records, initialData)];
+  });
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [undoStack, setUndoStack] = useState<SheetState[][]>([]);
   const [redoStack, setRedoStack] = useState<SheetState[][]>([]);
   const [dirty, setDirty] = useState(false);
+
+  const [wbId, setWbId] = useState<string>(() => savedWorkbook?.id || studioUid('wb'));
+  const [wbName, setWbName] = useState<string>(() => savedWorkbook?.name || `${library.name} Workbook`);
+  const [wbDesc, setWbDesc] = useState<string>(() => savedWorkbook?.description || '');
+  const [wbCreatedAt, setWbCreatedAt] = useState<string>(() => savedWorkbook?.createdAt || new Date().toISOString());
+  const [wbSaveOpen, setWbSaveOpen] = useState(false);
 
   const sheet = sheets[Math.min(activeSheetIdx, Math.max(0, sheets.length - 1))];
   const { cols, rows, formats, condRules } = sheet;
@@ -1471,10 +1508,33 @@ export function ExcelWorkspaceView({
 
   // Reset if user switches to a completely different library
   const prevLibIdRef = useRef(library.id);
+  const prevWbIdRef = useRef(savedWorkbook?.id || '');
   useEffect(() => {
-    if (prevLibIdRef.current !== library.id) {
+    if (savedWorkbook?.id && prevWbIdRef.current !== savedWorkbook.id) {
+      prevWbIdRef.current = savedWorkbook.id;
+      try {
+        const parsed = JSON.parse(savedWorkbook.sheetsJson);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setSheets(parsed as SheetState[]);
+          setWbId(savedWorkbook.id);
+          setWbName(savedWorkbook.name);
+          setWbDesc(savedWorkbook.description || '');
+          setWbCreatedAt(savedWorkbook.createdAt);
+          setActiveSheetIdx(0);
+          setDirty(false);
+          return;
+        }
+      } catch {
+        // ignore parse errors
+      }
+    }
+    if (prevLibIdRef.current !== library.id && !savedWorkbook?.id) {
       prevLibIdRef.current = library.id;
       setSheets([buildInitialSheet(library, records)]);
+      setWbId(studioUid('wb'));
+      setWbName(`${library.name} Workbook`);
+      setWbDesc('');
+      setWbCreatedAt(new Date().toISOString());
       setActiveSheetIdx(0);
       setUndoStack([]);
       setRedoStack([]);
@@ -1489,7 +1549,7 @@ export function ExcelWorkspaceView({
       setSortState(null);
       setDirty(false);
     }
-  }, [library, records]);
+  }, [library, records, savedWorkbook]);
 
   // Ctrl/Cmd + Wheel zoom inside grid
   useEffect(() => {
@@ -2285,8 +2345,94 @@ export function ExcelWorkspaceView({
     [editing, rows, cols, updateActiveSheet]
   );
 
+  const extractScopeTable = useCallback(
+    (scope: 'selection' | 'sheet'): ExcelTablePayload => {
+      if (scope === 'selection') {
+        const coords = getSelectedCoords();
+        if (coords.length > 0) {
+          const colSet = Array.from(new Set(coords.map((c) => c.c))).sort((a, b) => a - b);
+          const rowSet = Array.from(new Set(coords.map((c) => c.r))).sort((a, b) => a - b);
+          const headers = colSet.map((ci) => cols[ci]?.header || `Col ${ci + 1}`);
+          const tableRows = rowSet.map((ri) =>
+            colSet.map((ci) => {
+              const col = cols[ci];
+              const row = rows[ri];
+              return col && row ? String(row.cells[col.id] ?? '') : '';
+            })
+          );
+          return {
+            title: `${wbName || library.name} — ${sheet.name} (Selection)`,
+            headers,
+            rows: tableRows,
+          };
+        }
+      }
+      const headers = cols.map((c) => c.header);
+      const tableRows = rows.map((r) => cols.map((c) => String(r.cells[c.id] ?? '')));
+      return {
+        title: `${wbName || library.name} — ${sheet.name}`,
+        headers,
+        rows: tableRows,
+      };
+    },
+    [cols, rows, wbName, library.name, sheet.name, getSelectedCoords]
+  );
+
+  const handleSaveWorkbookToStudio = useCallback(() => {
+    const now = new Date().toISOString();
+    const totalRows = sheets.reduce((sum, s) => sum + s.rows.length, 0);
+    const saved: SavedWorkbook = {
+      id: wbId,
+      name: wbName.trim() || `${library.name} Workbook`,
+      description: wbDesc.trim(),
+      sourceLibraryId: library.id,
+      sourceLibraryName: library.name,
+      sheetsJson: JSON.stringify(sheets),
+      rowCount: totalRows,
+      sheetCount: sheets.length,
+      createdAt: wbCreatedAt,
+      updatedAt: now,
+    };
+    upsertSavedWorkbook(saved);
+    setDirty(false);
+    setWbSaveOpen(false);
+    onSavedWorkbook?.(saved);
+    onNotify?.(`Saved "${saved.name}" to Excel Workbooks.`);
+  }, [sheets, wbId, wbName, wbDesc, wbCreatedAt, library.id, library.name, onSavedWorkbook, onNotify]);
+
+  const handleSendScopeToDoc = useCallback(
+    (scope: 'selection' | 'sheet') => {
+      const table = extractScopeTable(scope);
+      const html = rowsToHtmlTable(table.headers, table.rows, table.title);
+      const now = new Date().toISOString();
+      const doc: SavedDocument = {
+        id: studioUid('doc'),
+        name: table.title,
+        description: `Imported from Excel (${table.rows.length} rows)`,
+        htmlContent: html,
+        plainPreview: `${table.headers.join(', ')} (${table.rows.length} rows)`.slice(0, 180),
+        wordCount: html.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length,
+        createdAt: now,
+        updatedAt: now,
+      };
+      upsertSavedDoc(doc);
+      setShareOpen(false);
+      onAddToDoc?.(doc);
+      onNotify?.(`Added table to Documents as "${doc.name}".`);
+    },
+    [extractScopeTable, onAddToDoc, onNotify]
+  );
+
   const openTempReport = useCallback(
     (scope: 'selection' | 'sheet') => {
+      if (onSendToReports) {
+        const table = extractScopeTable(scope);
+        setShareOpen(false);
+        setContextMenu(null);
+        onSendToReports(table);
+        onNotify?.('Sent table to Reports section.');
+        return;
+      }
       setTempReportScope(scope);
       const baseTitle = initialData?.title || `${library.name} — ${sheet.name}`;
       setTempReportTitle(baseTitle);
@@ -2300,7 +2446,7 @@ export function ExcelWorkspaceView({
       setContextMenu(null);
       setTempReportOpen(true);
     },
-    [initialData?.title, library.name, sheet.name, getSelectedCoords, rows.length, cols.length]
+    [onSendToReports, extractScopeTable, onNotify, initialData?.title, library.name, sheet.name, getSelectedCoords, rows.length, cols.length]
   );
 
   const insertRefIntoFormula = useCallback(
@@ -3762,6 +3908,14 @@ export function ExcelWorkspaceView({
           <span>Temporary Excel Workspace — stays local (never saves to DB)</span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setWbSaveOpen(true)}
+            className="h-6 px-2 rounded-md border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Save workbook to Excel Workbooks hub (not database)"
+          >
+            <Save className="w-3 h-3" /> Save
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -6942,10 +7096,20 @@ export function ExcelWorkspaceView({
             </button>
             <button
               type="button"
+              onClick={() => {
+                handleSendScopeToDoc('selection');
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#f5f3ff] dark:hover:bg-[#2e1065]/40 text-[#7c3aed] dark:text-[#c4b5fd] font-medium flex items-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" /> Add selection to Doc…
+            </button>
+            <button
+              type="button"
               onClick={() => openTempReport('selection')}
               className="w-full px-3 py-1.5 text-left hover:bg-[var(--accent-soft)] text-[var(--accent)] font-medium flex items-center gap-2 cursor-pointer"
             >
-              <FileText className="w-3.5 h-3.5" /> Create report (temp)…
+              <FileText className="w-3.5 h-3.5" /> {onSendToReports ? 'Send to Reports…' : 'Create report (temp)…'}
             </button>
             <div className="my-1 border-t border-[var(--border-subtle)]" />
             <button
@@ -7254,10 +7418,17 @@ export function ExcelWorkspaceView({
               <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-end gap-2 bg-[var(--bg-canvas)]/50">
                 <button
                   type="button"
+                  onClick={() => handleSendScopeToDoc(shareScope)}
+                  className="h-8 px-3 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-[12px] font-medium text-violet-700 dark:text-violet-300 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" /> Add to Doc
+                </button>
+                <button
+                  type="button"
                   onClick={() => openTempReport(shareScope)}
                   className="h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-[12px] font-medium text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5" /> Create Report (Temp)
+                  <FileText className="w-3.5 h-3.5" /> {onSendToReports ? 'Send to Reports' : 'Create Report (Temp)'}
                 </button>
                 {onSendToSharedChat && (
                   <button
@@ -8147,6 +8318,72 @@ export function ExcelWorkspaceView({
                     <Sparkles className="w-3.5 h-3.5" /> Ask AI
                   </button>
                 )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {wbSaveOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-[120] bg-black/50 flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                  Save to Excel Workbooks
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setWbSaveOpen(false)}
+                  className="p-1 text-[var(--text-muted)] cursor-pointer"
+                  aria-label="Close save modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[12px] text-[var(--text-muted)]">
+                Saved separately in the Excel Workbooks space (not in your database records). Synced with Google Drive.
+              </p>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                    Workbook Name
+                  </label>
+                  <input
+                    type="text"
+                    value={wbName}
+                    onChange={(e) => setWbName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                    Description
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={wbDesc}
+                    onChange={(e) => setWbDesc(e.target.value)}
+                    placeholder="Optional notes about this workbook"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWbSaveOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border-default)] text-[12.5px] text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveWorkbookToStudio}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-[12.5px] font-medium cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" /> Save Workbook
+                </button>
               </div>
             </div>
           </div>,

@@ -674,6 +674,21 @@
     "/userSharedIndex/{memberKey}/libraries/{libraryId}": {
       "schema": { "$ref": "#/entities/UserSharedLibraryIndex" },
       "description": "Per-email index of shared libraries written atomically with member invites."
+    },
+    "/publicForms/{formId}": {
+      "description": "Published Airtable-style public forms with deadline auto-close, approval, and one-per-device toggles."
+    },
+    "/publicForms/{formId}/submissions/{subId}": {
+      "description": "Submitted responses to public forms, readable and moderated only by the owning user."
+    },
+    "/publicReports/{reportId}": {
+      "description": "Published read-only public report snapshots accessible via direct link or QR code."
+    },
+    "/publicPortals/{portalId}": {
+      "description": "Published Portfolio Library portals requiring credential login against SHA-256 hashed entries."
+    },
+    "/publicPortals/{portalId}/entries/{entryId}": {
+      "description": "Pre-rendered portal entries with lowercase username and SHA-256 password hash only."
     }
   }
 }

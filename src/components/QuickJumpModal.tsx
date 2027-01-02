@@ -10,6 +10,7 @@ import {
   Bot,
   CalendarDays,
   Database,
+  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   LayoutGrid,
@@ -31,6 +32,7 @@ import {
 import type { SavedChartDef } from './LibraryChartsPanel';
 import type { WorkspacePage } from './WorkspaceSidebar';
 import { LibraryIcon } from './LibraryIcon';
+import { dispatchOpenStudioItem, getStudioMentionSuggestions } from '../utils/studioStorage';
 
 type QuickJumpSettingsTab = 'libraries' | 'automations' | 'sync' | 'backup' | 'transfer' | 'sql' | 'schema_map' | 'recycle_bin' | 'appearance';
 
@@ -90,6 +92,32 @@ export function QuickJumpModal({
     const matches = (...parts: Array<string | undefined>) =>
       !q || parts.some((p) => (p || '').toLowerCase().includes(q));
 
+    // Studio @mentions (@excel, @chart, @doc)
+    if (q.startsWith('@')) {
+      const studioHits = getStudioMentionSuggestions(
+        q,
+        savedCharts.map((c) => ({ id: c.id, title: c.title, libraryId: c.libraryId }))
+      );
+      studioHits.forEach((s) => {
+        out.push({
+          id: `studio:${s.kind}:${s.id}`,
+          category: s.kind === 'excel' ? 'Excel Workbooks' : s.kind === 'chart' ? 'Charts' : 'Documents',
+          title: s.name,
+          subtitle: s.description || s.token,
+          icon:
+            s.kind === 'excel' ? (
+              <FileSpreadsheet className="w-4 h-4 text-[#059669]" />
+            ) : s.kind === 'chart' ? (
+              <BarChart3 className="w-4 h-4 text-[#1d5ce0]" />
+            ) : (
+              <FileText className="w-4 h-4 text-[#7c3aed]" />
+            ),
+          onSelect: () => dispatchOpenStudioItem({ kind: s.kind, id: s.id, name: s.name }),
+        });
+      });
+      return out.slice(0, 40);
+    }
+
     // Pages & Quick Actions
     const navItems: QuickJumpItem[] = [
       {
@@ -131,6 +159,22 @@ export function QuickJumpModal({
         subtitle: 'Saved & custom analytics',
         icon: <BarChart3 className="w-4 h-4 text-[var(--accent)]" />,
         onSelect: () => onNavigate('charts'),
+      },
+      {
+        id: 'nav:excel_hub',
+        category: 'Navigate',
+        title: 'Excel Workbooks',
+        subtitle: 'Saved spreadsheet workspaces',
+        icon: <FileSpreadsheet className="w-4 h-4 text-[#059669]" />,
+        onSelect: () => onNavigate('excel_hub'),
+      },
+      {
+        id: 'nav:docs_hub',
+        category: 'Navigate',
+        title: 'Documents',
+        subtitle: 'Saved rich documents & tables',
+        icon: <FileText className="w-4 h-4 text-[#7c3aed]" />,
+        onSelect: () => onNavigate('docs_hub'),
       },
       {
         id: 'nav:assistant',
@@ -346,7 +390,7 @@ export function QuickJumpModal({
                 onClose();
               }
             }}
-            placeholder="Jump to library, record, chart, AI summary, reminder, or setting…"
+            placeholder="Jump to library, record, @excel, @doc, @chart, or setting…"
             className="flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none"
           />
           <button

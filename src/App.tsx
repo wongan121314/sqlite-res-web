@@ -16,6 +16,7 @@ import {
   FileText,
   GanttChart,
   GitMerge,
+  Globe,
   Grid3x3,
   Info,
   KeyRound,
@@ -23,8 +24,11 @@ import {
   Lock,
   Menu,
   MessageSquare,
+  PanelLeft,
   Plus,
+  Presentation,
   RefreshCw,
+  Rss,
   Table2,
   Unlock,
   Users,
@@ -104,7 +108,22 @@ import { renderFieldValueForPdf } from './utils/pdfLinks';
 import { FieldDesignerModal } from './components/FieldDesignerModal';
 import { NewLibraryModal } from './components/NewLibraryModal';
 import { LibraryChartsPanel, SavedChartDef } from './components/LibraryChartsPanel';
-import { ExcelWorkspaceView } from './components/ExcelWorkspaceView';
+import { ExcelTablePayload, ExcelWorkspaceView } from './components/ExcelWorkspaceView';
+import { DocumentWorkspaceView } from './components/DocumentWorkspaceView';
+import { WorkspaceStudioView } from './components/WorkspaceStudioView';
+import { FeedActivityView, SlidesPresentationView, SplitLibraryView } from './components/ExtraLibraryViews';
+import { PublicPortalView } from './components/PublicPortalView';
+import { SharePublicModal } from './components/SharePublicModal';
+import {
+  OPEN_STUDIO_ITEM_EVENT,
+  OpenStudioItemDetail,
+  SavedDocument,
+  SavedWorkbook,
+  loadSavedDocs,
+  loadSavedWorkbooks,
+  saveDocsList,
+  saveWorkbooksList,
+} from './utils/studioStorage';
 import { MatrixView } from './components/MatrixView';
 import { DashboardView } from './components/DashboardView';
 import {
@@ -207,19 +226,22 @@ function getInitialPageFromUrl(): WorkspacePage {
 const PRIMARY_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'table', label: 'Table', icon: <Table2 className="w-3.5 h-3.5" /> },
   { id: 'kanban', label: 'Board', icon: <Columns3 className="w-3.5 h-3.5" /> },
-  { id: 'gallery', label: 'Cards', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+  { id: 'gallery', label: 'Gallery', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+  { id: 'split', label: 'Split', icon: <PanelLeft className="w-3.5 h-3.5" /> },
 ];
 
 const SCHEDULE_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'calendar', label: 'Calendar', icon: <CalendarIcon className="w-3.5 h-3.5" /> },
   { id: 'timeline', label: 'Timeline', icon: <GanttChart className="w-3.5 h-3.5" /> },
   { id: 'matrix', label: 'Matrix', icon: <Grid3x3 className="w-3.5 h-3.5" /> },
+  { id: 'slides', label: 'Slides', icon: <Presentation className="w-3.5 h-3.5" /> },
 ];
 
 const TOOL_VIEW_TABS: Array<{ id: ViewMode; label: string; icon: React.ReactNode }> = [
   { id: 'reports', label: 'Reports', icon: <FileText className="w-3.5 h-3.5" /> },
   { id: 'charts', label: 'Charts', icon: <BarChart3 className="w-3.5 h-3.5" /> },
   { id: 'excel', label: 'Excel', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
+  { id: 'doc', label: 'Document', icon: <FileText className="w-3.5 h-3.5" /> },
 ];
 
 export default function App() {
@@ -229,6 +251,50 @@ export default function App() {
   const [recordsByLibrary, setRecordsByLibrary] = useState<Record<string, RecordRow[]>>(() =>
     loadLocalJson<Record<string, RecordRow[]>>(STORAGE_KEYS.records, INITIAL_RECORDS)
   );
+  const [activeSavedWorkbook, setActiveSavedWorkbook] = useState<SavedWorkbook | null>(null);
+  const [activeSavedDoc, setActiveSavedDoc] = useState<SavedDocument | null>(null);
+  const [studioEditorMode, setStudioEditorMode] = useState<'none' | 'excel' | 'doc'>('none');
+  const [incomingExcelTable, setIncomingExcelTable] = useState<ExcelTablePayload | null>(null);
+  const [publicFormModalOpen, setPublicFormModalOpen] = useState(false);
+
+  const publicUrlParams = useMemo(() => {
+    if (typeof window === 'undefined') return { formId: null, reportId: null, portalId: null };
+    const sp = new URLSearchParams(window.location.search);
+    return {
+      formId: sp.get('publicForm'),
+      reportId: sp.get('publicReport'),
+      portalId: sp.get('portal'),
+    };
+  }, []);
+
+  useEffect(() => {
+    const onOpenStudio = (e: Event) => {
+      const detail = (e as CustomEvent<OpenStudioItemDetail>).detail;
+      if (!detail) return;
+      if (detail.kind === 'excel') {
+        const found =
+          loadSavedWorkbooks().find((w) => w.id === detail.id) ||
+          loadSavedWorkbooks().find((w) => detail.name && w.name.toLowerCase() === detail.name.toLowerCase()) ||
+          null;
+        setActiveSavedWorkbook(found);
+        setStudioEditorMode('excel');
+        setActivePage('excel_hub');
+      } else if (detail.kind === 'doc') {
+        const found =
+          loadSavedDocs().find((d) => d.id === detail.id) ||
+          loadSavedDocs().find((d) => detail.name && d.name.toLowerCase() === detail.name.toLowerCase()) ||
+          null;
+        setActiveSavedDoc(found);
+        setStudioEditorMode('doc');
+        setActivePage('docs_hub');
+      } else if (detail.kind === 'chart') {
+        setStudioEditorMode('none');
+        setActivePage('charts');
+      }
+    };
+    window.addEventListener(OPEN_STUDIO_ITEM_EVENT, onOpenStudio);
+    return () => window.removeEventListener(OPEN_STUDIO_ITEM_EVENT, onOpenStudio);
+  }, []);
   const [savedCharts, setSavedCharts] = useState<SavedChartDef[]>(() =>
     loadLocalJson<SavedChartDef[]>(STORAGE_KEYS.charts, [])
   );
@@ -1332,6 +1398,8 @@ export default function App() {
       const localRecs = recordsByLibraryRef.current;
       const localCharts = savedChartsRef.current;
       const localWorkflows = loadStoredWorkflows();
+      const localWorkbooks = loadSavedWorkbooks();
+      const localDocs = loadSavedDocs();
       const localTombstones = driveTombstonesRef.current;
       const targetLibName = targetLibId
         ? localLibs.find((l) => l.id === targetLibId)?.name ||
@@ -1346,6 +1414,8 @@ export default function App() {
       let nextRemoteRecs = localRecs;
       let nextRemoteCharts = localCharts;
       let nextWorkflows: FlowWorkflow[] = localWorkflows;
+      let nextWorkbooks: SavedWorkbook[] = localWorkbooks;
+      let nextDocs: SavedDocument[] = localDocs;
       let nextTombstones = localTombstones;
       let summaryMsg = targetLibId
         ? `Synced "${targetLibName}" to Google Drive`
@@ -1460,6 +1530,26 @@ export default function App() {
           if (wfMerge.remoteChanged) {
             metadataRemoteChanged = true;
           }
+
+          const wbMerge = mergeWorkflowArrays(
+            localWorkbooks,
+            Array.isArray(remote.envelope.savedWorkbooks)
+              ? (remote.envelope.savedWorkbooks as SavedWorkbook[])
+              : undefined
+          );
+          nextWorkbooks = wbMerge.merged;
+          if (wbMerge.localChanged) saveWorkbooksList(nextWorkbooks);
+          if (wbMerge.remoteChanged) metadataRemoteChanged = true;
+
+          const docMerge = mergeWorkflowArrays(
+            localDocs,
+            Array.isArray(remote.envelope.savedDocs)
+              ? (remote.envelope.savedDocs as SavedDocument[])
+              : undefined
+          );
+          nextDocs = docMerge.merged;
+          if (docMerge.localChanged) saveDocsList(nextDocs);
+          if (docMerge.remoteChanged) metadataRemoteChanged = true;
 
           if (merged.stats.localChanged) {
             // Save a local safety snapshot before applying remote changes
@@ -1719,6 +1809,8 @@ export default function App() {
         workflows: targetLibId && Array.isArray(remote?.envelope?.workflows)
           ? remote.envelope.workflows
           : nextWorkflows,
+        savedWorkbooks: nextWorkbooks,
+        savedDocs: nextDocs,
         filesFolderId: activeFolderId,
         fileManifest: mergedManifest,
         tombstones: nextTombstones,
@@ -1910,6 +2002,12 @@ export default function App() {
       setSavedCharts(remoteCharts);
       if (remoteWorkflows) {
         saveStoredWorkflows(remoteWorkflows);
+      }
+      if (Array.isArray(pulled.envelope.savedWorkbooks)) {
+        saveWorkbooksList(pulled.envelope.savedWorkbooks as SavedWorkbook[]);
+      }
+      if (Array.isArray(pulled.envelope.savedDocs)) {
+        saveDocsList(pulled.envelope.savedDocs as SavedDocument[]);
       }
       if (pulled.envelope.tombstones) {
         persistTombstones(normalizeTombstones(pulled.envelope.tombstones));
@@ -4392,6 +4490,23 @@ export default function App() {
     );
   }
 
+  if (publicUrlParams.formId || publicUrlParams.reportId || publicUrlParams.portalId) {
+    return (
+      <PublicPortalView
+        formId={publicUrlParams.formId}
+        reportId={publicUrlParams.reportId}
+        portalId={publicUrlParams.portalId}
+        onExitToApp={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('publicForm');
+          url.searchParams.delete('publicReport');
+          url.searchParams.delete('portal');
+          window.location.href = url.toString();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="fixed inset-0 h-full w-full overflow-hidden flex bg-[var(--bg-canvas)] text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {persistenceError && (
@@ -5025,6 +5140,35 @@ export default function App() {
                         </button>
                       );
                     })}
+                    {(isViewingShared || (activeLibrary && ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id)))) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveView('feed');
+                          setToolsMenuPos(null);
+                        }}
+                        className={`w-full px-3 py-2 text-left flex items-center gap-2 cursor-pointer ${
+                          activeView === 'feed'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <Rss className="w-3.5 h-3.5" />
+                        <span>Activity Feed</span>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuPos(null);
+                        setPublicFormModalOpen(true);
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 text-emerald-700 dark:text-emerald-300 hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Public Form &amp; QR…</span>
+                    </button>
                   </div>,
                   document.body
                 )}
@@ -5259,6 +5403,10 @@ export default function App() {
                     }
                     onOpenComments={() => setCommentsModalOpen(true)}
                     commentCount={activeLibraryCommentCount}
+                    onUpdateRecordDate={(libId, recId, fieldKey, newDateKey) => {
+                      handleUpdateRecordField(libId, recId, fieldKey, newDateKey);
+                      showToast(`Rescheduled to ${newDateKey}`);
+                    }}
                   />
                 )}
 
@@ -5312,6 +5460,9 @@ export default function App() {
                     onSendToAiAssistant={(payload) =>
                       handleSendToAiAssistant(payload, activeLibrary.id)
                     }
+                    incomingExcelTable={incomingExcelTable}
+                    onClearIncomingExcelTable={() => setIncomingExcelTable(null)}
+                    onNotify={showToast}
                   />
                 )}
 
@@ -5342,10 +5493,50 @@ export default function App() {
                   />
                 )}
 
+                {activeView === 'split' && (
+                  <SplitLibraryView
+                    library={activeLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    onEditRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                    onConfigureSplit={() => setDesignerLibId(activeLibrary.id)}
+                  />
+                )}
+
+                {activeView === 'feed' &&
+                  (isViewingShared || ownedSharedIds.has(toSafeFirestoreId(activeLibrary.id))) && (
+                    <FeedActivityView
+                      library={activeLibrary}
+                      records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                      sharedLibraryId={
+                        isViewingShared
+                          ? activeSharedEntry?.libraryId
+                          : toSafeFirestoreId(activeLibrary.id)
+                      }
+                      onOpenRecord={(row) =>
+                        setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                      }
+                      onOpenChat={() => setCommentsModalOpen(true)}
+                    />
+                  )}
+
+                {activeView === 'slides' && (
+                  <SlidesPresentationView
+                    library={activeLibrary}
+                    records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    onEditRecord={(row) =>
+                      setDrawerState({ libraryId: activeLibrary.id, recordId: row.__id, isNew: false })
+                    }
+                  />
+                )}
+
                 {activeView === 'excel' && (
                   <ExcelWorkspaceView
                     library={activeLibrary}
                     records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                    savedWorkbook={activeSavedWorkbook}
+                    onSavedWorkbook={(wb) => setActiveSavedWorkbook(wb)}
                     onNotify={showToast}
                     onSendToSharedChat={(payload) =>
                       handleSendToSharedChat(payload, activeLibrary.id)
@@ -5353,12 +5544,136 @@ export default function App() {
                     onSendToAiAssistant={(payload) =>
                       handleSendToAiAssistant(payload, activeLibrary.id)
                     }
+                    onSendToReports={(table) => {
+                      setIncomingExcelTable(table);
+                      setActiveView('reports');
+                    }}
+                    onAddToDoc={(doc) => {
+                      setActiveSavedDoc(doc);
+                      setActiveView('doc');
+                    }}
+                  />
+                )}
+
+                {activeView === 'doc' && (
+                  <DocumentWorkspaceView
+                    initialDoc={activeSavedDoc}
+                    charts={savedCharts.map((c) => ({ id: c.id, title: c.title, libraryId: c.libraryId }))}
+                    onSaved={(doc) => setActiveSavedDoc(doc)}
+                    onNotify={showToast}
+                    onClose={() => setActiveView('table')}
                   />
                 )}
               </div>
+              {publicFormModalOpen && (
+                <SharePublicModal
+                  open={publicFormModalOpen}
+                  mode="form"
+                  library={activeLibrary}
+                  records={effectiveRecordsByLibrary[activeLibrary.id] || []}
+                  onClose={() => setPublicFormModalOpen(false)}
+                  onNotify={showToast}
+                />
+              )}
             </div>
           )
         )}
+
+        {/* GLOBAL EXCEL WORKBOOKS HUB */}
+        {activePage === 'excel_hub' &&
+          (studioEditorMode === 'excel' && (libraries[0] || INITIAL_LIBRARIES[0]) ? (
+            <div className="flex flex-col h-full min-h-0">
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setStudioEditorMode('none')}
+                  className="text-[12.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  ← Back to Excel Workbooks
+                </button>
+              </div>
+              <div className="flex-1 min-h-0">
+                <ExcelWorkspaceView
+                  library={
+                    libraries.find((l) => l.id === activeSavedWorkbook?.sourceLibraryId) ||
+                    libraries[0] ||
+                    INITIAL_LIBRARIES[0]
+                  }
+                  records={
+                    recordsByLibrary[
+                      activeSavedWorkbook?.sourceLibraryId || libraries[0]?.id || ''
+                    ] || []
+                  }
+                  savedWorkbook={activeSavedWorkbook}
+                  onSavedWorkbook={(wb) => setActiveSavedWorkbook(wb)}
+                  onNotify={showToast}
+                  onSendToReports={(table) => {
+                    const targetLib = libraries[0] || INITIAL_LIBRARIES[0];
+                    setIncomingExcelTable(table);
+                    setActiveLibraryId(targetLib.id);
+                    setActiveView('reports');
+                    setStudioEditorMode('none');
+                    setActivePage('library');
+                  }}
+                  onAddToDoc={(doc) => {
+                    setActiveSavedDoc(doc);
+                    setStudioEditorMode('doc');
+                    setActivePage('docs_hub');
+                  }}
+                />
+              </div>
+            </div>
+          ) : (
+            <WorkspaceStudioView
+              mode="excel"
+              onOpenWorkbook={(wb) => {
+                setActiveSavedWorkbook(wb);
+                setStudioEditorMode('excel');
+              }}
+              onOpenDocument={(doc) => {
+                setActiveSavedDoc(doc);
+                setStudioEditorMode('doc');
+                setActivePage('docs_hub');
+              }}
+              onOpenSyncSettings={() => {
+                setSettingsInitialTab('sync');
+                setActivePage('settings');
+              }}
+              onNotify={showToast}
+            />
+          ))}
+
+        {/* GLOBAL DOCUMENTS HUB */}
+        {activePage === 'docs_hub' &&
+          (studioEditorMode === 'doc' ? (
+            <div className="h-full p-2 sm:p-4 overflow-hidden">
+              <DocumentWorkspaceView
+                initialDoc={activeSavedDoc}
+                charts={savedCharts.map((c) => ({ id: c.id, title: c.title, libraryId: c.libraryId }))}
+                onSaved={(doc) => setActiveSavedDoc(doc)}
+                onNotify={showToast}
+                onClose={() => setStudioEditorMode('none')}
+              />
+            </div>
+          ) : (
+            <WorkspaceStudioView
+              mode="docs"
+              onOpenWorkbook={(wb) => {
+                setActiveSavedWorkbook(wb);
+                setStudioEditorMode('excel');
+                setActivePage('excel_hub');
+              }}
+              onOpenDocument={(doc) => {
+                setActiveSavedDoc(doc);
+                setStudioEditorMode('doc');
+              }}
+              onOpenSyncSettings={() => {
+                setSettingsInitialTab('sync');
+                setActivePage('settings');
+              }}
+              onNotify={showToast}
+            />
+          ))}
 
         {/* GLOBAL CALENDAR */}
         {activePage === 'calendar' && (
@@ -5367,6 +5682,10 @@ export default function App() {
             allLibraries={libraries}
             allRecords={recordsByLibrary}
             onOpenRecord={(libId, row) => handleJumpToRecord(libId, row.__id)}
+            onUpdateRecordDate={(libId, recId, fieldKey, newDateKey) => {
+              handleUpdateRecordField(libId, recId, fieldKey, newDateKey);
+              showToast(`Rescheduled to ${newDateKey}`);
+            }}
           />
         )}
 

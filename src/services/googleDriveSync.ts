@@ -17,6 +17,7 @@
  */
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 export const SYNC_FILE_NAME = 'fieldbase-database.json';
 export const SYNC_FILES_FOLDER_NAME = 'Fieldbase Files';
 
@@ -38,37 +39,29 @@ interface StoredDriveSession {
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedExpiresAt = 0;
+let cachedUserEmail: string | null = null;
 let cachedFileId: string | null = null;
 let cachedFilesFolderId: string | null = null;
 
+// Keep access tokens strictly in memory (never written to localStorage/sessionStorage).
 function readStoredSession(): StoredDriveSession | null {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(DRIVE_AUTH_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredDriveSession>;
-    if (!parsed.accessToken || typeof parsed.expiresAt !== 'number') return null;
-    if (Date.now() >= parsed.expiresAt - EXPIRY_BUFFER_MS) {
+  if (typeof localStorage !== 'undefined') {
+    try {
       localStorage.removeItem(DRIVE_AUTH_STORAGE_KEY);
-      return null;
+    } catch {
+      // ignore
     }
-    return {
-      accessToken: parsed.accessToken,
-      expiresAt: parsed.expiresAt,
-      email: typeof parsed.email === 'string' ? parsed.email : null,
-    };
-  } catch {
-    return null;
   }
+  return null;
 }
 
-function writeStoredSession(session: StoredDriveSession | null): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    if (session) localStorage.setItem(DRIVE_AUTH_STORAGE_KEY, JSON.stringify(session));
-    else localStorage.removeItem(DRIVE_AUTH_STORAGE_KEY);
-  } catch {
-    // ignore storage quota errors
+function writeStoredSession(_session: StoredDriveSession | null): void {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(DRIVE_AUTH_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -93,6 +86,8 @@ export interface SyncEnvelope {
   recordsByLibrary: Record<string, unknown[]>;
   savedCharts?: unknown[];
   workflows?: unknown[];
+  savedWorkbooks?: unknown[];
+  savedDocs?: unknown[];
   filesFolderId?: string | null;
   fileManifest?: Record<string, SyncedFileEntry>;
   tombstones?: {
@@ -157,9 +152,14 @@ export function getCachedDriveToken(): string | null {
   return null;
 }
 
+export function getCachedGoogleUserEmail(): string | null {
+  return cachedUserEmail;
+}
+
 export function clearCachedDriveToken(): void {
   cachedAccessToken = null;
   cachedExpiresAt = 0;
+  cachedUserEmail = null;
   writeStoredSession(null);
 }
 
@@ -171,7 +171,7 @@ export interface DriveSignInOptions {
 }
 
 /**
- * Signs the user in with their own Google account and requests only `drive.file`.
+ * Signs the user in with their own Google account and requests `drive.file` + `gmail.send`.
  * Reuses the remembered account via `login_hint` unless `forceSelectAccount` is true.
  */
 export async function signInForDriveSync(options?: DriveSignInOptions): Promise<{
@@ -183,6 +183,7 @@ export async function signInForDriveSync(options?: DriveSignInOptions): Promise<
     const { auth, authMod } = await loadFirebaseAuth();
     const provider = new authMod.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
+    provider.addScope(GMAIL_SEND_SCOPE);
 
     const customParams: Record<string, string> = {};
     if (options?.forceSelectAccount) {
@@ -197,16 +198,13 @@ export async function signInForDriveSync(options?: DriveSignInOptions): Promise<
     const result = await authMod.signInWithPopup(auth, provider);
     const credential = authMod.GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Google did not return a Drive access token. Please try connecting again.');
+      throw new Error('Google did not return an access token. Please try connecting again.');
     }
     const email = result.user.email || options?.loginHint || null;
     cachedAccessToken = credential.accessToken;
     cachedExpiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
-    writeStoredSession({
-      accessToken: cachedAccessToken,
-      expiresAt: cachedExpiresAt,
-      email,
-    });
+    cachedUserEmail = email;
+    writeStoredSession(null);
     return { email, accessToken: cachedAccessToken };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

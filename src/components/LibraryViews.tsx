@@ -3610,14 +3610,36 @@ export function LibraryKanbanView({
     () => library.fields.filter((f) => f.type === 'select' || f.type === 'status'),
     [library.fields]
   );
+  const swimlaneCandidateFields = useMemo(
+    () =>
+      library.fields.filter(
+        (f) => f.type === 'select' || f.type === 'status' || f.type === 'multiselect' || f.type === 'radio' || f.type === 'contact'
+      ),
+    [library.fields]
+  );
   const [selectedGroupKey, setSelectedGroupKey] = useState<string>(
     library.kanbanFieldKey || selectFields[0]?.key || ''
   );
+  const [swimlaneKey, setSwimlaneKey] = useState<string>('');
 
   const groupField =
     selectFields.find((f) => f.key === selectedGroupKey) ||
     selectFields.find((f) => f.key === library.kanbanFieldKey) ||
     selectFields[0];
+
+  const swimlaneField = useMemo(
+    () => (swimlaneKey ? swimlaneCandidateFields.find((f) => f.key === swimlaneKey && f.key !== groupField?.key) || null : null),
+    [swimlaneKey, swimlaneCandidateFields, groupField]
+  );
+
+  const checklistFields = useMemo(
+    () => library.fields.filter((f) => f.type === 'list' || f.type === 'checkbox_group'),
+    [library.fields]
+  );
+  const tagFields = useMemo(
+    () => library.fields.filter((f) => f.type === 'multiselect'),
+    [library.fields]
+  );
 
   const filtered = useMemo(
     () => applyFiltersAndSort(records, library, search, filters, sort, allLibraries, allRecords, fileManifest),
@@ -3673,153 +3695,303 @@ export function LibraryKanbanView({
         onOpenComments={onOpenComments}
         commentCount={commentCount}
         rightSlot={
-          selectFields.length > 1 ? (
-            <select
-              value={groupField.key}
-              onChange={(e) => setSelectedGroupKey(e.target.value)}
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-primary)]"
-            >
-              {selectFields.map((f) => (
-                <option key={f.id} value={f.key}>
-                  Group by: {f.label}
-                </option>
-              ))}
-            </select>
-          ) : null
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {selectFields.length > 1 && (
+              <select
+                value={groupField.key}
+                onChange={(e) => setSelectedGroupKey(e.target.value)}
+                className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)]"
+              >
+                {selectFields.map((f) => (
+                  <option key={f.id} value={f.key}>
+                    Group: {f.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            {swimlaneCandidateFields.filter((f) => f.key !== groupField.key).length > 0 && (
+              <select
+                value={swimlaneKey}
+                onChange={(e) => setSwimlaneKey(e.target.value)}
+                className="h-8 px-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)]"
+              >
+                <option value="">No swimlanes</option>
+                {swimlaneCandidateFields
+                  .filter((f) => f.key !== groupField.key)
+                  .map((f) => (
+                    <option key={f.id} value={f.key}>
+                      Swimlane: {f.label}
+                    </option>
+                  ))}
+              </select>
+            )}
+          </div>
         }
       />
 
-      <div className="flex-1 overflow-x-auto overflow-y-hidden p-4 sm:p-6 bg-[var(--bg-canvas)]">
-        <div className="flex gap-4 h-full min-w-max">
-          {columns.map((colKey) => {
-            const isNone = colKey === '__none__';
-            const label = isNone ? 'Unassigned' : colKey;
-            const dot = isNone ? '#98a2b3' : getChoiceDotColor(groupField, colKey);
-            const colRows = filtered.filter((r) => {
-              const v = String(r[groupField.key] ?? '').trim();
-              if (isNone) return !v || !choices.includes(v);
-              return v === colKey;
-            });
-            const isDropTarget = dragOverCol === colKey;
+      {(() => {
+        const laneKeys: string[] = swimlaneField
+          ? Array.from(
+              new Set(
+                filtered.map((r) => {
+                  const v = r[swimlaneField.key];
+                  if (Array.isArray(v)) return String(v[0] || '').trim() || '__none__';
+                  return String(v ?? '').trim() || '__none__';
+                })
+              )
+            )
+          : ['__all__'];
 
-            return (
-              <div
-                key={colKey}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOverCol(colKey);
-                }}
-                onDragLeave={() => {
-                  if (dragOverCol === colKey) setDragOverCol(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOverCol(null);
-                  const id = e.dataTransfer.getData('text/plain') || dragRowId;
-                  if (id) onUpdateRecordField(id, groupField.key, isNone ? '' : colKey);
-                  setDragRowId(null);
-                }}
-                className={`w-[292px] flex flex-col rounded-xl bg-[var(--bg-subtle)] border transition-colors max-h-full ${
-                  isDropTarget ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]' : 'border-[var(--border-subtle)]'
-                }`}
-              >
-                <div className="px-3.5 py-3 flex items-center gap-2 shrink-0">
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: dot }} />
-                  <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{label}</span>
-                  <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)] ml-auto">
-                    {colRows.length}
-                  </span>
-                </div>
+        const getChecklistProgress = (row: RecordRow): { done: number; total: number } | null => {
+          let done = 0;
+          let total = 0;
+          for (const cf of checklistFields) {
+            const raw = row[cf.key];
+            if (!raw) continue;
+            const items = Array.isArray(raw)
+              ? raw.map(String)
+              : String(raw)
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+            for (const item of items) {
+              total++;
+              if (isListItemDone(item)) done++;
+            }
+          }
+          return total > 0 ? { done, total } : null;
+        };
 
-                <div className="flex-1 overflow-y-auto px-2.5 pb-2 space-y-2.5 min-h-[100px]">
-                  {colRows.map((row) => {
-                    const selected = row.__id === activeRecordId;
-                    return (
-                      <div
-                        key={row.__id}
-                        draggable
-                        onDragStart={(e) => {
-                          setDragRowId(row.__id);
-                          e.dataTransfer.setData('text/plain', row.__id);
-                        }}
-                        onDragEnd={() => {
-                          setDragRowId(null);
-                          setDragOverCol(null);
-                        }}
-                        onClick={() => onSelectRecord(row)}
-                        className={`rounded-lg bg-[var(--bg-surface)] border p-3.5 cursor-pointer transition-all ${
-                          selected
-                            ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
-                            : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:shadow-sm'
-                        }`}
-                      >
-                        <div className="text-[13.5px] font-semibold text-[var(--text-primary)] leading-snug mb-2">
-                          {summarizeRecordTitle(library, row)}
-                        </div>
-                        <div className="space-y-1.5">
-                          {cardFields.map((field) => {
-                            const raw = row[field.key];
-                            const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly);
-                            if (!isDirectEditable && (raw === null || raw === undefined || raw === '')) return null;
-                            return (
-                              <div key={field.id} className="flex items-center justify-between gap-2 text-[12px]">
-                                <span className="text-[var(--text-muted)] shrink-0">{field.label}</span>
-                                <div
-                                  onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
-                                  className="min-w-0 truncate text-right"
-                                >
-                                  <CompactCell
-                                    field={field}
-                                    row={row}
-                                    allLibraries={allLibraries}
-                                    allRecords={allRecords}
-                                    onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
-                                    onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
-                                    onUpdateRecordField={onUpdateRecordField}
-                                    fileManifest={fileManifest}
-                                  />
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                        <div
-                          className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span className="text-[11px] font-mono text-[var(--text-faint)]">{row.__id.slice(-5)}</span>
-                          <select
-                            value={isNone ? '' : colKey}
-                            onChange={(e) => onUpdateRecordField(row.__id, groupField.key, e.target.value)}
-                            className="text-[11.5px] text-[var(--text-secondary)] bg-transparent hover:bg-[var(--bg-subtle)] rounded px-1.5 py-0.5 cursor-pointer outline-none"
-                          >
-                            <option value="">Unassigned</option>
-                            {choices.map((c) => (
-                              <option key={c} value={c}>
-                                {c}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+        const renderKanbanCard = (row: RecordRow, colKey: string, isNone: boolean) => {
+          const selected = row.__id === activeRecordId;
+          const progress = getChecklistProgress(row);
+          const tagChips: Array<{ label: string; color: string }> = [];
+          for (const tf of tagFields) {
+            const raw = row[tf.key];
+            const vals = parseMultiValues(raw);
+            for (const v of vals.slice(0, 4)) {
+              tagChips.push({ label: v, color: getChoiceDotColor(tf, v) });
+            }
+          }
 
-                <div className="p-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onNewRecord(isNone ? {} : { [groupField.key]: colKey })}
-                    className="w-full h-8 rounded-lg text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add {library.singularName}
-                  </button>
-                </div>
+          return (
+            <div
+              key={row.__id}
+              draggable
+              onDragStart={(e) => {
+                setDragRowId(row.__id);
+                e.dataTransfer.setData('text/plain', row.__id);
+              }}
+              onDragEnd={() => {
+                setDragRowId(null);
+                setDragOverCol(null);
+              }}
+              onClick={() => onSelectRecord(row)}
+              className={`rounded-lg bg-[var(--bg-surface)] border p-3 cursor-pointer transition-all ${
+                selected
+                  ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
+                  : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:shadow-sm'
+              }`}
+            >
+              <div className="text-[13.5px] font-semibold text-[var(--text-primary)] leading-snug mb-2">
+                {summarizeRecordTitle(library, row)}
               </div>
-            );
-          })}
-        </div>
-      </div>
+
+              {tagChips.length > 0 && (
+                <div className="flex flex-wrap gap-1 mb-2">
+                  {tagChips.slice(0, 5).map((tc, i) => (
+                    <span
+                      key={`${tc.label}-${i}`}
+                      className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold text-white"
+                      style={{ backgroundColor: tc.color || '#64748b' }}
+                    >
+                      {tc.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {progress && (
+                <div className="mb-2 space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1">
+                      <CheckSquare className="w-3 h-3" /> Checklist
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {progress.done}/{progress.total} ({Math.round((progress.done / progress.total) * 100)}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${Math.round((progress.done / progress.total) * 100)}%`,
+                        backgroundColor: progress.done === progress.total ? '#10b981' : '#1d5ce0',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                {cardFields.map((field) => {
+                  const raw = row[field.key];
+                  const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly);
+                  if (!isDirectEditable && (raw === null || raw === undefined || raw === '')) return null;
+                  if (checklistFields.some((cf) => cf.id === field.id) || tagFields.some((tf) => tf.id === field.id)) return null;
+                  return (
+                    <div key={field.id} className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="text-[var(--text-muted)] shrink-0">{field.label}</span>
+                      <div
+                        onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
+                        className="min-w-0 truncate text-right"
+                      >
+                        <CompactCell
+                          field={field}
+                          row={row}
+                          allLibraries={allLibraries}
+                          allRecords={allRecords}
+                          onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
+                          onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
+                          onUpdateRecordField={onUpdateRecordField}
+                          fileManifest={fileManifest}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div
+                className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <span className="text-[11px] font-mono text-[var(--text-faint)]">{row.__id.slice(-5)}</span>
+                <select
+                  value={isNone ? '' : colKey}
+                  onChange={(e) => onUpdateRecordField(row.__id, groupField.key, e.target.value)}
+                  className="text-[11.5px] text-[var(--text-secondary)] bg-transparent hover:bg-[var(--bg-subtle)] rounded px-1.5 py-0.5 cursor-pointer outline-none"
+                >
+                  <option value="">Unassigned</option>
+                  {choices.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          );
+        };
+
+        return (
+          <div className="flex-1 overflow-auto p-4 sm:p-6 bg-[var(--bg-canvas)] space-y-5">
+            {laneKeys.map((laneKey) => {
+              const laneRows = swimlaneField
+                ? filtered.filter((r) => {
+                    const v = r[swimlaneField.key];
+                    const norm = Array.isArray(v)
+                      ? String(v[0] || '').trim() || '__none__'
+                      : String(v ?? '').trim() || '__none__';
+                    return norm === laneKey;
+                  })
+                : filtered;
+              const laneLabel = laneKey === '__none__' ? 'Unassigned' : laneKey;
+
+              return (
+                <div key={laneKey} className="space-y-2.5">
+                  {swimlaneField && (
+                    <div className="sticky left-0 flex items-center gap-2 px-1">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{
+                          backgroundColor:
+                            laneKey === '__none__' ? '#94a3b8' : getChoiceDotColor(swimlaneField, laneKey),
+                        }}
+                      />
+                      <span className="text-[12.5px] font-bold text-[var(--text-primary)]">
+                        {swimlaneField.label}: {laneLabel}
+                      </span>
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">({laneRows.length})</span>
+                    </div>
+                  )}
+                  <div className={`flex gap-4 min-w-max ${swimlaneField ? '' : 'h-full'}`}>
+                    {columns.map((colKey) => {
+                      const isNone = colKey === '__none__';
+                      const label = isNone ? 'Unassigned' : colKey;
+                      const dot = isNone ? '#98a2b3' : getChoiceDotColor(groupField, colKey);
+                      const colRows = laneRows.filter((r) => {
+                        const v = String(r[groupField.key] ?? '').trim();
+                        if (isNone) return !v || !choices.includes(v);
+                        return v === colKey;
+                      });
+                      const dropId = `${laneKey}::${colKey}`;
+                      const isDropTarget = dragOverCol === dropId;
+
+                      return (
+                        <div
+                          key={dropId}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setDragOverCol(dropId);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverCol === dropId) setDragOverCol(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setDragOverCol(null);
+                            const id = e.dataTransfer.getData('text/plain') || dragRowId;
+                            if (id) {
+                              onUpdateRecordField(id, groupField.key, isNone ? '' : colKey);
+                              if (swimlaneField && laneKey !== '__all__') {
+                                onUpdateRecordField(id, swimlaneField.key, laneKey === '__none__' ? '' : laneKey);
+                              }
+                            }
+                            setDragRowId(null);
+                          }}
+                          className={`w-[288px] flex flex-col rounded-xl bg-[var(--bg-subtle)] border transition-colors ${
+                            swimlaneField ? 'min-h-[140px]' : 'max-h-[70vh]'
+                          } ${
+                            isDropTarget ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]' : 'border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          <div className="px-3.5 py-2.5 flex items-center gap-2 shrink-0">
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: dot }} />
+                            <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{label}</span>
+                            <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-muted)] ml-auto">
+                              {colRows.length}
+                            </span>
+                          </div>
+
+                          <div className="flex-1 overflow-y-auto px-2.5 pb-2 space-y-2.5 min-h-[84px]">
+                            {colRows.map((row) => renderKanbanCard(row, colKey, isNone))}
+                          </div>
+
+                          <div className="p-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const preset: Record<string, CellValue> = isNone ? {} : { [groupField.key]: colKey };
+                                if (swimlaneField && laneKey !== '__all__' && laneKey !== '__none__') {
+                                  preset[swimlaneField.key] = laneKey;
+                                }
+                                onNewRecord(preset);
+                              }}
+                              className="w-full h-8 rounded-lg text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" /> Add {library.singularName}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {previewAsset && (
         <AttachmentPreviewModal
@@ -3886,7 +4058,9 @@ export function LibraryGalleryView({
   );
 
   const titleField = getTitleField(library);
-  const imageField = library.fields.find((f) => f.type === 'camera' || f.type === 'draw');
+  const imageField =
+    library.fields.find((f) => f.options?.isGalleryPlaceholder) ||
+    library.fields.find((f) => f.type === 'camera' || f.type === 'draw');
   const subtitleField = library.fields.find(
     (f) => f.key !== titleField?.key && (f.type === 'select' || f.type === 'relation')
   );
@@ -3997,7 +4171,7 @@ export function LibraryGalleryView({
                     </div>
                   )}
 
-                  {hasPhoto && isMediaAsset(imgAsset) && (
+                  {hasPhoto && isMediaAsset(imgAsset) ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -4005,7 +4179,7 @@ export function LibraryGalleryView({
                         e.stopPropagation();
                         setPreviewAsset({ asset: imgAsset, label: imageField?.label || 'Photo' });
                       }}
-                      className="h-36 w-full bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-subtle)] block"
+                      className="h-44 w-full bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-subtle)] block cursor-pointer"
                     >
                       <AssetThumb
                         asset={imgAsset}
@@ -4014,83 +4188,25 @@ export function LibraryGalleryView({
                         className="w-full h-full object-cover bg-white"
                       />
                     </button>
-                  )}
-
-                  <div className="p-4 flex-1 flex flex-col">
-                    <div className="flex items-start gap-3 mb-3">
-                      {!hasPhoto && (
-                        <div
-                          className="w-9 h-9 rounded-lg flex items-center justify-center text-white text-[14px] font-bold shrink-0"
-                          style={{ backgroundColor: library.color }}
-                        >
-                          {initial}
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1 pr-5">
-                        <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)] leading-snug truncate">
-                          {title}
-                        </h3>
-                        {subtitleField && (row[subtitleField.key] || (subtitleField.options?.directEdit && !subtitleField.readonly)) ? (
-                          <div
-                            onClick={
-                              subtitleField.options?.directEdit && !subtitleField.readonly && !selectionMode
-                                ? (e) => e.stopPropagation()
-                                : undefined
-                            }
-                            className="mt-0.5 text-[12px]"
-                          >
-                            <CompactCell
-                              field={subtitleField}
-                              row={row}
-                              allLibraries={allLibraries}
-                              allRecords={allRecords}
-                              onJumpToRecord={onJumpToRecord}
-                              onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
-                              fileManifest={fileManifest}
-                            />
-                          </div>
-                        ) : (
-                          <p className="text-[11.5px] font-mono text-[var(--text-faint)] mt-0.5">
-                            {library.singularName}
-                          </p>
-                        )}
+                  ) : (
+                    <div
+                      className="h-44 w-full flex items-center justify-center border-b border-[var(--border-subtle)]"
+                      style={{ backgroundColor: `${library.color || '#1d5ce0'}18` }}
+                    >
+                      <div
+                        className="w-16 h-16 rounded-2xl flex items-center justify-center text-white text-2xl font-bold shadow-sm"
+                        style={{ backgroundColor: library.color || '#1d5ce0' }}
+                      >
+                        {initial}
                       </div>
                     </div>
+                  )}
 
-                    <dl className="space-y-2 mt-auto pt-3 border-t border-[var(--border-subtle)] text-[12.5px]">
-                      {bodyFields.map((field) => {
-                        const raw = row[field.key];
-                        const isDirectEditable = Boolean(field.options?.directEdit && !field.readonly && !selectionMode);
-                        if (
-                          !isDirectEditable &&
-                          !['formula', 'lookup', 'rollup'].includes(field.type) &&
-                          (raw === null || raw === undefined || raw === '')
-                        ) {
-                          return null;
-                        }
-                        return (
-                          <div key={field.id} className="flex items-center justify-between gap-3">
-                            <dt className="text-[var(--text-muted)] shrink-0">{field.label}</dt>
-                            <dd
-                              onClick={isDirectEditable ? (e) => e.stopPropagation() : undefined}
-                              className="min-w-0 truncate text-right"
-                            >
-                              <CompactCell
-                                field={field}
-                                row={row}
-                                allLibraries={allLibraries}
-                                allRecords={allRecords}
-                                onJumpToRecord={onJumpToRecord}
-                                onPreviewAttachment={(asset, lbl) => setPreviewAsset({ asset, label: lbl })}
-                                onPreviewMarkdown={(t, c, r) => setPreviewMd({ title: t, content: c, row: r })}
-                                onUpdateRecordField={selectionMode ? undefined : onUpdateRecordField}
-                                fileManifest={fileManifest}
-                              />
-                            </dd>
-                          </div>
-                        );
-                      })}
-                    </dl>
+                  {/* Strictly 2-field Gallery card: image/placeholder above, primary/unique title below */}
+                  <div className="px-3.5 py-3 text-center">
+                    <h3 className="text-[14px] font-semibold text-[var(--text-primary)] leading-snug truncate">
+                      {title}
+                    </h3>
                   </div>
                 </div>
               );
@@ -4232,6 +4348,7 @@ export function CalendarView({
   onNewRecordForDate,
   onOpenComments,
   commentCount,
+  onUpdateRecordDate,
 }: {
   mode: 'library' | 'global';
   library?: LibraryDef;
@@ -4241,6 +4358,7 @@ export function CalendarView({
   onNewRecordForDate?: (libraryId: string, fieldKey: string, isoDate: string) => void;
   onOpenComments?: () => void;
   commentCount?: number;
+  onUpdateRecordDate?: (libraryId: string, recordId: string, fieldKey: string, newDateKey: string) => void;
 }) {
   const today = useMemo(() => new Date(), []);
   const [calMode, setCalMode] = useState<'day' | 'week' | 'month' | 'year'>('month');
@@ -4250,6 +4368,8 @@ export function CalendarView({
   >('all');
   const [refreshTick, setRefreshTick] = useState(0);
   const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
+  const [dragEventMeta, setDragEventMeta] = useState<{ libraryId: string; recordId: string; fieldKey: string } | null>(null);
+  const [dropDayKey, setDropDayKey] = useState<string | null>(null);
 
   const dateFields = useMemo(
     () => (library ? library.fields.filter((f) => isDateLikeField(f)) : []),
@@ -4698,13 +4818,31 @@ export function CalendarView({
                 return (
                   <div
                     key={cell.key}
+                    onDragOver={(e) => {
+                      if (!onUpdateRecordDate || !dragEventMeta) return;
+                      e.preventDefault();
+                      setDropDayKey(cell.key);
+                    }}
+                    onDragLeave={() => {
+                      if (dropDayKey === cell.key) setDropDayKey(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDropDayKey(null);
+                      if (onUpdateRecordDate && dragEventMeta) {
+                        onUpdateRecordDate(dragEventMeta.libraryId, dragEventMeta.recordId, dragEventMeta.fieldKey, cell.key);
+                      }
+                      setDragEventMeta(null);
+                    }}
                     onClick={(e) => {
                       if ((e.target as HTMLElement).closest('button')) return;
                       handleSlotCreate(cell.key);
                     }}
-                    className={`group border-r border-b border-[var(--border-subtle)] p-1.5 sm:p-2 flex flex-col gap-1 min-h-[96px] ${
+                    className={`group border-r border-b border-[var(--border-subtle)] p-1.5 sm:p-2 flex flex-col gap-1 min-h-[96px] transition-colors ${
                       cell.outside ? 'bg-[var(--bg-canvas)]/60 opacity-55' : ''
-                    } ${mode === 'library' && onNewRecordForDate ? 'cursor-pointer' : ''}`}
+                    } ${dropDayKey === cell.key ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/40' : ''} ${
+                      mode === 'library' && onNewRecordForDate ? 'cursor-pointer' : ''
+                    }`}
                   >
                     <div className="flex items-center justify-between">
                       <button
@@ -4739,6 +4877,16 @@ export function CalendarView({
                         <button
                           key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}-${cell.key}`}
                           type="button"
+                          draggable={Boolean(onUpdateRecordDate)}
+                          onDragStart={(e) => {
+                            if (!onUpdateRecordDate) return;
+                            setDragEventMeta({ libraryId: ev.library.id, recordId: ev.row.__id, fieldKey: ev.fieldKey });
+                            e.dataTransfer.setData('text/plain', ev.row.__id);
+                          }}
+                          onDragEnd={() => {
+                            setDragEventMeta(null);
+                            setDropDayKey(null);
+                          }}
                           onClick={() => onOpenRecord(ev.library.id, ev.row)}
                           style={{
                             borderLeftColor: ev.library.color || 'var(--accent)',
@@ -4976,9 +5124,25 @@ export function CalendarView({
                   return (
                     <div
                       key={dk}
+                      onDragOver={(e) => {
+                        if (!onUpdateRecordDate || !dragEventMeta) return;
+                        e.preventDefault();
+                        setDropDayKey(dk);
+                      }}
+                      onDragLeave={() => {
+                        if (dropDayKey === dk) setDropDayKey(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDropDayKey(null);
+                        if (onUpdateRecordDate && dragEventMeta) {
+                          onUpdateRecordDate(dragEventMeta.libraryId, dragEventMeta.recordId, dragEventMeta.fieldKey, dk);
+                        }
+                        setDragEventMeta(null);
+                      }}
                       className={`flex-1 relative border-r last:border-r-0 border-[var(--border-subtle)] ${
                         isToday ? 'bg-[var(--accent-soft)]/15' : ''
-                      }`}
+                      } ${dropDayKey === dk ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''}`}
                     >
                       {HOURS_24.map((h) => (
                         <div
@@ -5005,6 +5169,16 @@ export function CalendarView({
                           <button
                             key={`${ev.library.id}-${ev.row.__id}-${ev.fieldKey}`}
                             type="button"
+                            draggable={Boolean(onUpdateRecordDate)}
+                            onDragStart={(e) => {
+                              if (!onUpdateRecordDate) return;
+                              setDragEventMeta({ libraryId: ev.library.id, recordId: ev.row.__id, fieldKey: ev.fieldKey });
+                              e.dataTransfer.setData('text/plain', ev.row.__id);
+                            }}
+                            onDragEnd={() => {
+                              setDragEventMeta(null);
+                              setDropDayKey(null);
+                            }}
                             onClick={() => onOpenRecord(ev.library.id, ev.row)}
                             style={{
                               top,

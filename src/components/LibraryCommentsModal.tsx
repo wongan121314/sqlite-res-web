@@ -35,6 +35,7 @@ import {
   subscribeLibraryComments,
   updateLibraryCommentText,
 } from '../services/firestoreSharing';
+import { StudioMentionDropdown, renderTextWithStudioMentions } from './StudioMentionPicker';
 
 interface LibraryCommentsModalProps {
   library: LibraryDef;
@@ -622,7 +623,7 @@ export function LibraryCommentsModal({
                           </div>
                         ) : (
                           c.text && (
-                            <p className="whitespace-pre-wrap break-words leading-relaxed">{c.text}</p>
+                            <p className="whitespace-pre-wrap break-words leading-relaxed">{renderTextWithStudioMentions(c.text)}</p>
                           )
                         )}
 
@@ -816,6 +817,8 @@ export function LibraryCommentsModal({
                   </button>
                 </div>
               )}
+
+              <StudioMentionDropdown value={text} onSelect={setText} />
 
               <div className="flex items-end gap-1.5">
                 <input

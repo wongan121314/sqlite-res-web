@@ -30,6 +30,7 @@ import {
   ListTodo,
   Loader2,
   Mail,
+  Maximize2,
   Mic,
   MicOff,
   Minus,
@@ -52,6 +53,8 @@ import {
 import { FLOWKIT_CHANGED_EVENT, loadStoredWorkflows } from './flowkit/storage';
 import { FlowWorkflow, getDefaultTriggerConfig } from './flowkit/types';
 import { LiveFlowCallbacks, buildVarsFromRecord, executeFlowWorkflowLive } from './flowkit/liveRuntime';
+import { generateValueFromFieldOptions } from '../utils/generators';
+import { StudioMentionDropdown, renderTextWithStudioMentions } from './StudioMentionPicker';
 import {
   CHOICE_DOT_COLORS,
   CellValue,
@@ -271,7 +274,7 @@ function buildInitialDraft(
       return;
     }
     if (isNew && f.options?.autoGenerate && f.options.autoGenerate !== 'none') {
-      draft[f.key] = generateRandomValue(f.options.autoGenerate, f.options.autoGenLength ?? 8);
+      draft[f.key] = generateValueFromFieldOptions(f.options);
       return;
     }
     if (
@@ -2537,6 +2540,8 @@ function FieldControl({
 }) {
   const [mdPreview, setMdPreview] = useState(false);
   const [showPw, setShowPw] = useState(false);
+  const [notesZoomOpen, setNotesZoomOpen] = useState(false);
+  const [canvasFullscreen, setCanvasFullscreen] = useState(false);
   const [copiedPw, setCopiedPw] = useState(false);
   const [customDateMode, setCustomDateMode] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -3008,6 +3013,53 @@ function FieldControl({
           {tilePos === 'top'
             ? editorSurface
             : renderInputWithTiles(editorSurface, textareaTiles, 'start')}
+          {!disabled && !mdPreview && (
+            <StudioMentionDropdown value={strVal} onSelect={(next) => onChange(next)} />
+          )}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setNotesZoomOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="Zoom notes to full screen"
+            >
+              <Maximize2 className="w-3 h-3" /> Full screen
+            </button>
+          </div>
+          {notesZoomOpen && (
+            <div className="fixed inset-0 z-[130] bg-[var(--bg-surface)] flex flex-col">
+              <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between gap-2">
+                <h3 className="text-[14px] font-bold text-[var(--text-primary)] truncate">
+                  {field.label}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setNotesZoomOpen(false)}
+                  className="p-2 rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  aria-label="Close full-screen notes"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-5 max-w-4xl mx-auto w-full space-y-3">
+                {mdOn && mdPreview ? (
+                  <div className="text-[15px] leading-7">
+                    <MarkdownRenderer content={strVal} />
+                  </div>
+                ) : disabled ? (
+                  <div className="text-[15px] leading-7 whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                    {renderTextWithStudioMentions(strVal || '—')}
+                  </div>
+                ) : (
+                  <textarea
+                    value={strVal}
+                    onChange={(e) => onChange(e.target.value)}
+                    className="w-full min-h-[70vh] p-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[15px] leading-7 text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                )}
+              </div>
+            </div>
+          )}
         </div>
       );
     }
@@ -3037,18 +3089,24 @@ function FieldControl({
             {showPasteTile && !disabled && (
               <PasteTileButton disabled={disabled} onPasteText={(txt) => onChange(txt)} />
             )}
-            {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
-              <button
-                type="button"
-                onClick={() =>
-                  onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 10))
-                }
-                className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
-                title="Generate new value"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            )}
+            {((field.options?.autoGenerate && field.options.autoGenerate !== 'none') ||
+              field.options?.enablePasswordGenTile !== false) &&
+              !disabled && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange(
+                      field.options?.autoGenerate && field.options.autoGenerate !== 'none'
+                        ? generateValueFromFieldOptions(field.options)
+                        : generateValueFromFieldOptions({ ...field.options, autoGenerate: 'random_password' })
+                    )
+                  }
+                  className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
+                  title="Generate secure random password"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+              )}
           </>
         ) : null;
       return renderInputWithTiles(
@@ -3830,17 +3888,22 @@ function FieldControl({
       const targetLib = allLibraries.find((l) => l.id === targetId);
       const targetRows = targetId ? allRecords[targetId] || [] : [];
       const openDirect = Boolean(field.options?.openChildDirectly);
+      const cardinality = field.options?.relationCardinality || '1:N';
       return (
-        <div className="flex items-center gap-1.5">
-          <select
-            value={strVal}
-            disabled={disabled || !targetLib}
-            onChange={(e) => onChange(e.target.value)}
-            className={INPUT_BASE}
-          >
-            <option value="">
-              {targetLib ? `— Link ${targetLib.singularName} —` : 'No target library set'}
-            </option>
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <span className="px-1.5 py-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[10.5px] font-mono font-semibold text-[var(--text-secondary)] shrink-0">
+              {cardinality === '1:1' ? '1→1' : cardinality === 'M:N' ? 'M↔N' : '1→N'}
+            </span>
+            <select
+              value={strVal}
+              disabled={disabled || !targetLib}
+              onChange={(e) => onChange(e.target.value)}
+              className={INPUT_BASE}
+            >
+              <option value="">
+                {targetLib ? `— Link ${targetLib.singularName} —` : 'No target library set'}
+              </option>
             {targetRows.map((r) => (
               <option key={r.__id} value={r.__id}>
                 {targetLib ? getRelationDisplayLabel(targetLib, r, field.options?.displayField) : r.__id}
@@ -3875,6 +3938,7 @@ function FieldControl({
               <Link2 className="w-4 h-4" />
             </button>
           )}
+          </div>
         </div>
       );
     }
@@ -4164,20 +4228,85 @@ function FieldControl({
       );
     case 'signature':
       return (
-        <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
-          <SignaturePadField value={mediaVal} disabled={disabled} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
+        <div className="space-y-1.5">
+          <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 text-[#1f2937]">
+            <SignaturePadField value={mediaVal} disabled={disabled} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
+          </div>
+          {field.options?.enableFullscreenCanvasTile && !disabled && (
+            <button
+              type="button"
+              onClick={() => setCanvasFullscreen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" /> Full-screen signature pad
+            </button>
+          )}
+          {canvasFullscreen && (
+            <div className="fixed inset-0 z-[130] bg-white text-[#1f2937] flex flex-col p-4">
+              <div className="flex items-center justify-between pb-3 border-b border-[#e4e7ec]">
+                <h3 className="text-[15px] font-bold">{field.label}</h3>
+                <button
+                  type="button"
+                  onClick={() => setCanvasFullscreen(false)}
+                  className="px-3 py-1.5 rounded-lg bg-[#1d5ce0] text-white text-[12.5px] font-medium cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+              <div className="flex-1 flex items-center justify-center p-2">
+                <div className="w-full max-w-4xl">
+                  <SignaturePadField value={mediaVal} disabled={disabled} maxFileSizeMb={field.options?.maxFileSizeMb} onChange={(next) => onChange(next)} />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     case 'draw':
       return (
-        <DrawCanvasField
-          value={mediaVal}
-          disabled={disabled}
-          defaultBgColor={field.options?.drawBgColor || '#ffffff'}
-          canvasHeight={field.options?.drawHeight ?? 280}
-          maxFileSizeMb={field.options?.maxFileSizeMb}
-          onChange={(next) => onChange(next)}
-        />
+        <div className="space-y-1.5">
+          <DrawCanvasField
+            value={mediaVal}
+            disabled={disabled}
+            defaultBgColor={field.options?.drawBgColor || '#ffffff'}
+            canvasHeight={field.options?.drawHeight ?? 280}
+            maxFileSizeMb={field.options?.maxFileSizeMb}
+            onChange={(next) => onChange(next)}
+          />
+          {field.options?.enableFullscreenCanvasTile && !disabled && (
+            <button
+              type="button"
+              onClick={() => setCanvasFullscreen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" /> Full-screen canvas
+            </button>
+          )}
+          {canvasFullscreen && (
+            <div className="fixed inset-0 z-[130] bg-white text-[#1f2937] flex flex-col p-4">
+              <div className="flex items-center justify-between pb-3 border-b border-[#e4e7ec]">
+                <h3 className="text-[15px] font-bold">{field.label}</h3>
+                <button
+                  type="button"
+                  onClick={() => setCanvasFullscreen(false)}
+                  className="px-3 py-1.5 rounded-lg bg-[#1d5ce0] text-white text-[12.5px] font-medium cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+              <div className="flex-1 overflow-auto p-2">
+                <DrawCanvasField
+                  value={mediaVal}
+                  disabled={disabled}
+                  defaultBgColor={field.options?.drawBgColor || '#ffffff'}
+                  canvasHeight={Math.max(420, typeof window !== 'undefined' ? window.innerHeight - 160 : 500)}
+                  maxFileSizeMb={field.options?.maxFileSizeMb}
+                  onChange={(next) => onChange(next)}
+                />
+              </div>
+            </div>
+          )}
+        </div>
       );
 
     default: {
@@ -4237,10 +4366,8 @@ function FieldControl({
           {field.options?.autoGenerate && field.options.autoGenerate !== 'none' && !disabled && (
             <button
               type="button"
-              onClick={() =>
-                onChange(generateRandomValue(field.options!.autoGenerate as 'random_number' | 'random_string' | 'uuid', field.options?.autoGenLength ?? 8))
-              }
-              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0"
+              onClick={() => onChange(generateValueFromFieldOptions(field.options))}
+              className="h-[38px] w-[38px] rounded-lg border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
               title="Generate random value"
               aria-label="Generate random value"
             >

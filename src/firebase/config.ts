@@ -20,19 +20,21 @@ const app = initializeApp(firebaseConfig);
 
 // CRITICAL: pass explicit firestoreDatabaseId (never rely on default database)
 // Enable IndexedDB persistent local cache so shared libraries & chats remain available offline after restarts.
+const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 let dbInstance: Firestore;
 try {
-  dbInstance = initializeFirestore(
-    app,
-    {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-    },
-    firebaseConfig.firestoreDatabaseId
-  );
+  const firestoreSettings = {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  };
+  dbInstance = firestoreDatabaseId
+    ? initializeFirestore(app, firestoreSettings, firestoreDatabaseId)
+    : initializeFirestore(app, firestoreSettings);
 } catch {
-  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  dbInstance = firestoreDatabaseId
+    ? getFirestore(app, firestoreDatabaseId)
+    : getFirestore(app);
 }
 
 export const db = dbInstance;

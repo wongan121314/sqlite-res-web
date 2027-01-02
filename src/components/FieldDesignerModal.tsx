@@ -1747,6 +1747,36 @@ export function FieldDesignerModal({
                       <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
                         MIME Types & Upload Rules
                       </div>
+                      {['camera', 'image', 'file', 'draw'].includes(selectedField.type) && (
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.isGalleryPlaceholder)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                isGalleryPlaceholder: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Use as Gallery View placeholder image</span>
+                        </label>
+                      )}
+                      {['signature', 'draw'].includes(selectedField.type) && (
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedField.options?.enableFullscreenCanvasTile)}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                enableFullscreenCanvasTile: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Enable full-screen drawing/signature tile</span>
+                        </label>
+                      )}
                       <div>
                         <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                           Allowed MIME types (comma-separated)
@@ -3017,6 +3047,24 @@ export function FieldDesignerModal({
                         )}
                         <div>
                           <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                            Relationship cardinality
+                          </label>
+                          <select
+                            value={selectedField.options?.relationCardinality || '1:N'}
+                            onChange={(e) =>
+                              updateFieldOptions(selectedField.id, {
+                                relationCardinality: e.target.value as '1:1' | '1:N' | 'M:N',
+                              })
+                            }
+                            className={INPUT_SM}
+                          >
+                            <option value="1:1">1 to 1 (single linked record)</option>
+                            <option value="1:N">1 to many (multiple records)</option>
+                            <option value="M:N">Many to many (shared links)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                             On delete behavior
                           </label>
                           <select
@@ -3976,52 +4024,151 @@ export function FieldDesignerModal({
                           Record prefix &amp; suffix into the saved entry value
                         </label>
                       )}
-                      {['text', 'barcode', 'password'].includes(selectedField.type) && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                              Auto-generate
-                            </label>
-                            <select
-                              value={selectedField.options?.autoGenerate || 'none'}
-                              onChange={(e) =>
-                                updateFieldOptions(selectedField.id, {
-                                  autoGenerate: e.target.value as
-                                    | 'none'
-                                    | 'random_number'
-                                    | 'random_string'
-                                    | 'uuid',
-                                })
-                              }
-                              className={INPUT_SM}
-                            >
-                              <option value="none">None</option>
-                              <option value="random_number">Random number</option>
-                              <option value="random_string">Random code</option>
-                              <option value="uuid">UUID</option>
-                            </select>
+                      {['text', 'barcode', 'password', 'integer', 'real'].includes(selectedField.type) && (
+                        <div className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3">
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                            Auto-Default &amp; Random Generator
                           </div>
-                          {selectedField.options?.autoGenerate &&
-                            selectedField.options.autoGenerate !== 'none' &&
-                            selectedField.options.autoGenerate !== 'uuid' && (
-                              <div>
-                                <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                                  Length
-                                </label>
-                                <input
-                                  type="number"
-                                  min="3"
-                                  max="32"
-                                  value={selectedField.options?.autoGenLength ?? 8}
-                                  onChange={(e) =>
-                                    updateFieldOptions(selectedField.id, {
-                                      autoGenLength: Number(e.target.value),
-                                    })
-                                  }
-                                  className={`${INPUT_SM} font-mono`}
-                                />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
+                                Auto-generate mode
+                              </label>
+                              <select
+                                value={selectedField.options?.autoGenerate || 'none'}
+                                onChange={(e) =>
+                                  updateFieldOptions(selectedField.id, {
+                                    autoGenerate: e.target.value as
+                                      | 'none'
+                                      | 'random_number'
+                                      | 'random_string'
+                                      | 'random_password'
+                                      | 'uuid',
+                                  })
+                                }
+                                className={INPUT_SM}
+                              >
+                                <option value="none">None</option>
+                                <option value="random_password">Random password (mixed chars)</option>
+                                <option value="random_string">Random characters / code</option>
+                                <option value="random_number">Random number range</option>
+                                <option value="uuid">UUID</option>
+                              </select>
+                            </div>
+                            {selectedField.options?.autoGenerate === 'random_number' ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Min #</label>
+                                  <input
+                                    type="number"
+                                    value={selectedField.options?.autoGenMinNum ?? 1000}
+                                    onChange={(e) =>
+                                      updateFieldOptions(selectedField.id, {
+                                        autoGenMinNum: Number(e.target.value),
+                                      })
+                                    }
+                                    className={`${INPUT_SM} font-mono`}
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Max #</label>
+                                  <input
+                                    type="number"
+                                    value={selectedField.options?.autoGenMaxNum ?? 999999}
+                                    onChange={(e) =>
+                                      updateFieldOptions(selectedField.id, {
+                                        autoGenMaxNum: Number(e.target.value),
+                                      })
+                                    }
+                                    className={`${INPUT_SM} font-mono`}
+                                  />
+                                </div>
                               </div>
-                            )}
+                            ) : selectedField.options?.autoGenerate &&
+                              selectedField.options.autoGenerate !== 'none' &&
+                              selectedField.options.autoGenerate !== 'uuid' ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Min len</label>
+                                  <input
+                                    type="number"
+                                    min="3"
+                                    max="64"
+                                    value={selectedField.options?.autoGenMinLength ?? selectedField.options?.autoGenLength ?? 8}
+                                    onChange={(e) =>
+                                      updateFieldOptions(selectedField.id, {
+                                        autoGenMinLength: Number(e.target.value),
+                                      })
+                                    }
+                                    className={`${INPUT_SM} font-mono`}
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Max len</label>
+                                  <input
+                                    type="number"
+                                    min="3"
+                                    max="64"
+                                    value={selectedField.options?.autoGenMaxLength ?? selectedField.options?.autoGenLength ?? 16}
+                                    onChange={(e) =>
+                                      updateFieldOptions(selectedField.id, {
+                                        autoGenMaxLength: Number(e.target.value),
+                                      })
+                                    }
+                                    className={`${INPUT_SM} font-mono`}
+                                  />
+                                </div>
+                              </div>
+                            ) : null}
+                          </div>
+
+                          {(selectedField.options?.autoGenerate === 'random_password' ||
+                            selectedField.options?.autoGenerate === 'random_string') && (
+                            <div className="flex flex-wrap gap-3 text-[11.5px] text-[var(--text-secondary)]">
+                              <label className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedField.options?.autoGenIncludeUpper !== false}
+                                  onChange={(e) => updateFieldOptions(selectedField.id, { autoGenIncludeUpper: e.target.checked })}
+                                />
+                                A–Z
+                              </label>
+                              <label className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedField.options?.autoGenIncludeLower !== false}
+                                  onChange={(e) => updateFieldOptions(selectedField.id, { autoGenIncludeLower: e.target.checked })}
+                                />
+                                a–z
+                              </label>
+                              <label className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedField.options?.autoGenIncludeDigits !== false}
+                                  onChange={(e) => updateFieldOptions(selectedField.id, { autoGenIncludeDigits: e.target.checked })}
+                                />
+                                0–9
+                              </label>
+                              <label className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(selectedField.options?.autoGenIncludeSymbols)}
+                                  onChange={(e) => updateFieldOptions(selectedField.id, { autoGenIncludeSymbols: e.target.checked })}
+                                />
+                                !@#
+                              </label>
+                            </div>
+                          )}
+
+                          <label className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedField.options?.enablePasswordGenTile !== false}
+                              onChange={(e) => updateFieldOptions(selectedField.id, { enablePasswordGenTile: e.target.checked })}
+                              className="accent-[var(--accent)]"
+                            />
+                            <span>Show quick &ldquo;Generate&rdquo; button in form entry</span>
+                          </label>
                         </div>
                       )}
                       {['integer', 'real', 'range'].includes(selectedField.type) && (
@@ -4818,6 +4965,111 @@ export function FieldDesignerModal({
                   ))}
                 </select>
               </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                  Split view — left field (list)
+                </label>
+                <select
+                  value={draftLib.splitLeftFieldKey || ''}
+                  onChange={(e) =>
+                    setDraftLib({ ...draftLib, splitLeftFieldKey: e.target.value || undefined })
+                  }
+                  className={INPUT_SM}
+                >
+                  <option value="">Auto (primary field)</option>
+                  {draftLib.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => (
+                    <option key={f.id} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
+                  Split view — right field (detail)
+                </label>
+                <select
+                  value={draftLib.splitRightFieldKey || ''}
+                  onChange={(e) =>
+                    setDraftLib({ ...draftLib, splitRightFieldKey: e.target.value || undefined })
+                  }
+                  className={INPUT_SM}
+                >
+                  <option value="">Auto (second field)</option>
+                  {draftLib.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => (
+                    <option key={f.id} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Portfolio / Public Portal Sharing Config */}
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-3.5 space-y-3">
+              <label className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-primary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draftLib.isPortfolio)}
+                  onChange={(e) =>
+                    setDraftLib({ ...draftLib, isPortfolio: e.target.checked })
+                  }
+                  className="accent-[var(--accent)]"
+                />
+                <span>Enable Portfolio Library Sharing (Public Forms, Reports &amp; Portal Login)</span>
+              </label>
+              <p className="text-[11.5px] text-[var(--text-muted)]">
+                Only libraries marked as Portfolio can publish public forms, public reports, or credential-gated portals.
+                Portal passwords are SHA-256 hashed before publishing.
+              </p>
+              {draftLib.isPortfolio && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                      Username field
+                    </label>
+                    <select
+                      value={draftLib.portfolioUsernameFieldKey || ''}
+                      onChange={(e) =>
+                        setDraftLib({
+                          ...draftLib,
+                          portfolioUsernameFieldKey: e.target.value || undefined,
+                        })
+                      }
+                      className={INPUT_SM}
+                    >
+                      <option value="">— Select username field —</option>
+                      {draftLib.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => (
+                        <option key={f.id} value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                      Password field
+                    </label>
+                    <select
+                      value={draftLib.portfolioPasswordFieldKey || ''}
+                      onChange={(e) =>
+                        setDraftLib({
+                          ...draftLib,
+                          portfolioPasswordFieldKey: e.target.value || undefined,
+                        })
+                      }
+                      className={INPUT_SM}
+                    >
+                      <option value="">— Select password field —</option>
+                      {draftLib.fields.filter((f) => !isLayoutFieldType(f.type)).map((f) => (
+                        <option key={f.id} value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

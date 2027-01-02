@@ -29,6 +29,8 @@ import {
   Bot,
   Star,
   Bell,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import { FavoriteEntryRef, LibraryDef, PendingSyncState, RecordRow, summarizeRecordTitle } from '../types/database';
 import { LibraryIcon } from './LibraryIcon';
@@ -39,7 +41,7 @@ import {
   type SharedLibraryIndexEntry,
 } from '../services/firestoreSharing';
 
-export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'settings' | 'about' | 'assistant';
+export type WorkspacePage = 'dashboard' | 'home' | 'library' | 'calendar' | 'charts' | 'excel_hub' | 'docs_hub' | 'settings' | 'about' | 'assistant';
 
 interface WorkspaceSidebarProps {
   libraries: LibraryDef[];
@@ -117,6 +119,7 @@ export function WorkspaceSidebar({
   const [starterOpen, setStarterOpen] = useState(true);
   const [favoritesOpen, setFavoritesOpen] = useState(true);
   const [sharedOpen, setSharedOpen] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(true);
 
   const toggleGroup = (groupName: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }));
@@ -430,17 +433,58 @@ export function WorkspaceSidebar({
             <CalendarDays className="w-4 h-4 shrink-0" />
             <span>Calendar</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate('charts');
-              onCloseMobile();
-            }}
-            className={navItemClass(activePage === 'charts')}
-          >
-            <BarChart3 className="w-4 h-4 shrink-0" />
-            <span>Charts</span>
-          </button>
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setStudioOpen((o) => !o)}
+              className={navItemClass(activePage === 'charts' || activePage === 'excel_hub' || activePage === 'docs_hub')}
+            >
+              <BarChart3 className="w-4 h-4 shrink-0" />
+              <span className="flex-1 text-left">Charts &amp; Studio</span>
+              {studioOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              )}
+            </button>
+            {studioOpen && (
+              <div className="pl-5 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('charts');
+                    onCloseMobile();
+                  }}
+                  className={navItemClass(activePage === 'charts')}
+                >
+                  <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Charts</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('excel_hub');
+                    onCloseMobile();
+                  }}
+                  className={navItemClass(activePage === 'excel_hub')}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-[#059669] dark:text-[#34d399]" />
+                  <span>Excel Workbooks</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('docs_hub');
+                    onCloseMobile();
+                  }}
+                  className={navItemClass(activePage === 'docs_hub')}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0 text-[#7c3aed] dark:text-[#a78bfa]" />
+                  <span>Documents</span>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => {
