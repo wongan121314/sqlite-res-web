@@ -469,3 +469,71 @@ export function mergeSingleLibrary(
     localOnlyLibrary: mergedTargetLib,
   };
 }
+
+/**
+ * Pure two-way last-write-wins merge for visual workflows stored in localStorage
+ * and included in the Google Drive Sync envelope.
+ */
+export function mergeWorkflowArrays<T extends { id: string; updatedAt?: string }>(
+  local: T[],
+  remote: T[] | undefined
+): { merged: T[]; localChanged: boolean; remoteChanged: boolean; pulledCount: number } {
+  const safeLocal = Array.isArray(local) ? local : [];
+  const safeRemote = Array.isArray(remote) ? remote : [];
+
+  const localMap = new Map<string, T>();
+  safeLocal.forEach((w) => {
+    if (w && typeof w.id === 'string') localMap.set(w.id, w);
+  });
+  const remoteMap = new Map<string, T>();
+  safeRemote.forEach((w) => {
+    if (w && typeof w.id === 'string') remoteMap.set(w.id, w);
+  });
+
+  const orderedIds: string[] = [];
+  safeLocal.forEach((w) => {
+    if (w && typeof w.id === 'string' && !orderedIds.includes(w.id)) orderedIds.push(w.id);
+  });
+  safeRemote.forEach((w) => {
+    if (w && typeof w.id === 'string' && !localMap.has(w.id) && !orderedIds.includes(w.id)) {
+      orderedIds.push(w.id);
+    }
+  });
+
+  let localChanged = false;
+  let remoteChanged = false;
+  let pulledCount = 0;
+  const merged: T[] = [];
+
+  orderedIds.forEach((id) => {
+    const loc = localMap.get(id);
+    const rem = remoteMap.get(id);
+    if (loc && rem) {
+      const locMs = toMs(loc.updatedAt);
+      const remMs = toMs(rem.updatedAt);
+      if (remMs > locMs) {
+        merged.push(rem);
+        localChanged = true;
+        pulledCount += 1;
+      } else if (locMs > remMs) {
+        merged.push(loc);
+        remoteChanged = true;
+      } else if (JSON.stringify(loc) !== JSON.stringify(rem)) {
+        merged.push(loc);
+        remoteChanged = true;
+      } else {
+        merged.push(loc);
+      }
+    } else if (loc) {
+      merged.push(loc);
+      remoteChanged = true;
+    } else if (rem) {
+      merged.push(rem);
+      localChanged = true;
+      pulledCount += 1;
+    }
+  });
+
+  merged.sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+  return { merged, localChanged, remoteChanged, pulledCount };
+}

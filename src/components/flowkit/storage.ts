@@ -4,19 +4,6 @@
  */
 
 import {
-  Timestamp,
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-} from 'firebase/firestore';
-import { User } from 'firebase/auth';
-import { OperationType, db, handleFirestoreError } from '../../firebase/config';
-import {
   FlowBlock,
   FlowWorkflow,
   StartTriggerConfig,
@@ -346,105 +333,8 @@ export function parseImportedWorkflows(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Firestore Cloud Sync (/users/{uid}/workflows/{workflowId})                 */
+/* Workflow Merge Helper (used by Settings -> Google Drive Sync)              */
 /* -------------------------------------------------------------------------- */
-function toSafeFirestoreWorkflowId(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return cleaned || fkUid('wf');
-}
-
-export async function pushWorkflowToCloud(user: User, wf: FlowWorkflow): Promise<void> {
-  const safeId = toSafeFirestoreWorkflowId(wf.id);
-  const path = `users/${user.uid}/workflows/${safeId}`;
-  const blocksJson = JSON.stringify(wf.blocks || []);
-  if (blocksJson.length > 250000) {
-    throw new Error(`Workflow "${wf.name}" is too large to sync to the cloud (> 250 KB).`);
-  }
-  const triggerConfigJson = JSON.stringify(wf.triggerConfig || getDefaultTriggerConfig(wf.trigger));
-  const tags = Array.isArray(wf.tags)
-    ? wf.tags.map((t) => String(t).slice(0, 40)).filter(Boolean).slice(0, 12)
-    : [];
-
-  try {
-    await setDoc(
-      doc(db, 'users', user.uid, 'workflows', safeId),
-      {
-        workflowId: safeId,
-        ownerUid: user.uid,
-        name: (wf.name || 'Untitled Flow').slice(0, 120),
-        trigger: (wf.trigger || 'Manual Run').slice(0, 200),
-        description: (wf.description || '').slice(0, 500),
-        folder: (wf.folder || '').slice(0, 60),
-        tags,
-        favorite: Boolean(wf.favorite),
-        enabled: wf.triggerConfig?.enabled !== false,
-        triggerConfigJson: triggerConfigJson.slice(0, 16000),
-        blocksJson,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
-}
-
-export async function deleteWorkflowFromCloud(user: User, workflowId: string): Promise<void> {
-  const safeId = toSafeFirestoreWorkflowId(workflowId);
-  const path = `users/${user.uid}/workflows/${safeId}`;
-  try {
-    await deleteDoc(doc(db, 'users', user.uid, 'workflows', safeId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
-}
-
-export async function pullWorkflowsFromCloud(user: User): Promise<FlowWorkflow[]> {
-  const path = `users/${user.uid}/workflows`;
-  try {
-    const q = query(collection(db, 'users', user.uid, 'workflows'), limit(100));
-    const snap = await getDocs(q);
-    const results: FlowWorkflow[] = [];
-    snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      let blocks: FlowBlock[] = [];
-      let triggerConfig: StartTriggerConfig | undefined;
-      try {
-        const parsed = JSON.parse(String(data.blocksJson || '[]'));
-        if (Array.isArray(parsed)) blocks = parsed;
-      } catch {
-        blocks = [];
-      }
-      try {
-        if (data.triggerConfigJson) {
-          triggerConfig = JSON.parse(String(data.triggerConfigJson));
-        }
-      } catch {
-        triggerConfig = undefined;
-      }
-      const ts = data.updatedAt as Timestamp | undefined;
-      const updatedIso = ts && typeof ts.toDate === 'function'
-        ? ts.toDate().toISOString()
-        : new Date().toISOString();
-
-      results.push({
-        id: String(data.workflowId || docSnap.id),
-        name: String(data.name || 'Untitled Flow'),
-        trigger: String(data.trigger || 'Manual Run'),
-        triggerConfig,
-        description: data.description ? String(data.description) : undefined,
-        folder: data.folder ? String(data.folder) : undefined,
-        tags: Array.isArray(data.tags) ? data.tags.map(String) : undefined,
-        favorite: Boolean(data.favorite),
-        updatedAt: updatedIso,
-        blocks,
-      });
-    });
-    return results;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
-}
 
 export function mergeCloudAndLocalWorkflows(
   local: FlowWorkflow[],

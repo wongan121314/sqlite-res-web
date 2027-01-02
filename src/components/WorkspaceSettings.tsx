@@ -635,7 +635,7 @@ export function WorkspaceSettings({
                     </div>
                     <ul className="list-disc pl-5 space-y-1">
                       <li>
-                        One file named <code className="font-mono text-[11.5px]">{driveFileName}</code> containing your libraries, field designs, records, and saved charts.
+                        One file named <code className="font-mono text-[11.5px]">{driveFileName}</code> containing your libraries, field designs, records, saved charts, and workflows.
                       </li>
                       <li>
                         Stored strictly in <strong>your own Google Drive</strong> — never on a developer-owned Drive, shared account, or third-party server.
@@ -786,7 +786,7 @@ export function WorkspaceSettings({
                           setConfirmPull(false);
                           setConfirmPush(true);
                         }}
-                        title="Syncs all libraries, records, charts, and file metadata. Use the Sync button inside a library to sync only that library."
+                        title="Syncs all libraries, records, charts, workflows, and file metadata. Use the Sync button inside a library to sync only that library."
                         className="h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[13px] font-semibold inline-flex items-center gap-1.5"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />

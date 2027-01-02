@@ -215,6 +215,7 @@ export interface FlowWorkflow {
   favorite?: boolean;
   updatedAt: string;
   blocks: FlowBlock[];
+  snippetLines?: import('./snippet/snippetTypes').SnippetLine[];
 }
 
 export interface FlowBlockMeta {

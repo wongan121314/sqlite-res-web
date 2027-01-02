@@ -92,6 +92,7 @@ export interface SyncEnvelope {
   libraries: unknown[];
   recordsByLibrary: Record<string, unknown[]>;
   savedCharts?: unknown[];
+  workflows?: unknown[];
   filesFolderId?: string | null;
   fileManifest?: Record<string, SyncedFileEntry>;
   tombstones?: {

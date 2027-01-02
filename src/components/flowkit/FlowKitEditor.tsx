@@ -121,14 +121,12 @@ import {
   STORAGE_WORKFLOWS_KEY,
   VaultSecret,
   WorkflowSnapshot,
-  deleteWorkflowFromCloud,
   loadVaultSecrets,
-  mergeCloudAndLocalWorkflows,
-  pullWorkflowsFromCloud,
-  pushWorkflowToCloud,
   saveStoredWorkflows,
   saveWorkflowSnapshot,
 } from './storage';
+import { SnippetCanvasEditor } from './snippet/SnippetCanvasEditor';
+import { legacyBlocksToSnippetLines } from './snippet/snippetTypes';
 import { BlockValidationIssue, validateWorkflowBlocks } from './validation';
 import type { LiveFlowCallbacks, NotificationTarget } from './liveRuntime';
 
@@ -703,9 +701,6 @@ export function FlowKitEditor({
     toastTimerRef.current = window.setTimeout(() => setActionToast(null), 1600);
   }, []);
 
-  // Cloud sync state
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [vaultSecrets, setVaultSecrets] = useState<VaultSecret[]>(() => loadVaultSecrets());
 
   // Confirm states for destructive toolbar actions
@@ -802,56 +797,7 @@ export function FlowKitEditor({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty, viewMode]);
 
-  // Sync workflows with Firestore
-  const handleCloudSync = useCallback(async () => {
-    if (!fbUser) return;
-    setSyncStatus('syncing');
-    setSyncMessage(null);
-    try {
-      const remote = await pullWorkflowsFromCloud(fbUser);
-      const merged = mergeCloudAndLocalWorkflows(workflows, remote);
-      setWorkflows(merged);
-      saveStoredWorkflows(merged, activeId);
-      // Push any newer local workflows back up
-      const remoteMap = new Map(remote.map((r) => [r.id, Date.parse(r.updatedAt) || 0]));
-      for (const wf of merged) {
-        const remTs = remoteMap.get(wf.id) || 0;
-        if ((Date.parse(wf.updatedAt) || 0) > remTs) {
-          await pushWorkflowToCloud(fbUser, wf);
-        }
-      }
-      setSyncStatus('synced');
-      setSyncMessage('Synced');
-      showActionToast('Synced with cloud');
-    } catch {
-      setSyncStatus('error');
-      setSyncMessage('Sync failed');
-      showActionToast('Cloud sync failed');
-    }
-  }, [activeId, fbUser, showActionToast, workflows]);
-
-  // Auto-pull cloud workflows once when signed in
-  const didInitialPullRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!fbUser || didInitialPullRef.current === fbUser.uid) return;
-    didInitialPullRef.current = fbUser.uid;
-    void (async () => {
-      try {
-        const remote = await pullWorkflowsFromCloud(fbUser);
-        if (remote.length > 0) {
-          setWorkflows((local) => {
-            const merged = mergeCloudAndLocalWorkflows(local, remote);
-            saveStoredWorkflows(merged, activeId);
-            return merged;
-          });
-          setSyncStatus('synced');
-          setSyncMessage('Synced');
-        }
-      } catch {
-        // silent initial pull
-      }
-    })();
-  }, [fbUser, activeId]);
+  // Note: Workflows are synced via Settings -> Google Drive Sync.
 
   // Close Move dropdown on outside click / resize / scroll
   useEffect(() => {
@@ -946,24 +892,13 @@ export function FlowKitEditor({
     });
     if (savedWf) {
       saveWorkflowSnapshot(savedWf, 'Manual save');
-      if (fbUser) {
-        void pushWorkflowToCloud(fbUser, savedWf)
-          .then(() => {
-            setSyncStatus('synced');
-            setSyncMessage('Synced');
-          })
-          .catch(() => {
-            setSyncStatus('error');
-            setSyncMessage('Sync failed');
-          });
-      }
     }
     setDirty(false);
     setSavedFeedback(true);
     showActionToast('Saved workflow');
     if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
     savedTimerRef.current = window.setTimeout(() => setSavedFeedback(false), 1800);
-  }, [activeId, blocks, fbUser, showActionToast]);
+  }, [activeId, blocks, showActionToast]);
 
   // Persist workflows metadata changes
   const persistWorkflows = useCallback((nextList: FlowWorkflow[], nextActiveId: string) => {
@@ -1473,9 +1408,6 @@ export function FlowKitEditor({
       setWorkflows(next);
       setActiveId(nextActiveId);
       saveStoredWorkflows(next, nextActiveId);
-      if (fbUser) {
-        void deleteWorkflowFromCloud(fbUser, id).catch(() => undefined);
-      }
       if (id === activeId) {
         if (next[0]) {
           setBlocks(next[0].blocks);
@@ -1489,7 +1421,7 @@ export function FlowKitEditor({
         setSelectedId(null);
       }
     },
-    [activeId, fbUser, workflows]
+    [activeId, workflows]
   );
 
   const handleExportJson = useCallback(() => {
@@ -1581,9 +1513,6 @@ export function FlowKitEditor({
         <WorkflowsHomeList
           workflows={workflows}
           isDark={isDark}
-          fbUser={fbUser}
-          syncStatus={syncStatus}
-          syncMessage={syncMessage}
           classicCount={classicAutomations.length}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onEdit={switchToWorkflow}
@@ -1595,7 +1524,6 @@ export function FlowKitEditor({
           onToggleFavorite={handleToggleFavorite}
           onPreview={(wf) => setPreviewTarget(wf)}
           onSwitchClassic={onSwitchClassic}
-          onCloudSync={() => void handleCloudSync()}
           onOpenHistory={() => setHistoryOpen(true)}
           onOpenVault={() => setVaultOpen(true)}
           onOpenQuietHours={() => setQuietOpen(true)}
@@ -1653,6 +1581,55 @@ export function FlowKitEditor({
     );
   }
 
+  const activeSnippetWorkflow: FlowWorkflow = Array.isArray(activeWorkflow.snippetLines)
+    ? activeWorkflow
+    : {
+        ...activeWorkflow,
+        snippetLines: legacyBlocksToSnippetLines(activeWorkflow.blocks || []),
+      };
+
+  return (
+    <div className="fixed inset-0 z-[70] w-full max-w-full min-w-0 h-[100dvh] rounded-none border-0 sm:relative sm:inset-auto sm:z-auto sm:h-[78vh] sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800 flex flex-col overflow-hidden">
+      <SnippetCanvasEditor
+        workflow={activeSnippetWorkflow}
+        workflows={workflows}
+        isDark={isDark}
+        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        onBack={() => setViewMode('list')}
+        onSave={(nextLines, newName) => {
+          const now = new Date().toISOString();
+          setWorkflows((prev) => {
+            const next = prev.map((w) =>
+              w.id === activeId
+                ? {
+                    ...w,
+                    ...(newName ? { name: newName } : {}),
+                    snippetLines: nextLines,
+                    updatedAt: now,
+                  }
+                : w
+            );
+            saveStoredWorkflows(next, activeId);
+            return next;
+          });
+          setDirty(false);
+        }}
+        onRename={(newName) => {
+          const now = new Date().toISOString();
+          setWorkflows((prev) => {
+            const next = prev.map((w) =>
+              w.id === activeId ? { ...w, name: newName, updatedAt: now } : w
+            );
+            saveStoredWorkflows(next, activeId);
+            return next;
+          });
+        }}
+        onSwitchWorkflow={(wf) => switchToWorkflow(wf)}
+      />
+    </div>
+  );
+
+  /* Legacy block canvas kept below for reference */
   return (
     <div
       className={`fixed inset-0 z-[70] w-full max-w-full min-w-0 h-[100dvh] rounded-none border-0 sm:relative sm:inset-auto sm:z-auto sm:h-auto sm:min-h-[72vh] sm:rounded-2xl sm:border flex flex-col overflow-hidden ${
@@ -1755,32 +1732,7 @@ export function FlowKitEditor({
             <RotateCcw className="w-4 h-4" />
           </button>
 
-          {/* Cloud sync */}
-          {fbUser && (
-            <button
-              type="button"
-              onClick={() => void handleCloudSync()}
-              aria-label="Sync with cloud"
-              title={syncMessage || 'Sync workflows to cloud'}
-              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer ${
-                syncStatus === 'synced'
-                  ? isDark
-                    ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-300'
-                    : 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                  : syncStatus === 'error'
-                    ? 'border-red-500/60 bg-red-500/10 text-red-500'
-                    : isDark
-                      ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {syncStatus === 'syncing' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Cloud className="w-4 h-4" />
-              )}
-            </button>
-          )}
+          {/* Cloud sync removed; workflows sync via Settings -> Google Drive Sync */}
 
           {/* Browser notification permission button */}
           {notifPerm !== 'unsupported' && (
@@ -2167,7 +2119,7 @@ export function FlowKitEditor({
         <div
           ref={moveMenuRef}
           role="menu"
-          style={{ top: moveMenuPos.top, left: moveMenuPos.left }}
+          style={{ top: moveMenuPos?.top ?? 0, left: moveMenuPos?.left ?? 0 }}
           className={`fixed z-[95] w-[204px] max-h-[70vh] overflow-y-auto rounded-xl border p-1.5 shadow-xl flex flex-col gap-1 ${
             isDark
               ? 'bg-slate-900 border-slate-700 text-slate-100'
@@ -2514,13 +2466,13 @@ export function FlowKitEditor({
       {/* Block settings dialog (ALWAYS bottom sheet mobile, centered modal sm+) */}
       {editingFound && (
         <NodeInspectorSheet
-          block={editingFound.block}
+          block={editingFound!.block}
           upstreamVars={editingUpstreamVars}
           isDark={isDark}
           libraries={libraries}
           allWorkflows={workflows}
           vaultSecrets={vaultSecrets}
-          validationIssues={validationMap[editingFound.block.id] || []}
+          validationIssues={validationMap[editingFound!.block.id] || []}
           onClose={() => setEditingId(null)}
           onSave={handleSaveEditedBlock}
           onDelete={handleDeleteFromInspector}
@@ -2551,7 +2503,7 @@ export function FlowKitEditor({
             onSwitchClassic
               ? () => {
                   setManagerOpen(false);
-                  onSwitchClassic();
+                  onSwitchClassic?.();
                 }
               : undefined
           }

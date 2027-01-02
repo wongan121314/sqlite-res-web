@@ -75,9 +75,7 @@ import {
   getDefaultTriggerConfig,
 } from './flowkit/types';
 import {
-  deleteWorkflowFromCloud,
   loadStoredWorkflows,
-  pushWorkflowToCloud,
   saveStoredWorkflows,
 } from './flowkit/storage';
 import { LiveFlowCallbacks, executeFlowWorkflowLive } from './flowkit/liveRuntime';
@@ -2375,7 +2373,6 @@ export function AIAssistantView({
       };
       const next = [newWf, ...list];
       saveStoredWorkflows(next, newWf.id);
-      if (fbUser) void pushWorkflowToCloud(fbUser, newWf).catch(() => {});
       updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
       return;
     }
@@ -2400,7 +2397,6 @@ export function AIAssistantView({
       };
       const next = list.map((w) => (w.id === found.id ? updated : w));
       saveStoredWorkflows(next);
-      if (fbUser) void pushWorkflowToCloud(fbUser, updated).catch(() => {});
       updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
       return;
     }
@@ -2422,7 +2418,6 @@ export function AIAssistantView({
         updatedAt: new Date().toISOString(),
       };
       saveStoredWorkflows(list.map((w) => (w.id === found.id ? updated : w)));
-      if (fbUser) void pushWorkflowToCloud(fbUser, updated).catch(() => {});
       updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
       return;
     }
@@ -2467,7 +2462,6 @@ export function AIAssistantView({
         return;
       }
       saveStoredWorkflows(list.filter((w) => w.id !== found.id));
-      if (fbUser) void deleteWorkflowFromCloud(fbUser, found.id).catch(() => {});
       updateActionState(messageId, action.id, (a) => ({ ...a, status: 'saved', error: undefined }));
     }
   };

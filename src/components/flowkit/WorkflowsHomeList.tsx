@@ -7,7 +7,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
-  Cloud,
   Copy,
   FileCode2,
   FileJson,
@@ -15,7 +14,6 @@ import {
   Hand,
   History,
   KeyRound,
-  Loader2,
   Moon,
   PauseCircle,
   Pencil,
@@ -31,7 +29,6 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import {
   FlowWorkflow,
   buildStarterTemplates,
@@ -58,9 +55,6 @@ function formatRelativeTime(iso: string): string {
 export function WorkflowsHomeList({
   workflows,
   isDark,
-  fbUser,
-  syncStatus = 'idle',
-  syncMessage,
   classicCount = 0,
   onToggleTheme,
   onEdit,
@@ -72,7 +66,6 @@ export function WorkflowsHomeList({
   onToggleFavorite,
   onPreview,
   onSwitchClassic,
-  onCloudSync,
   onOpenHistory,
   onOpenVault,
   onOpenQuietHours,
@@ -81,9 +74,6 @@ export function WorkflowsHomeList({
 }: {
   workflows: FlowWorkflow[];
   isDark: boolean;
-  fbUser?: User | null;
-  syncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
-  syncMessage?: string | null;
   classicCount?: number;
   onToggleTheme: () => void;
   onEdit: (wf: FlowWorkflow) => void;
@@ -95,7 +85,6 @@ export function WorkflowsHomeList({
   onToggleFavorite?: (id: string) => void;
   onPreview: (wf: FlowWorkflow) => void;
   onSwitchClassic?: () => void;
-  onCloudSync?: () => void;
   onOpenHistory?: () => void;
   onOpenVault?: () => void;
   onOpenQuietHours?: () => void;
@@ -323,34 +312,12 @@ export function WorkflowsHomeList({
         </div>
       )}
 
-      {/* Compact utility tools row (Cloud Sync, History, Vault, Quiet Hours, Import) */}
+      {/* Compact utility tools row (History, Vault, Quiet Hours, Import) */}
       <div
-        className={`px-3 sm:px-6 py-2 border-b flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-          isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white/80 border-slate-200'
+        className={`px-3 sm:px-6 py-2 border-b flex items-center gap-1.5 overflow-x-auto no-scrollbar ${
+          isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
         }`}
       >
-        {fbUser && onCloudSync && (
-          <button
-            type="button"
-            onClick={onCloudSync}
-            className={`h-8 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
-              syncStatus === 'error'
-                ? 'border-red-500/50 text-red-500 bg-red-500/10'
-                : syncStatus === 'synced'
-                  ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-300 bg-emerald-500/10'
-                  : isDark
-                    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            {syncStatus === 'syncing' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Cloud className="w-3.5 h-3.5" />
-            )}
-            <span>{syncStatus === 'syncing' ? 'Syncing…' : syncMessage || 'Cloud Sync'}</span>
-          </button>
-        )}
         {onOpenHistory && (
           <button
             type="button"

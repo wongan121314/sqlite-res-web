@@ -136,7 +136,8 @@ import {
   runMatchingFlowWorkflows,
   runScheduledFlowWorkflows,
 } from './components/flowkit/liveRuntime';
-import type { StartEventType } from './components/flowkit/types';
+import type { FlowWorkflow, StartEventType } from './components/flowkit/types';
+import { loadStoredWorkflows, saveStoredWorkflows } from './components/flowkit/storage';
 import { parseSubformEntries } from './components/WorkflowSubformEditors';
 import { LibraryLockScreen } from './components/LibraryLockScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -177,6 +178,7 @@ import {
   SyncTombstones,
   makeRecordTombstoneKey,
   mergeSingleLibrary,
+  mergeWorkflowArrays,
   mergeWorkspaces,
   normalizeTombstones,
 } from './utils/syncMerge';
@@ -1329,6 +1331,7 @@ export default function App() {
       const localLibs = librariesRef.current;
       const localRecs = recordsByLibraryRef.current;
       const localCharts = savedChartsRef.current;
+      const localWorkflows = loadStoredWorkflows();
       const localTombstones = driveTombstonesRef.current;
       const targetLibName = targetLibId
         ? localLibs.find((l) => l.id === targetLibId)?.name ||
@@ -1342,6 +1345,7 @@ export default function App() {
       let nextRemoteLibs = localLibs;
       let nextRemoteRecs = localRecs;
       let nextRemoteCharts = localCharts;
+      let nextWorkflows: FlowWorkflow[] = localWorkflows;
       let nextTombstones = localTombstones;
       let summaryMsg = targetLibId
         ? `Synced "${targetLibName}" to Google Drive`
@@ -1442,6 +1446,20 @@ export default function App() {
           nextRemoteCharts = merged.savedCharts;
           nextTombstones = merged.tombstones;
           metadataRemoteChanged = merged.stats.remoteChanged;
+
+          const wfMerge = mergeWorkflowArrays(
+            localWorkflows,
+            Array.isArray(remote.envelope.workflows)
+              ? (remote.envelope.workflows as FlowWorkflow[])
+              : undefined
+          );
+          nextWorkflows = wfMerge.merged;
+          if (wfMerge.localChanged) {
+            saveStoredWorkflows(nextWorkflows);
+          }
+          if (wfMerge.remoteChanged) {
+            metadataRemoteChanged = true;
+          }
 
           if (merged.stats.localChanged) {
             // Save a local safety snapshot before applying remote changes
@@ -1698,6 +1716,9 @@ export default function App() {
         libraries: nextRemoteLibs,
         recordsByLibrary: nextRemoteRecs,
         savedCharts: nextRemoteCharts,
+        workflows: targetLibId && Array.isArray(remote?.envelope?.workflows)
+          ? remote.envelope.workflows
+          : nextWorkflows,
         filesFolderId: activeFolderId,
         fileManifest: mergedManifest,
         tombstones: nextTombstones,
@@ -1878,12 +1899,18 @@ export default function App() {
       const remoteLibs = pulled.envelope.libraries as LibraryDef[];
       const remoteRecs = pulled.envelope.recordsByLibrary as Record<string, RecordRow[]>;
       const remoteCharts = (pulled.envelope.savedCharts as SavedChartDef[]) || [];
+      const remoteWorkflows = Array.isArray(pulled.envelope.workflows)
+        ? (pulled.envelope.workflows as FlowWorkflow[])
+        : null;
       librariesRef.current = remoteLibs;
       recordsByLibraryRef.current = remoteRecs;
       savedChartsRef.current = remoteCharts;
       setLibraries(remoteLibs);
       setRecordsByLibrary(remoteRecs);
       setSavedCharts(remoteCharts);
+      if (remoteWorkflows) {
+        saveStoredWorkflows(remoteWorkflows);
+      }
       if (pulled.envelope.tombstones) {
         persistTombstones(normalizeTombstones(pulled.envelope.tombstones));
       }
